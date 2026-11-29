@@ -1,15 +1,14 @@
 {
-  "name": "garnish-hunt-billing",
-  "version": "1.0.0",
-  "description": "Self-hosted order management & billing for Garnish Hunt, with Steadfast courier integration",
-  "type": "module",
-  "main": "src/server.js",
-  "engines": {
-    "node": ">=22.5"
-  },
+  "name": "garnish-hunt-oms",
+  "version": "2.0.0",
+  "description": "Self-hosted order management for Garnish Hunt: orders, stock, purchases, staff, payroll, accounts, reports, Steadfast courier, web orders, POS and SMS",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
   "scripts": {
-    "start": "node --no-warnings=ExperimentalWarning src/server.js",
-    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+    "start": "node server.js",
+    "test": "node --test test/oms.test.js",
+    "backup": "node scripts/backup.js",
+    "migrate-v1": "node scripts/migrate-v1.js"
   },
   "author": "etechs (etechs.net)",
   "license": "UNLICENSED",
