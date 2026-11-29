@@ -73,6 +73,11 @@ CREATE TABLE IF NOT EXISTS order_events (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT    PRIMARY KEY,
   expires_at INTEGER NOT NULL
@@ -284,6 +289,29 @@ export function createRepo(db, config) {
     exportOrders() {
       return q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' x' || qty, '; ') FROM order_items WHERE order_id = o.id) AS items_text
         FROM orders o ORDER BY id DESC`).all();
+    },
+
+    // ---------- settings ----------
+    getSettings() {
+      return Object.fromEntries(q('SELECT key, value FROM settings').all().map((r) => [r.key, r.value]));
+    },
+    setSettings(obj) {
+      tx(db, () => {
+        for (const [k, v] of Object.entries(obj)) {
+          if (v === undefined) continue;
+          if (v === null || v === '') q('DELETE FROM settings WHERE key = ?').run(k);
+          else q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, String(v));
+        }
+      });
+    },
+
+    // ---------- courier lists ----------
+    ordersReadyToShip() {
+      return q(`SELECT * FROM orders WHERE status = 'confirmed' AND (consignment_id IS NULL OR consignment_id = '') ORDER BY id`).all();
+    },
+    ordersWithCourier() {
+      return q(`SELECT * FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
+        AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at DESC LIMIT 200`).all();
     },
 
     // ---------- sessions ----------

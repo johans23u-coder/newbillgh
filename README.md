@@ -13,6 +13,7 @@ Self-hosted order management and billing for **Garnish Hunt**, built by [etechs]
   - Steadfast statuses map onto order statuses (`delivered`, `partial_delivered`, `cancelled → returned`, `hold → on_hold`, everything in progress → `in_transit`)
 - **Dashboard**: today's orders, pending / to ship / with courier, COD still to collect, delivered value, low stock
 - **Search & filter** by name, phone, invoice or consignment, plus **CSV export** that opens in Excel
+- **Courier management page**: Steadfast keys, connection test, webhook URL and token, bulk send, sync now
 - Full history log per order
 - Admin login (rate-limited), session cookies, cross-site request protection
 
@@ -60,14 +61,21 @@ sudo certbot --nginx -d billing.yourdomain.com
 
 **Backup:** copy `data/billing.db` (for example, a nightly cron job with `sqlite3 data/billing.db ".backup backup-$(date +%F).db"`).
 
-## Steadfast setup
+## Steadfast setup (Courier page)
 
-1. Steadfast merchant panel → **API** → copy the **API Key** and **Secret Key** into `.env`.
-2. Put a long random string in `STEADFAST_WEBHOOK_TOKEN` (`openssl rand -hex 32`).
-3. In Steadfast's webhook settings, set:
-   - **Callback URL:** `https://billing.yourdomain.com/webhooks/steadfast`
-   - **Auth token (Bearer):** the same `STEADFAST_WEBHOOK_TOKEN`
-4. Restart the service. The dashboard warning goes away once the keys are set.
+Everything is done from **Courier** in the top menu. You don't need to edit `.env` for this.
+
+1. Steadfast merchant panel → **API** → copy the **API Key** and **Secret Key**.
+2. In the app's **Courier** page, paste both and click **Save settings**, then **Test connection**. You should see *Connected to Steadfast ✓* with your balance.
+3. Click **Generate token**. Copy the **Callback URL** and **Auth token** shown there into Steadfast's webhook settings. The callback URL must be `https://`, so set up the domain and certificate first.
+4. Pick the auto-sync interval (default 30 min). This is the backup if a webhook is missed.
+
+The Courier page also lets you:
+- **Send selected to Steadfast**: send every confirmed, unsent order in one click
+- **Sync statuses now**: check all parcels with the courier immediately
+- see every parcel with the courier: consignment, tracking link, Steadfast status, COD
+
+Keys saved on the page override any `STEADFAST_*` values in `.env`. **Remove saved keys** falls back to `.env`. Keys are stored in `data/billing.db`, so keep that file private and backed up.
 
 > Built against Steadfast's v1 API (`portal.packzy.com/api/v1`: `create_order`, `status_by_cid`, webhook `delivery_status` / `tracking_update`). Before going live, send one real test parcel and confirm it shows up correctly in the Steadfast panel.
 

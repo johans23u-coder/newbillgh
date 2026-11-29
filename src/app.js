@@ -13,7 +13,19 @@ const MIME = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; chars
 
 export function createApp({ config, db, fetchImpl, log = console }) {
   const repo = createRepo(db, config);
-  const courier = steadfastClient(config.steadfast, fetchImpl);
+  // Courier settings: values saved on the Courier page override .env
+  const sfConfig = () => {
+    const st = repo.getSettings();
+    return {
+      baseUrl: (st.sf_base_url || config.steadfast.baseUrl).replace(/\/+$/, ''),
+      apiKey: st.sf_api_key || config.steadfast.apiKey,
+      secretKey: st.sf_secret_key || config.steadfast.secretKey,
+      webhookToken: st.sf_webhook_token || config.steadfast.webhookToken,
+      pollMinutes: st.sf_poll_minutes !== undefined ? Number(st.sf_poll_minutes) : config.steadfast.pollMinutes,
+    };
+  };
+  let courier = steadfastClient(sfConfig(), fetchImpl);
+  const reloadCourier = () => { courier = steadfastClient(sfConfig(), fetchImpl); restartPolling(); };
   const failedLogins = new Map(); // ip -> { n, until }
 
   if (!config.adminPassword) log.warn('WARNING: ADMIN_PASSWORD is empty — nobody can log in until you set it in .env');
@@ -188,12 +200,98 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
   });
 
+  // ----- courier management -----
+  const webhookUrl = (req) => {
+    const proto = (req.headers['x-forwarded-proto'] || (config.cookieSecure ? 'https' : 'http')).split(',')[0].trim();
+    return `${proto}://${req.headers.host}/webhooks/steadfast`;
+  };
+  const courierView = (req, res, extra = {}, status = 200) => {
+    const st = repo.getSettings();
+    const cfg = sfConfig();
+    page(req, res, 'Courier', V.courierPage({
+      cfg,
+      fromPage: { apiKey: !!st.sf_api_key, secretKey: !!st.sf_secret_key, webhookToken: !!st.sf_webhook_token },
+      configured: courier.configured,
+      webhookUrl: webhookUrl(req),
+      readyToShip: repo.ordersReadyToShip(),
+      inFlight: repo.ordersWithCourier(),
+      ...extra,
+    }), status);
+  };
+
+  on('GET', '/courier', (req, res) => courierView(req, res));
+
+  on('POST', '/courier/settings', async (req, res) => {
+    const b = await formBody(req);
+    const poll = b.get('poll_minutes');
+    if (poll !== null && poll !== '' && (!/^\d+$/.test(poll) || Number(poll) > 1440)) {
+      return courierView(req, res, { error: 'Sync interval must be a whole number of minutes between 0 and 1440' }, 400);
+    }
+    const base = (b.get('base_url') || '').trim();
+    if (base && !/^https?:\/\/\S+$/.test(base)) return courierView(req, res, { error: 'API base URL must start with https://' }, 400);
+    repo.setSettings({
+      // blank secret fields mean "keep the current value"
+      sf_api_key: (b.get('api_key') || '').trim() || undefined,
+      sf_secret_key: (b.get('secret_key') || '').trim() || undefined,
+      sf_webhook_token: b.get('regenerate_token') === '1' ? randomBytes(24).toString('hex') : (b.get('webhook_token') || '').trim() || undefined,
+      sf_poll_minutes: poll === null ? undefined : poll,
+      sf_base_url: base,
+    });
+    reloadCourier();
+    redirect(res, '/courier', { type: 'ok', text: 'Courier settings saved' });
+  });
+
+  on('POST', '/courier/clear', async (req, res) => {
+    repo.setSettings({ sf_api_key: null, sf_secret_key: null });
+    reloadCourier();
+    redirect(res, '/courier', { type: 'ok', text: 'Saved API keys removed' });
+  });
+
+  on('POST', '/courier/test', async (req, res) => {
+    try {
+      if (!courier.configured) throw new Error('Enter the API key and secret key first');
+      const bal = await courier.balance();
+      redirect(res, '/courier', { type: 'ok', text: `Connected to Steadfast ✓ — current balance ৳${bal ?? '?'}` });
+    } catch (e) {
+      redirect(res, '/courier', { type: 'error', text: `Connection failed: ${e.message}` });
+    }
+  });
+
+  on('POST', '/courier/sync', async (req, res) => {
+    try {
+      if (!courier.configured) throw new Error('Steadfast is not set up yet');
+      const n = await pollAll(repo, courier, log);
+      redirect(res, '/courier', { type: 'ok', text: `Checked ${n} parcel${n === 1 ? '' : 's'} with Steadfast` });
+    } catch (e) {
+      redirect(res, '/courier', { type: 'error', text: e.message });
+    }
+  });
+
+  on('POST', '/courier/send', async (req, res) => {
+    const ids = (await formBody(req)).getAll('order_id').map(Number).filter(Boolean);
+    if (!ids.length) return redirect(res, '/courier', { type: 'error', text: 'Select at least one order' });
+    let ok = 0;
+    const failed = [];
+    for (const id of ids.slice(0, 100)) {
+      try {
+        await sendOrder(repo, courier, id);
+        ok++;
+      } catch (e) {
+        repo.addEvent(id, 'error', `Send to Steadfast failed: ${e.message}`);
+        failed.push(`#${id}: ${e.message}`);
+      }
+    }
+    const text = `Sent ${ok} order${ok === 1 ? '' : 's'} to Steadfast` + (failed.length ? `. Failed ${failed.length} — ${failed.slice(0, 3).join('; ')}` : '');
+    redirect(res, '/courier', { type: failed.length ? 'error' : 'ok', text });
+  });
+
   // ----- Steadfast webhook -----
   on('POST', '/webhooks/steadfast', async (req, res) => {
     const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
     const auth = req.headers.authorization || '';
     const token = auth.replace(/^Bearer\s+/i, '');
-    if (!config.steadfast.webhookToken || !safeEq(token, config.steadfast.webhookToken)) {
+    const expected = sfConfig().webhookToken;
+    if (!expected || !safeEq(token, expected)) {
       return json(401, { status: 'error', message: 'Unauthorized' });
     }
     let body;
@@ -253,14 +351,17 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   });
 
   let pollTimer;
+  const restartPolling = () => { clearInterval(pollTimer); pollTimer = null; if (started) startPolling(); };
+  let started = false;
   const startPolling = () => {
-    const mins = config.steadfast.pollMinutes;
+    started = true;
+    const mins = sfConfig().pollMinutes;
     if (!mins || !courier.configured) return;
     pollTimer = setInterval(() => pollAll(repo, courier, log).catch((e) => log.error(e)), mins * 60 * 1000);
     pollTimer.unref();
   };
 
-  return { server, repo, courier, startPolling, stop: () => clearInterval(pollTimer) };
+  return { server, repo, get courier() { return courier; }, startPolling, stop: () => clearInterval(pollTimer) };
 }
 
 // ---------- small utilities ----------

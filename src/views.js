@@ -19,7 +19,7 @@ export function layout({ title, body, shop, authed = true, flash }) {
 ${authed ? `<header class="top">
   <a class="brand" href="/">${esc(shop.name)} <small>Billing</small></a>
   <nav>
-    <a href="/">Dashboard</a><a href="/orders">Orders</a><a href="/orders/new" class="btn sm">+ New order</a><a href="/products">Products</a>
+    <a href="/">Dashboard</a><a href="/orders">Orders</a><a href="/orders/new" class="btn sm">+ New order</a><a href="/products">Products</a><a href="/courier">Courier</a>
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
 </header>` : ''}
@@ -46,7 +46,7 @@ export function loginPage({ error }) {
 export function dashboardPage(d, steadfastOn) {
   const tile = (t, v, href) => `<a class="tile" href="${href}"><span>${esc(t)}</span><strong>${v}</strong></a>`;
   return `<h1>Dashboard</h1>
-${steadfastOn ? '' : '<p class="warn">Steadfast API keys are not set — orders can\'t be sent to the courier until you add them to <code>.env</code>.</p>'}
+${steadfastOn ? '' : '<p class="warn">Steadfast isn\'t connected yet — orders can\'t be sent to the courier. <a href="/courier">Set it up in Courier</a>.</p>'}
 <div class="tiles">
   ${tile("Today's orders", `${d.today.n} · ${tk(d.today.amt)}`, '/orders')}
   ${tile('Pending', d.byStatus.pending, '/orders?status=pending')}
@@ -126,7 +126,7 @@ export function orderPage(o, { steadfastOn }) {
   const nextBtns = [];
   if (o.status === 'pending') nextBtns.push(statusBtn(o.id, 'confirmed', 'Mark confirmed'));
   if (!o.consignment_id && ['pending', 'confirmed'].includes(o.status)) {
-    nextBtns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${steadfastOn ? '' : 'disabled title="Add Steadfast API keys in .env"'}>Send to Steadfast</button></form>`);
+    nextBtns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${steadfastOn ? '' : 'disabled title="Set up Steadfast on the Courier page"'}>Send to Steadfast</button></form>`);
   }
   if (o.consignment_id) nextBtns.push(`<form method="post" action="/orders/${o.id}/refresh" class="inline"><button class="btn ghost">Refresh courier status</button></form>`);
   if (['pending', 'confirmed'].includes(o.status)) nextBtns.push(statusBtn(o.id, 'cancelled', 'Cancel order', 'danger'));
@@ -222,6 +222,73 @@ ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !e.active ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
 </form></section></div>`;
+}
+
+const mask = (v) => (v ? `••••••••${esc(String(v).slice(-4))}` : '');
+
+export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip, inFlight, error }) {
+  const src = (onPage, val) => (onPage ? '<small class="muted">saved here</small>' : val ? '<small class="muted">from .env</small>' : '<small class="error-text">not set</small>');
+  return `<div class="row"><h1>Courier management</h1>
+  <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? 'Steadfast connected' : 'Not connected'}</span></div>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+
+<div class="grid2">
+<section class="card">
+  <h2>Steadfast API</h2>
+  <p class="muted">Get these in the Steadfast merchant panel → <b>API</b>. Leave a key field blank to keep the saved value.</p>
+  <form method="post" action="/courier/settings" autocomplete="off">
+    <label>API Key ${src(fromPage.apiKey, cfg.apiKey)}
+      <input name="api_key" placeholder="${cfg.apiKey ? mask(cfg.apiKey) : 'Paste API key'}" autocomplete="off"></label>
+    <label>Secret Key ${src(fromPage.secretKey, cfg.secretKey)}
+      <input name="secret_key" type="password" placeholder="${cfg.secretKey ? mask(cfg.secretKey) : 'Paste secret key'}" autocomplete="new-password"></label>
+    <label>Auto-sync every (minutes, 0 = off)
+      <input name="poll_minutes" type="number" min="0" max="1440" value="${esc(cfg.pollMinutes)}"></label>
+    <details><summary class="muted">Advanced</summary>
+      <label>API base URL <input name="base_url" value="${esc(cfg.baseUrl)}"></label>
+    </details>
+    <button class="btn">Save settings</button>
+  </form>
+  <div class="actions" style="margin-top:12px">
+    <form method="post" action="/courier/test" class="inline"><button class="btn ghost">Test connection</button></form>
+    ${fromPage.apiKey || fromPage.secretKey ? '<form method="post" action="/courier/clear" class="inline"><button class="btn danger">Remove saved keys</button></form>' : ''}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Automatic status updates (webhook)</h2>
+  <p class="muted">Paste these two values into Steadfast's webhook settings so delivery updates arrive instantly.</p>
+  <label>Callback URL
+    <span class="copy"><input readonly value="${esc(webhookUrl)}" id="wh-url"><button type="button" class="btn ghost sm" data-copy="wh-url">Copy</button></span></label>
+  <label>Auth token (Bearer) ${src(fromPage.webhookToken, cfg.webhookToken)}
+    <span class="copy"><input readonly value="${esc(cfg.webhookToken)}" id="wh-token" placeholder="Generate a token →"><button type="button" class="btn ghost sm" data-copy="wh-token" ${cfg.webhookToken ? '' : 'disabled'}>Copy</button></span></label>
+  <form method="post" action="/courier/settings" class="inline">
+    <input type="hidden" name="regenerate_token" value="1">
+    <button class="btn ghost sm" ${cfg.webhookToken ? 'data-confirm="Generate a new token? You must paste the new one into Steadfast again."' : ''}>${cfg.webhookToken ? 'Generate new token' : 'Generate token'}</button>
+  </form>
+  ${webhookUrl.startsWith('https://') ? '' : '<p class="warn">Steadfast needs an <b>https://</b> address — set up the domain + certificate first (see README).</p>'}
+</section>
+</div>
+
+<section class="card">
+  <div class="row"><h2>Ready to ship <small class="muted">${readyToShip.length} confirmed, not sent</small></h2></div>
+  ${readyToShip.length ? `<form method="post" action="/courier/send">
+  <table><thead><tr><th><input type="checkbox" data-check-all="order_id" checked aria-label="Select all"></th><th>Invoice</th><th>Customer</th><th>Phone</th><th>Address</th><th class="r">COD</th></tr></thead><tbody>
+  ${readyToShip.map((o) => `<tr><td><input type="checkbox" name="order_id" value="${o.id}" checked></td><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td>
+  <td>${esc(o.customer_name)}</td><td>${esc(o.customer_phone)}</td><td><small>${esc(o.customer_address)}</small></td><td class="r">${tk(o.total - o.paid)}</td></tr>`).join('')}
+  </tbody></table>
+  <button class="btn" style="margin-top:10px" ${configured ? '' : 'disabled title="Connect Steadfast first"'}>Send selected to Steadfast</button>
+  </form>` : '<p class="muted">Nothing waiting. Mark orders as <b>confirmed</b> and they appear here.</p>'}
+</section>
+
+<section class="card">
+  <div class="row"><h2>With courier <small class="muted">${inFlight.length} parcels</small></h2>
+  <form method="post" action="/courier/sync" class="inline"><button class="btn ghost sm" ${configured ? '' : 'disabled'}>Sync statuses now</button></form></div>
+  ${inFlight.length ? `<table><thead><tr><th>Invoice</th><th>Customer</th><th>Consignment</th><th>Tracking</th><th>Steadfast status</th><th class="r">COD</th><th>Updated</th></tr></thead><tbody>
+  ${inFlight.map((o) => `<tr><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td><td>${esc(o.customer_name)}</td><td>${esc(o.consignment_id)}</td>
+  <td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : '-'}</td>
+  <td>${badge(o.status)} <small>${esc(label(o.courier_status || ''))}</small></td><td class="r">${tk(o.total - o.paid)}</td><td><small>${fmtDate(o.updated_at)}</small></td></tr>`).join('')}
+  </tbody></table>` : '<p class="muted">No parcels with the courier right now.</p>'}
+</section>`;
 }
 
 export function notFoundPage() {

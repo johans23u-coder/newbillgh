@@ -102,3 +102,10 @@ tr.due td { border-top: 2px solid var(--ink); font-size: 1.05rem; }
   .sheet { margin: 0; padding: 0; max-width: none; }
   .noprint { display: none; }
 }
+
+/* courier page */
+.copy { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.copy input { margin: 0; font-family: ui-monospace, monospace; font-size: .85rem; }
+.error-text { color: var(--danger); }
+details { margin-bottom: 10px; }
+details summary { cursor: pointer; margin-bottom: 8px; }

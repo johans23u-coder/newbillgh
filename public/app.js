@@ -42,3 +42,20 @@
   form.addEventListener('change', recalc);
   addRow();
 })();
+
+// Courier page helpers: copy buttons, select-all, confirm prompts.
+document.addEventListener('click', (e) => {
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    const input = document.getElementById(copy.dataset.copy);
+    input.select();
+    (navigator.clipboard ? navigator.clipboard.writeText(input.value) : Promise.resolve(document.execCommand('copy')))
+      .then(() => { const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(() => (copy.textContent = t), 1500); });
+  }
+  const all = e.target.closest('[data-check-all]');
+  if (all) document.querySelectorAll(`input[name="${all.dataset.checkAll}"]`).forEach((c) => (c.checked = all.checked));
+});
+document.addEventListener('submit', (e) => {
+  const btn = e.submitter || e.target.querySelector('[data-confirm]');
+  if (btn && btn.dataset.confirm && !window.confirm(btn.dataset.confirm)) e.preventDefault();
+});

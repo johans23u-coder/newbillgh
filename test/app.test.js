@@ -17,13 +17,15 @@ before(async () => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
-      assert.equal(req.headers['api-key'], 'k');
-      assert.equal(req.headers['secret-key'], 's');
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/create_order') {
         const b = JSON.parse(body);
         sent.push(b);
         return res.end(JSON.stringify({ status: 200, message: 'Consignment has been created successfully.', consignment: { consignment_id: 1424107, invoice: b.invoice, tracking_code: '15BAEB8A', status: 'in_review' } }));
+      }
+      if (req.url === '/get_balance') {
+        if (req.headers['api-key'] !== 'k') { res.statusCode = 401; return res.end(JSON.stringify({ status: 401, message: 'Unauthorized' })); }
+        return res.end(JSON.stringify({ status: 200, current_balance: 5000 }));
       }
       if (req.url.startsWith('/status_by_cid/')) return res.end(JSON.stringify({ status: 200, delivery_status: nextStatus }));
       res.statusCode = 404; res.end('{}');
@@ -192,11 +194,71 @@ test('cancel restores stock, reopening takes it again', async () => {
 });
 
 test('pages render', async () => {
-  for (const path of ['/', '/orders', '/orders?status=delivered&q=Rahim', '/orders/new', '/products', '/products?edit=1', '/public/style.css', '/public/app.js']) {
+  for (const path of ['/courier', '/', '/orders', '/orders?status=delivered&q=Rahim', '/orders/new', '/products', '/products?edit=1', '/public/style.css', '/public/app.js']) {
     assert.equal((await get(path)).status, 200, path);
   }
   assert.equal((await get('/orders/99999')).status, 404);
   assert.equal((await get('/public/../src/db.js')).status, 404);
+});
+
+test('courier management page: settings, test, bulk send, sync, token', async () => {
+  // page shows connected (keys from env) and webhook URL
+  let html = await (await get('/courier')).text();
+  assert.match(html, /Steadfast connected/);
+  assert.match(html, /\/webhooks\/steadfast/);
+  assert.ok(!html.includes('value="k"'), 'secret keys must not be echoed');
+
+  // test connection
+  let r = await post('/courier/test', {});
+  assert.equal(r.status, 303);
+  html = await (await fetch(base + '/courier', { headers: { Cookie: `${cookie}; ${r.headers.get('set-cookie').split(';')[0]}` } })).text();
+  assert.match(html, /Connected to Steadfast/);
+
+  // invalid poll interval rejected
+  assert.equal((await post('/courier/settings', { poll_minutes: 'abc' })).status, 400);
+
+  // saving a wrong API key on the page overrides .env and the test fails
+  await post('/courier/settings', { api_key: 'wrong', secret_key: '', poll_minutes: '15' });
+  assert.equal(app.repo.getSettings().sf_api_key, 'wrong');
+  assert.equal(app.repo.getSettings().sf_poll_minutes, '15');
+  r = await post('/courier/test', {});
+  const flash = JSON.parse(Buffer.from(decodeURIComponent(r.headers.get('set-cookie').split(';')[0].split('=')[1]), 'base64url').toString());
+  assert.equal(flash.type, 'error');
+
+  // blank key field keeps the saved value; remove saved keys falls back to .env
+  await post('/courier/settings', { api_key: '', poll_minutes: '15' });
+  assert.equal(app.repo.getSettings().sf_api_key, 'wrong');
+  await post('/courier/clear', {});
+  assert.equal(app.repo.getSettings().sf_api_key, undefined);
+  assert.equal(app.courier.configured, true);
+
+  // bulk send confirmed orders
+  const p = app.repo.listProducts().find((x) => x.sku === 'GB1');
+  const readyBefore = app.repo.ordersReadyToShip().length;
+  const a = app.repo.createOrder({ customer_name: 'A', customer_phone: '01911111111', customer_address: 'Sylhet', items: [{ product_id: p.id, qty: 1 }] });
+  const b = app.repo.createOrder({ customer_name: 'B', customer_phone: '01922222222', customer_address: 'Khulna', items: [{ product_id: p.id, qty: 1 }] });
+  app.repo.setStatus(a, 'confirmed'); app.repo.setStatus(b, 'confirmed');
+  html = await (await get('/courier')).text();
+  assert.ok(html.includes(`Ready to ship <small class="muted">${readyBefore + 2} confirmed`));
+  const before = sent.length;
+  const form = new URLSearchParams(); form.append('order_id', a); form.append('order_id', b);
+  assert.equal((await post('/courier/send', form)).status, 303);
+  assert.equal(sent.length, before + 2);
+  assert.equal(app.repo.getOrder(a).status, 'shipped');
+  assert.equal(app.repo.ordersReadyToShip().length, readyBefore);
+
+  // sync now
+  nextStatus = 'hold';
+  assert.equal((await post('/courier/sync', {})).status, 303);
+  assert.equal(app.repo.getOrder(a).status, 'on_hold');
+
+  // generate webhook token: old env token stops working, new one works
+  await post('/courier/settings', { regenerate_token: '1' });
+  const tok = app.repo.getSettings().sf_webhook_token;
+  assert.match(tok, /^[0-9a-f]{48}$/);
+  const hook = (t) => fetch(base + '/webhooks/steadfast', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` }, body: JSON.stringify({ consignment_id: 1424107, status: 'delivered' }) });
+  assert.equal((await hook('hooktoken')).status, 401);
+  assert.equal((await hook(tok)).status, 200);
 });
 
 test('logout ends session', async () => {
