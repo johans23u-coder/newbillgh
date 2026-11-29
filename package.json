@@ -1,0 +1,17 @@
+{
+  "name": "garnish-hunt-billing",
+  "version": "1.0.0",
+  "description": "Self-hosted order management & billing for Garnish Hunt, with Steadfast courier integration",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  },
+  "author": "etechs (etechs.net)",
+  "license": "UNLICENSED",
+  "private": true
+}
