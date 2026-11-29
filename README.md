@@ -30,6 +30,16 @@ npm test                  # 11 end-to-end tests against a fake Steadfast and SMS
 
 ## Install on the Contabo VPS
 
+**One command** (new install or upgrade). Run it on the VPS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/johans23u-coder/newbillgh/oms-v2/deploy/install.sh | sudo bash
+```
+
+It asks for the web address, an email for the HTTPS certificate and the admin password. It then sets up Node 22, the service, nginx, HTTPS and nightly backups. On an existing first-version install it backs up the database and copies the orders over. Run it again any time to update.
+
+The manual steps below do the same thing.
+
 ```bash
 # 1. Node 22 and nginx
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs nginx
