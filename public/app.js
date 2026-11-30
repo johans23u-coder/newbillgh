@@ -421,3 +421,81 @@ document.addEventListener('click', (e) => {
   if (!b) return;
   $$('#return-form input[data-max]').forEach((i) => { i.value = b.dataset.fill === 'all' ? i.dataset.max : 0; });
 });
+
+// ---------- purchase form ----------
+(() => {
+  const form = document.getElementById('purchase-form');
+  if (!form) return;
+  const tbody = $('#p-items tbody', form);
+  const tpl = document.getElementById('p-row');
+  const recalc = () => {
+    let sub = 0;
+    $$('tr', tbody).forEach((tr) => {
+      const q = Number(tr.querySelector('[name="qty"]').value) || 0;
+      const c = Number(tr.querySelector('[name="cost"]').value) || 0;
+      tr.querySelector('.line').textContent = fmt(q * c); sub += q * c;
+    });
+    const total = Math.max(0, sub - (Number(form.elements.discount.value) || 0) + (Number(form.elements.shipping.value) || 0));
+    $('#p-sub').textContent = fmt(sub); $('#p-total').textContent = fmt(total);
+    const paid = Number(form.elements.paid.value) || 0;
+    $('#p-due').textContent = paid >= total ? (paid > total ? `Advance ${fmt(paid - total)} stays as supplier credit` : 'Fully paid') : `Due ${fmt(total - paid)} — added to the supplier's balance`;
+  };
+  const add = (item) => {
+    tbody.appendChild(tpl.content.cloneNode(true));
+    const tr = tbody.lastElementChild;
+    const sel = tr.querySelector('select');
+    if (item) { sel.value = String(item.product_id); tr.querySelector('[name="qty"]').value = item.qty || 1; tr.querySelector('[name="cost"]').value = item.cost ?? sel.selectedOptions[0]?.dataset.cost ?? 0; }
+    sel.addEventListener('change', () => { tr.querySelector('[name="cost"]').value = sel.selectedOptions[0]?.dataset.cost || 0; recalc(); });
+    recalc();
+    return tr;
+  };
+  let items = [];
+  try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
+  if (items.length) items.forEach(add); else add();
+  $('#p-add').addEventListener('click', () => add().querySelector('select').focus());
+  tbody.addEventListener('click', (e) => { if (e.target.classList.contains('remove') && tbody.children.length > 1) { e.target.closest('tr').remove(); recalc(); } });
+  form.addEventListener('input', recalc);
+  const sup = form.elements.supplier_id; const ns = $('.new-sup', form);
+  const syncSup = () => { ns.hidden = Boolean(sup.value); };
+  sup.addEventListener('change', syncSup); syncSup();
+})();
+
+// ---------- HRM: report activity (clicks / typing), at most once a minute ----------
+(() => {
+  if (!document.querySelector('header.top')) return; // only for signed-in pages
+  let clicks = 0; let lastSent = 0;
+  const flush = (force) => {
+    if (!clicks) return;
+    const now = Date.now();
+    if (!force && now - lastSent < 60000) return;
+    lastSent = now;
+    const body = JSON.stringify({ clicks });
+    clicks = 0;
+    try { fetch('/hrm/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }); } catch { /* offline */ }
+  };
+  const bump = () => { clicks++; flush(false); };
+  document.addEventListener('click', bump, { passive: true, capture: true });
+  document.addEventListener('keydown', bump, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
+  setInterval(() => flush(false), 30000);
+})();
+
+// ---------- count-up numbers ----------
+(() => {
+  const els = $$('.count[data-count]');
+  if (!els.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const show = (el, v) => {
+    const money = el.dataset.money === '1';
+    const s = Math.round(v).toLocaleString('en-IN');
+    el.textContent = `${money ? '৳' : ''}${s}${el.dataset.suffix || ''}`;
+  };
+  const run = (el) => {
+    const end = Number(el.dataset.count) || 0;
+    if (Math.abs(end) < 2) return;
+    const t0 = performance.now(); const dur = 700;
+    const step = (t) => { const p = Math.min(1, (t - t0) / dur); show(el, end * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(step); };
+    show(el, 0); requestAnimationFrame(step);
+  };
+  const io = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => entries.forEach((e) => { if (e.isIntersecting) { run(e.target); io.unobserve(e.target); } })) : null;
+  els.forEach((el) => (io ? io.observe(el) : run(el)));
+})();

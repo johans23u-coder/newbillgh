@@ -1,0 +1,393 @@
+// Purchases: dashboard, new purchase (stock in + average cost), suppliers with due/credit,
+// supplier payments & ledger, expenses.
+import { esc, tk, fmtDate, ago, qs } from './views.js';
+import * as C from './charts.js';
+import { tx } from './db.js';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS suppliers (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, address TEXT, note TEXT,
+  opening_balance INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS purchases (
+  id INTEGER PRIMARY KEY, ref_no TEXT, supplier_id INTEGER NOT NULL REFERENCES suppliers(id), date TEXT NOT NULL,
+  note TEXT, subtotal INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, shipping INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS purchase_items (
+  id INTEGER PRIMARY KEY, purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+  product_id INTEGER REFERENCES products(id), name TEXT NOT NULL, qty INTEGER NOT NULL, cost INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supplier_payments (
+  id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES suppliers(id), purchase_id INTEGER REFERENCES purchases(id) ON DELETE SET NULL,
+  amount INTEGER NOT NULL, method TEXT, note TEXT, date TEXT NOT NULL, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY, date TEXT NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL, method TEXT, note TEXT,
+  created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_purch_supplier ON purchases(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_purch_date ON purchases(date);
+CREATE INDEX IF NOT EXISTS idx_pay_supplier ON supplier_payments(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_exp_date ON expenses(date);
+`;
+
+export const METHODS = ['Cash', 'bKash', 'Nagad', 'Rocket', 'Bank', 'Card', 'Other'];
+export const EXPENSE_CATEGORIES = ['Packaging', 'Delivery / courier', 'Ads & marketing', 'Rent', 'Salary', 'Utilities', 'Internet & software', 'Transport', 'Office', 'Other'];
+
+const int = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : 0; };
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+
+export function install(ctx) {
+  const { on, db, repo, page, send, redirect, formBody, attempt, back, UserError, tz } = ctx;
+  db.exec(SCHEMA);
+  const q = (sql) => db.prepare(sql);
+  const today = () => new Date(Date.now() + Number(tz.match(/-?\d+/)[0]) * 3600e3).toISOString().slice(0, 10);
+  const monthStart = () => `${today().slice(0, 8)}01`;
+
+  // ------------------------------------------------------------ data
+  const P = {
+    suppliers({ withBalance = true, includeInactive = false } = {}) {
+      return q(`SELECT s.*,
+          s.opening_balance + COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id),0) - COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE supplier_id = s.id),0) AS balance,
+          COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id),0) AS purchased,
+          (SELECT MAX(date) FROM purchases WHERE supplier_id = s.id) AS last_purchase
+        FROM suppliers s ${includeInactive ? '' : 'WHERE s.active = 1'} ORDER BY s.name`).all();
+    },
+    supplier(id) {
+      return q(`SELECT s.*, s.opening_balance + COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id),0) - COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE supplier_id = s.id),0) AS balance
+        FROM suppliers s WHERE id = ?`).get(id);
+    },
+    saveSupplier({ id, name, phone, address, note, opening_balance, active = true }) {
+      name = String(name || '').trim();
+      if (!name) throw new UserError('Supplier name is required');
+      const vals = [name, String(phone || '').trim() || null, String(address || '').trim() || null, String(note || '').trim() || null, int(opening_balance), active ? 1 : 0];
+      if (id) { q('UPDATE suppliers SET name=?, phone=?, address=?, note=?, opening_balance=?, active=? WHERE id=?').run(...vals, id); return Number(id); }
+      return Number(q('INSERT INTO suppliers (name, phone, address, note, opening_balance, active) VALUES (?,?,?,?,?,?)').run(...vals).lastInsertRowid);
+    },
+    createPurchase(d, user) {
+      return tx(db, () => {
+        let supplierId = Number(d.supplier_id) || null;
+        if (!supplierId && String(d.new_supplier || '').trim()) supplierId = P.saveSupplier({ name: d.new_supplier, phone: d.new_supplier_phone });
+        if (!supplierId || !P.supplier(supplierId)) throw new UserError('Choose a supplier (or type a new supplier name)');
+        const date = isDate(d.date) ? d.date : today();
+        const lines = [];
+        for (const it of d.items || []) {
+          const qty = int(it.qty); const cost = int(it.cost);
+          if (!it.product_id && !qty) continue;
+          const p = repo.getProduct(Number(it.product_id));
+          if (!p) throw new UserError('Choose a product on every line');
+          if (qty <= 0) throw new UserError(`${p.name}: quantity must be at least 1`);
+          if (cost < 0) throw new UserError(`${p.name}: cost can't be negative`);
+          lines.push({ p, qty, cost });
+        }
+        if (!lines.length) throw new UserError('Add at least one product');
+        const subtotal = lines.reduce((t, l) => t + l.qty * l.cost, 0);
+        const discount = Math.max(0, int(d.discount)); const shipping = Math.max(0, int(d.shipping));
+        if (discount > subtotal + shipping) throw new UserError('Discount is larger than the purchase');
+        const total = subtotal - discount + shipping;
+        const paid = Math.max(0, int(d.paid));
+        const id = Number(q('INSERT INTO purchases (ref_no, supplier_id, date, note, subtotal, discount, shipping, total, created_by) VALUES (?,?,?,?,?,?,?,?,?)')
+          .run(String(d.ref_no || '').trim() || null, supplierId, date, String(d.note || '').trim() || null, subtotal, discount, shipping, total, user?.name || null).lastInsertRowid);
+        const ref = `PO-${String(id).padStart(4, '0')}`;
+        // landed cost: spread shipping minus discount over the units by value
+        const factor = subtotal ? (subtotal - discount + shipping) / subtotal : 1;
+        for (const { p, qty, cost } of lines) {
+          q('INSERT INTO purchase_items (purchase_id, product_id, name, qty, cost) VALUES (?,?,?,?,?)').run(id, p.id, p.name, qty, cost);
+          const fresh = repo.getProduct(p.id);
+          const landed = Math.round(cost * factor);
+          const oldUnits = Math.max(0, fresh.stock);
+          const avg = oldUnits + qty ? Math.round((oldUnits * (fresh.cost || landed) + qty * landed) / (oldUnits + qty)) : landed;
+          q('UPDATE products SET cost = ? WHERE id = ?').run(avg, p.id);
+          repo.moveStock(p.id, qty, 'Purchase received', { refType: 'purchase', refId: id, note: ref, user });
+        }
+        if (paid) P.addPayment({ supplier_id: supplierId, purchase_id: id, amount: paid, method: d.method, date, note: `Paid with ${ref}` }, user);
+        return id;
+      });
+    },
+    deletePurchase(id, user) {
+      return tx(db, () => {
+        const p = q('SELECT * FROM purchases WHERE id = ?').get(id);
+        if (!p) throw new UserError('Purchase not found');
+        const ref = `PO-${String(id).padStart(4, '0')}`;
+        for (const it of q('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id)) {
+          const prod = it.product_id && repo.getProduct(it.product_id);
+          if (prod && prod.stock < it.qty) throw new UserError(`Can't delete: only ${prod.stock} × ${prod.name} left in stock (purchase added ${it.qty})`);
+        }
+        for (const it of q('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id)) {
+          if (it.product_id) repo.moveStock(it.product_id, -it.qty, 'Purchase deleted', { refType: 'purchase', refId: id, note: ref, user });
+        }
+        q('DELETE FROM supplier_payments WHERE purchase_id = ?').run(id);
+        q('DELETE FROM purchases WHERE id = ?').run(id);
+      });
+    },
+    addPayment({ supplier_id, purchase_id = null, amount, method, date, note }, user) {
+      const amt = int(amount);
+      if (amt <= 0) throw new UserError('Payment amount must be more than 0');
+      if (!P.supplier(Number(supplier_id))) throw new UserError('Supplier not found');
+      q('INSERT INTO supplier_payments (supplier_id, purchase_id, amount, method, note, date, created_by) VALUES (?,?,?,?,?,?,?)')
+        .run(Number(supplier_id), purchase_id ? Number(purchase_id) : null, amt, METHODS.includes(method) ? method : 'Cash', String(note || '').trim() || null, isDate(date) ? date : today(), user?.name || null);
+    },
+    purchase(id) {
+      const p = q('SELECT p.*, s.name AS supplier FROM purchases p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ?').get(id);
+      if (!p) return null;
+      p.items = q('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id);
+      p.payments = q('SELECT * FROM supplier_payments WHERE purchase_id = ? ORDER BY date, id').all(id);
+      p.paid = p.payments.reduce((t, x) => t + x.amount, 0);
+      p.ref = `PO-${String(id).padStart(4, '0')}`;
+      return p;
+    },
+    purchases({ supplierId, from, to, limit = 100 } = {}) {
+      const where = []; const args = [];
+      if (supplierId) { where.push('p.supplier_id = ?'); args.push(supplierId); }
+      if (isDate(from)) { where.push('p.date >= ?'); args.push(from); }
+      if (isDate(to)) { where.push('p.date <= ?'); args.push(to); }
+      return q(`SELECT p.*, s.name AS supplier, COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE purchase_id = p.id),0) AS paid,
+          (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = p.id) AS lines, (SELECT SUM(qty) FROM purchase_items WHERE purchase_id = p.id) AS units
+        FROM purchases p JOIN suppliers s ON s.id = p.supplier_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.date DESC, p.id DESC LIMIT ?`).all(...args, limit);
+    },
+    ledger(supplierId) {
+      const s = P.supplier(supplierId);
+      const rows = [
+        ...q('SELECT id, date, total AS debit, 0 AS credit, ref_no, created_at FROM purchases WHERE supplier_id = ?').all(supplierId).map((r) => ({ ...r, type: 'Purchase', ref: `PO-${String(r.id).padStart(4, '0')}`, link: `/purchases/${r.id}` })),
+        ...q('SELECT id, date, 0 AS debit, amount AS credit, method, note, purchase_id, created_at FROM supplier_payments WHERE supplier_id = ?').all(supplierId).map((r) => ({ ...r, type: `Payment (${r.method || 'Cash'})`, ref: r.purchase_id ? `PO-${String(r.purchase_id).padStart(4, '0')}` : '', link: r.purchase_id ? `/purchases/${r.purchase_id}` : null })),
+      ].sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at));
+      let bal = s.opening_balance;
+      for (const r of rows) { bal += r.debit - r.credit; r.balance = bal; }
+      return rows;
+    },
+    addExpense({ date, category, amount, method, note }, user) {
+      const amt = int(amount);
+      if (amt <= 0) throw new UserError('Amount must be more than 0');
+      const cat = String(category || '').trim().slice(0, 40);
+      if (!cat) throw new UserError('Choose a category');
+      q('INSERT INTO expenses (date, category, amount, method, note, created_by) VALUES (?,?,?,?,?,?)')
+        .run(isDate(date) ? date : today(), cat, amt, METHODS.includes(method) ? method : 'Cash', String(note || '').trim() || null, user?.name || null);
+    },
+    expenses({ from, to } = {}) {
+      return q(`SELECT * FROM expenses WHERE date >= ? AND date <= ? ORDER BY date DESC, id DESC`).all(isDate(from) ? from : '0000-01-01', isDate(to) ? to : '9999-12-31');
+    },
+    expenseTotals({ from, to } = {}) {
+      return q(`SELECT category AS label, SUM(amount) AS value FROM expenses WHERE date >= ? AND date <= ? GROUP BY category ORDER BY value DESC`).all(isDate(from) ? from : '0000-01-01', isDate(to) ? to : '9999-12-31');
+    },
+    purchaseTotal({ from, to } = {}) {
+      return q('SELECT COALESCE(SUM(total),0) AS t, COUNT(*) AS n FROM purchases WHERE date >= ? AND date <= ?').get(from, to);
+    },
+  };
+  ctx.purchases = P;
+
+  // ------------------------------------------------------------ views
+  const tabs = (on) => `<div class="row"><h1>Purchases</h1><div class="actions"><a class="btn ghost" href="/purchases/expenses">+ Expense</a><a class="btn" href="/purchases/new">+ New purchase</a></div></div>
+<nav class="tabs">${[['dash', '/purchases', 'Dashboard'], ['new', '/purchases/new', 'New purchase'], ['list', '/purchases/list', 'All purchases'], ['suppliers', '/purchases/suppliers', 'Suppliers'], ['expenses', '/purchases/expenses', 'Expenses']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+  const balanceCell = (b) => (b > 0 ? `<b class="error-text">${tk(b)} due</b>` : b < 0 ? `<b class="ok-text">${tk(-b)} credit</b>` : '<span class="muted">settled</span>');
+  const payState = (p) => (p.paid >= p.total ? '<span class="badge s-delivered">paid</span>' : p.paid > 0 ? '<span class="badge s-on_hold">partly paid</span>' : '<span class="badge s-cancelled">unpaid</span>');
+  const methodOpts = (sel) => METHODS.map((m) => `<option ${m === sel ? 'selected' : ''}>${m}</option>`).join('');
+  const purchaseTable = (rows) => (rows.length ? `<table><thead><tr><th>Ref</th><th>Date</th><th>Supplier</th><th class="r">Items</th><th class="r">Total</th><th class="r">Paid</th><th>Status</th></tr></thead><tbody>
+    ${rows.map((p) => `<tr><td><a href="/purchases/${p.id}"><b>PO-${String(p.id).padStart(4, '0')}</b></a>${p.ref_no ? `<br><small class="muted">${esc(p.ref_no)}</small>` : ''}</td><td>${esc(p.date)}</td>
+      <td><a href="/purchases/suppliers/${p.supplier_id}">${esc(p.supplier)}</a></td><td class="r">${p.units || 0}</td><td class="r">${tk(p.total)}</td><td class="r">${tk(p.paid)}</td><td>${payState(p)}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="muted empty">No purchases yet.</p>');
+
+  on('GET', '/purchases', (req, res) => {
+    const ms = monthStart(); const t = today();
+    const month = P.purchaseTotal({ from: ms, to: t });
+    const sups = P.suppliers();
+    const due = sups.filter((s) => s.balance > 0).reduce((a, s) => a + s.balance, 0);
+    const credit = sups.filter((s) => s.balance < 0).reduce((a, s) => a - s.balance, 0);
+    const exp = P.expenseTotals({ from: ms, to: t });
+    const months = [];
+    for (let k = 5; k >= 0; k--) {
+      const d = new Date(`${ms}T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() - k);
+      const from = d.toISOString().slice(0, 10); const e = new Date(d); e.setUTCMonth(e.getUTCMonth() + 1); e.setUTCDate(0);
+      months.push({ label: d.toLocaleString('en', { month: 'short', timeZone: 'UTC' }), value: P.purchaseTotal({ from, to: e.toISOString().slice(0, 10) }).t });
+    }
+    const body = `${tabs('dash')}
+${C.kpis([
+  { label: 'Purchases this month', value: month.t, money: true, sub: `${month.n} purchase${month.n === 1 ? '' : 's'}` },
+  { label: 'You owe suppliers', value: due, money: true, href: '/purchases/suppliers', cls: due ? 'hot' : '' },
+  { label: 'Supplier credit', value: credit, money: true, sub: 'advance paid', href: '/purchases/suppliers' },
+  { label: 'Expenses this month', value: exp.reduce((a, x) => a + x.value, 0), money: true, href: '/purchases/expenses' },
+  { label: 'Suppliers', value: sups.length, href: '/purchases/suppliers' },
+])}
+<div class="grid2 wide-left">
+  <section class="card"><h2>Purchases · last 6 months</h2>${C.bars(months)}</section>
+  <section class="card"><h2>Biggest dues</h2>${C.hbars(sups.filter((s) => s.balance > 0).sort((a, b) => b.balance - a.balance).slice(0, 6).map((s) => ({ label: s.name, value: s.balance, color: '#d9644a' })), { money: true })}</section>
+</div>
+<div class="grid2 wide-left">
+  <section class="card flush"><div class="row pad"><h2>Recent purchases</h2><a href="/purchases/list">All →</a></div>${purchaseTable(P.purchases({ limit: 8 }))}</section>
+  <section class="card"><h2>Expenses this month</h2>${C.donut(exp, { center: tk(exp.reduce((a, x) => a + x.value, 0)), money: true })}</section>
+</div>`;
+    page(req, res, 'Purchases', body, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  const newView = (req, res, extra = {}, status = 200) => {
+    const prods = repo.listProducts({ includeInactive: false });
+    const sp = req.url_.searchParams;
+    const preset = extra.values?.items || sp.getAll('pick').map((x) => { const [id, qty] = x.split(':'); const p = repo.getProduct(Number(id)); return p ? { product_id: p.id, qty: Number(qty) || 1, cost: p.cost } : null; }).filter(Boolean);
+    const v = extra.values || {};
+    const opts = prods.map((p) => `<option value="${p.id}" data-cost="${p.cost}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} · ${p.stock} in stock</option>`).join('');
+    page(req, res, 'New purchase', `${tabs('new')}
+${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
+<form method="post" action="/purchases" id="purchase-form" data-items='${esc(JSON.stringify(preset))}'>
+<div class="grid2 wide-left"><div>
+<section class="card"><h2>Supplier</h2>
+  <div class="grid2"><label>Supplier <select name="supplier_id"><option value="">— new supplier —</option>${P.suppliers().map((s) => `<option value="${s.id}" ${String(s.id) === String(v.supplier_id || sp.get('supplier') || '') ? 'selected' : ''}>${esc(s.name)}${s.balance ? ` · ${s.balance > 0 ? `${tk(s.balance)} due` : `${tk(-s.balance)} credit`}` : ''}</option>`).join('')}</select></label>
+  <label>Date <input type="date" name="date" value="${esc(v.date || today())}"></label></div>
+  <div class="grid2 new-sup"><label>New supplier name <input name="new_supplier" value="${esc(v.new_supplier)}"></label><label>Phone <input name="new_supplier_phone" value="${esc(v.new_supplier_phone)}"></label></div>
+  <label>Supplier invoice / memo no. <input name="ref_no" value="${esc(v.ref_no)}"></label>
+</section>
+<section class="card"><h2>Products received</h2>
+  <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
+  <template id="p-row"><tr><td><select name="product_id"><option value="">Choose…</option>${opts}</select></td><td><input type="number" name="qty" min="1" value="1"></td>
+    <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
+  <button type="button" class="btn ghost sm" id="p-add">+ Add product</button>
+  <p class="muted">Stock goes up as soon as you save. Product cost updates to the weighted average, including shipping and discount.</p>
+</section></div>
+<div><section class="card sticky"><h2>Payment</h2>
+  <div class="grid2"><label>Discount <input type="number" name="discount" min="0" value="${esc(v.discount ?? 0)}"></label><label>Shipping / carriage <input type="number" name="shipping" min="0" value="${esc(v.shipping ?? 0)}"></label></div>
+  <dl class="summary"><dt>Subtotal</dt><dd id="p-sub">৳0</dd><dt>Total</dt><dd id="p-total" class="big">৳0</dd></dl>
+  <div class="grid2"><label>Paid now <input type="number" name="paid" min="0" value="${esc(v.paid ?? 0)}"></label><label>Method <select name="method">${methodOpts(v.method)}</select></label></div>
+  <p class="muted" id="p-due"></p>
+  <label>Note <textarea name="note" rows="2">${esc(v.note)}</textarea></label>
+  <button class="btn block">Save purchase &amp; add stock</button>
+</section></div></div></form>`, { status, active: 'purchases' });
+  };
+  on('GET', '/purchases/new', (req, res) => newView(req, res), { perm: 'purchases' });
+  on('POST', '/purchases', async (req, res) => {
+    const b = await formBody(req);
+    const values = Object.fromEntries(b);
+    const pids = b.getAll('product_id'); const qtys = b.getAll('qty'); const costs = b.getAll('cost');
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], cost: costs[i] }));
+    try {
+      const id = P.createPurchase(values, req.user);
+      redirect(res, `/purchases/${id}`, { type: 'ok', text: `Purchase saved — stock added` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      newView(req, res, { error: e.message, values }, 400);
+    }
+  }, { perm: 'purchases' });
+
+  on('GET', '/purchases/list', (req, res) => {
+    const sp = req.url_.searchParams;
+    const f = { supplier: Number(sp.get('supplier')) || '', from: sp.get('from') || '', to: sp.get('to') || '' };
+    const rows = P.purchases({ supplierId: f.supplier, from: f.from, to: f.to, limit: 500 });
+    page(req, res, 'All purchases', `${tabs('list')}
+<form class="filters" method="get"><select name="supplier"><option value="">All suppliers</option>${P.suppliers({ includeInactive: true }).map((s) => `<option value="${s.id}" ${s.id === f.supplier ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+<input type="date" name="from" value="${esc(f.from)}"><input type="date" name="to" value="${esc(f.to)}"><button class="btn ghost">Filter</button></form>
+<p class="muted">${rows.length} purchases · ${tk(rows.reduce((a, p) => a + p.total, 0))} · paid ${tk(rows.reduce((a, p) => a + p.paid, 0))}</p>
+<div class="card flush">${purchaseTable(rows)}</div>`, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  on('GET', '/purchases/:id', (req, res, { id }) => {
+    const p = P.purchase(id);
+    if (!p) return page(req, res, 'Not found', '<div class="card empty-state"><h1>Not found</h1></div>', { status: 404 });
+    const due = p.total - p.paid;
+    page(req, res, p.ref, `${tabs('list')}
+<div class="row"><h2>${p.ref} ${payState(p)}</h2><small class="muted">${esc(p.date)} · by ${esc(p.created_by || '—')}</small></div>
+<div class="grid2 wide-left">
+<section class="card flush"><table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Amount</th></tr></thead><tbody>
+${p.items.map((i) => `<tr><td>${i.product_id ? `<a href="/inventory/ledger?product=${i.product_id}">${esc(i.name)}</a>` : esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.cost)}</td><td class="r">${tk(i.qty * i.cost)}</td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(p.subtotal)}</td></tr>
+${p.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk(p.discount)}</td></tr>` : ''}${p.shipping ? `<tr><td colspan="3" class="r">Shipping</td><td class="r">${tk(p.shipping)}</td></tr>` : ''}
+<tr class="due"><td colspan="3" class="r"><b>Total</b></td><td class="r"><b>${tk(p.total)}</b></td></tr>
+<tr><td colspan="3" class="r">Paid</td><td class="r">${tk(p.paid)}</td></tr><tr><td colspan="3" class="r"><b>Due</b></td><td class="r"><b class="${due > 0 ? 'error-text' : 'ok-text'}">${tk(Math.max(0, due))}</b></td></tr></tfoot></table></section>
+<div>
+<section class="card"><h2>Supplier</h2><p><a href="/purchases/suppliers/${p.supplier_id}"><b>${esc(p.supplier)}</b></a>${p.ref_no ? `<br><small class="muted">Memo ${esc(p.ref_no)}</small>` : ''}</p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}</section>
+<section class="card"><h2>Payments</h2>${p.payments.length ? `<ul class="events">${p.payments.map((x) => `<li><time>${esc(x.date)}</time> <b>${tk(x.amount)}</b> ${esc(x.method || '')}${x.note ? ` <small class="muted">${esc(x.note)}</small>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No payments yet.</p>'}
+${due > 0 ? `<form method="post" action="/purchases/suppliers/${p.supplier_id}/pay" class="inline-form"><input type="hidden" name="purchase_id" value="${p.id}">
+  <label>Amount <input type="number" name="amount" min="1" value="${due}"></label><label>Method <select name="method">${methodOpts()}</select></label><button class="btn sm">Record payment</button></form>` : ''}</section>
+${ctx.can(req.user, 'admin') ? `<form method="post" action="/purchases/${p.id}/delete"><button class="btn danger sm" data-confirm="Delete this purchase? Its stock is removed again and its payments deleted.">Delete purchase</button></form>` : ''}
+</div></div>`, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/:id/delete', async (req, res, { id }) => {
+    await attempt(res, `/purchases/${id}`, () => { P.deletePurchase(id, req.user); redirect(res, '/purchases/list', { type: 'ok', text: 'Purchase deleted and its stock removed' }); });
+  }, { perm: 'admin' });
+
+  // ------------------------------------------------------------ suppliers
+  on('GET', '/purchases/suppliers', (req, res) => {
+    const sups = P.suppliers({ includeInactive: true });
+    page(req, res, 'Suppliers', `${tabs('suppliers')}
+<div class="grid2 wide-left">
+<section class="card flush">${sups.length ? `<table><thead><tr><th>Supplier</th><th>Phone</th><th class="r">Purchased</th><th class="r">Balance</th><th>Last purchase</th></tr></thead><tbody>
+${sups.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td><a href="/purchases/suppliers/${s.id}"><b>${esc(s.name)}</b></a></td><td>${esc(s.phone || '')}</td><td class="r">${tk(s.purchased)}</td><td class="r">${balanceCell(s.balance)}</td><td><small>${esc(s.last_purchase || '—')}</small></td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="3" class="r"><b>Total due</b></td><td class="r">${balanceCell(sups.reduce((a, s) => a + Math.max(0, s.balance), 0))}</td><td></td></tr></tfoot></table>` : '<p class="muted empty">No suppliers yet.</p>'}</section>
+<section class="card"><h2>Add supplier</h2><form method="post" action="/purchases/suppliers">
+  <label>Name <input name="name" required></label><label>Phone <input name="phone"></label><label>Address <input name="address"></label>
+  <label>Opening balance <small class="muted">(what you already owe them; negative = they owe you / advance)</small><input type="number" name="opening_balance" value="0"></label>
+  <label>Note <input name="note"></label><button class="btn">Add supplier</button></form></section></div>`, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/suppliers', async (req, res) => {
+    const b = await formBody(req);
+    await attempt(res, '/purchases/suppliers', () => { const id = P.saveSupplier(Object.fromEntries(b)); redirect(res, `/purchases/suppliers/${id}`, { type: 'ok', text: 'Supplier added' }); });
+  }, { perm: 'purchases' });
+
+  on('GET', '/purchases/suppliers/:id', (req, res, { id }) => {
+    const s = P.supplier(id);
+    if (!s) return page(req, res, 'Not found', '<div class="card empty-state"><h1>Not found</h1></div>', { status: 404 });
+    const rows = P.ledger(id);
+    page(req, res, s.name, `${tabs('suppliers')}
+<div class="row"><h2>${esc(s.name)} ${s.active ? '' : '<span class="badge">inactive</span>'}</h2><a class="btn" href="/purchases/new?supplier=${s.id}">+ New purchase</a></div>
+${C.kpis([{ label: 'Balance', html: balanceCell(s.balance) }, { label: 'Total purchased', value: rows.reduce((a, r) => a + r.debit, 0), money: true }, { label: 'Total paid', value: rows.reduce((a, r) => a + r.credit, 0), money: true }])}
+<div class="grid2 wide-left">
+<section class="card flush"><h2 class="pad">Supplier ledger</h2><table><thead><tr><th>Date</th><th>Type</th><th>Ref</th><th class="r">Purchase</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead><tbody>
+<tr class="muted"><td colspan="5">Opening balance</td><td class="r">${tk(s.opening_balance)}</td></tr>
+${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</td><td>${r.link ? `<a href="${r.link}">${esc(r.ref)}</a>` : esc(r.ref)}</td>
+<td class="r">${r.debit ? tk(r.debit) : ''}</td><td class="r">${r.credit ? tk(r.credit) : ''}</td><td class="r">${balanceCell(r.balance)}</td></tr>`).join('')}
+</tbody></table></section>
+<div>
+<section class="card"><h2>Record a payment</h2><form method="post" action="/purchases/suppliers/${s.id}/pay">
+  <div class="grid2"><label>Amount <input type="number" name="amount" min="1" required value="${s.balance > 0 ? s.balance : ''}"></label><label>Date <input type="date" name="date" value="${today()}"></label></div>
+  <label>Method <select name="method">${methodOpts()}</select></label><label>Note <input name="note"></label>
+  <button class="btn">Save payment</button><p class="muted">Paying more than you owe leaves a credit (advance) with this supplier.</p></form></section>
+<section class="card"><h2>Details</h2><form method="post" action="/purchases/suppliers/${s.id}">
+  <label>Name <input name="name" value="${esc(s.name)}" required></label><label>Phone <input name="phone" value="${esc(s.phone)}"></label><label>Address <input name="address" value="${esc(s.address)}"></label>
+  <label>Opening balance <input type="number" name="opening_balance" value="${s.opening_balance}"></label><label>Note <input name="note" value="${esc(s.note)}"></label>
+  <label class="check"><input type="checkbox" name="active" value="1" ${s.active ? 'checked' : ''}> Active</label><button class="btn ghost">Save</button></form></section>
+</div></div>`, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/suppliers/:id', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/purchases/suppliers/${id}`, () => { P.saveSupplier({ ...Object.fromEntries(b), id, active: b.get('active') === '1' }); redirect(res, `/purchases/suppliers/${id}`, { type: 'ok', text: 'Saved' }); });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/suppliers/:id/pay', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const to = back(req, `/purchases/suppliers/${id}`);
+    await attempt(res, to, () => { P.addPayment({ supplier_id: id, purchase_id: b.get('purchase_id'), amount: b.get('amount'), method: b.get('method'), date: b.get('date'), note: b.get('note') }, req.user); redirect(res, to, { type: 'ok', text: `Payment of ${tk(b.get('amount'))} saved` }); });
+  }, { perm: 'purchases' });
+
+  // ------------------------------------------------------------ expenses
+  on('GET', '/purchases/expenses', (req, res) => {
+    const sp = req.url_.searchParams;
+    const from = isDate(sp.get('from')) ? sp.get('from') : monthStart(); const to = isDate(sp.get('to')) ? sp.get('to') : today();
+    const rows = P.expenses({ from, to }); const totals = P.expenseTotals({ from, to });
+    const cats = [...new Set([...EXPENSE_CATEGORIES, ...q('SELECT DISTINCT category FROM expenses').all().map((r) => r.category)])];
+    page(req, res, 'Expenses', `${tabs('expenses')}
+<div class="grid2 wide-left"><div>
+<form class="filters" method="get"><input type="date" name="from" value="${from}"><input type="date" name="to" value="${to}"><button class="btn ghost">Show</button></form>
+<section class="card flush">${rows.length ? `<table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Method</th><th class="r">Amount</th>${ctx.can(req.user, 'admin') ? '<th></th>' : ''}</tr></thead><tbody>
+${rows.map((x) => `<tr><td>${esc(x.date)}</td><td>${esc(x.category)}</td><td><small>${esc(x.note || '')}</small></td><td><small>${esc(x.method || '')}</small></td><td class="r">${tk(x.amount)}</td>
+${ctx.can(req.user, 'admin') ? `<td><form method="post" action="/purchases/expenses/${x.id}/delete"><button class="link danger-text" data-confirm="Delete this expense?">✕</button></form></td>` : ''}</tr>`).join('')}
+</tbody><tfoot><tr><td colspan="4" class="r"><b>Total</b></td><td class="r"><b>${tk(rows.reduce((a, x) => a + x.amount, 0))}</b></td></tr></tfoot></table>` : '<p class="muted empty">No expenses in this period.</p>'}</section></div>
+<div><section class="card"><h2>Add expense</h2><form method="post" action="/purchases/expenses">
+  <div class="grid2"><label>Date <input type="date" name="date" value="${today()}"></label><label>Amount (৳) <input type="number" name="amount" min="1" required></label></div>
+  <label>Category <input name="category" list="exp-cats" required placeholder="Packaging, Ads…"></label><datalist id="exp-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+  <div class="grid2"><label>Method <select name="method">${methodOpts()}</select></label><label>Note <input name="note"></label></div>
+  <button class="btn">Add expense</button></form></section>
+<section class="card"><h2>By category</h2>${C.donut(totals, { center: tk(totals.reduce((a, x) => a + x.value, 0)), money: true })}</section></div></div>`, { active: 'purchases' });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/expenses', async (req, res) => {
+    const b = await formBody(req);
+    await attempt(res, '/purchases/expenses', () => { P.addExpense(Object.fromEntries(b), req.user); redirect(res, back(req, '/purchases/expenses'), { type: 'ok', text: 'Expense added' }); });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/expenses/:id/delete', (req, res, { id }) => {
+    q('DELETE FROM expenses WHERE id = ?').run(id);
+    redirect(res, back(req, '/purchases/expenses'), { type: 'ok', text: 'Expense deleted' });
+  }, { perm: 'admin' });
+}

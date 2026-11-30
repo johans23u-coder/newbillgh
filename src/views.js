@@ -57,9 +57,11 @@ ${user && !bare ? `<header class="top">
     ${link('/orders', 'Orders', 'orders', 'orders')}
     ${link('/packing', 'Packing', 'packing', 'orders')}
     ${link('/customers', 'Customers', 'customers', 'customers')}
-    ${link('/products', 'Products', 'products', 'products')}
+    ${link('/inventory', 'Inventory', 'products', 'products')}
+    ${link('/purchases', 'Purchases', 'purchases', 'purchases')}
     ${link('/courier', 'Courier', 'courier', 'courier')}
     ${link('/reports', 'Reports', 'reports', 'reports')}
+    ${link('/hrm', 'HRM', 'hrm', 'hrm')}
     ${link('/settings', 'Settings', 'settings', 'admin')}
     <a href="/orders/new" class="btn sm new">+ New order</a>
     <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
@@ -525,7 +527,8 @@ export function productsPage({ products, edit, error, categories, search, user, 
   const e = edit || {};
   const editable = can(user, 'products');
   const value = products.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0);
-  return `<div class="row"><h1>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h1>
+  return `${inventoryTabs('products')}
+<div class="row"><h2>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h2>
   <form method="get" action="/products/barcodes" target="_blank" class="inline-form barcode-form"><label>Copies each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn ghost">🏷 Print all SKU barcodes</button></form></div>
 <p class="muted">Stock = available to sell. Pending orders don’t take stock; it’s taken when an order is confirmed. “Waiting” shows what pending orders need.</p>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -535,9 +538,9 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th><th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
 ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td class="prod-cell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="thumb" loading="lazy">` : `<span class="ph">${initials(p.name)}</span>`}<span>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</span></td><td><small>${esc(p.sku || '')}</small></td>
 <td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
-<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= lowStock ? 'warn-text' : ''}"><b>${p.stock}</b></td>
+<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= (p.reorder_level ?? lowStock) ? 'warn-text' : ''}"><b>${p.stock}</b></td>
 <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
-${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a>${p.sku ? ` · <a href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank" title="Print ${Math.max(1, p.stock)} SKU stickers">Barcode</a>` : ''}</td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
+${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a> · <a href="/inventory/ledger${qs({ product: p.id })}">History</a>${p.sku ? ` · <a href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank" title="Print ${Math.max(1, p.stock)} SKU stickers">Barcode</a>` : ''}</td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
 </tbody></table></section>
 ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
 <form method="post" action="/products">
@@ -548,7 +551,8 @@ ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}
   <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
-  <label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <div class="grid2"><label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
   <label>Image URL <small class="muted">(optional, https://…)</small><input name="image_url" type="url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
@@ -600,7 +604,7 @@ export function customerPage({ c, stats, orders }) {
 export function reportsPage({ r, series, from, to }) {
   const presets = [['Today', 0], ['7 days', 6], ['30 days', 29], ['90 days', 89]];
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
-  return `<div class="row"><h1>Reports</h1><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
+  return `${reportTabs('overview')}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
 <form class="filters" method="get">
   ${presets.map(([t, n]) => `<button class="btn ghost sm" name="preset" value="${n}">${t}</button>`).join('')}
   <input type="date" name="from" value="${esc(from)}" aria-label="From"><span class="muted">to</span><input type="date" name="to" value="${esc(to)}" aria-label="To">
@@ -906,7 +910,7 @@ ${missing.length ? `<span class="warn-text">Skipped (no SKU): ${missing.map((p) 
 
 const splitTagStr = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 
-const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
+export const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['alerts', '/settings/alerts', 'Owner alerts'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 // ---------------------------------------------------------------- SMS settings
@@ -1035,3 +1039,11 @@ export function neededPage({ rows, shop }) {
   </tbody></table>` : '<p class="muted">No pending orders.</p>'}`;
   return printShell('Products needed', `<b>Products needed to confirm pending orders</b> · ${short.length} short`, body);
 }
+
+export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add">+ Add product</a></div>
+<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['low', '/inventory/low-stock', 'Low stock']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+
+export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>
+<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;

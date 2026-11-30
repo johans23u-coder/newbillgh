@@ -132,3 +132,187 @@ describe('pick list, needed stock, parcel barcode', () => {
     assert.equal(look.status, 200);
   });
 });
+
+describe('inventory', () => {
+  test('dashboard, add product, CSV import, low stock → purchase prefill', async () => {
+    assert.match(await admin.text('/inventory'), /Stock value \(cost\)/);
+    let r = await admin.post('/inventory/add', { name: 'Delta Tea', sku: 'DT1', price: 400, cost: 250, stock: 3, reorder_level: 5, active: '1' });
+    assert.equal(r.status, 303);
+    const dt = app.repo.getProductBySku('DT1');
+    assert.equal(dt.reorder_level, 5);
+    assert.equal((await admin.post('/inventory/add', { name: 'Dupe', sku: 'dt1', price: 1 })).status, 400);
+    const html = await admin.text('/inventory/import'.replace('import', 'add'));
+    assert.match(html, /Import many/);
+    r = await admin.post('/inventory/import', { csv: 'name,sku,price,cost,stock,category\n"Echo, Large",EC1,900,500,10,Bottles\nDelta Tea,DT1,450,,99,\n,BAD,1,1,1,' });
+    const out = await r.text();
+    assert.match(out, /Imported: 1 added, 1 updated/);
+    assert.match(out, /Line 3: Product name is required/);
+    assert.equal(app.repo.getProductBySku('EC1').name, 'Echo, Large');
+    assert.equal(app.repo.getProductBySku('DT1').price, 450);
+    assert.equal(app.repo.getProductBySku('DT1').stock, 3, 'stock unchanged unless asked');
+    await admin.post('/inventory/import', { csv: 'Delta Tea,DT1,450,250,4', update_stock: '1' });
+    assert.equal(app.repo.getProductBySku('DT1').stock, 4);
+    const low = await admin.text('/inventory/low-stock');
+    assert.match(low, /Delta Tea/);
+    assert.match(await admin.text(`/purchases/new?pick=${dt.id}:7`), new RegExp(`&quot;product_id&quot;:${dt.id},&quot;qty&quot;:7`));
+    const led = await admin.text(`/inventory/ledger?product=${dt.id}`);
+    assert.match(led, /Stock count corrected/);
+    assert.match(led, /Opening stock/);
+    assert.match(await (await admin.get('/inventory/ledger.csv')).text(), /time,product,sku,reason/);
+  });
+});
+
+describe('purchases', () => {
+  test('purchase adds stock, sets average cost, tracks supplier due, payments, credit, ledger, delete', async () => {
+    const before = app.repo.getProduct(A);  // stock 20, cost 300
+    let r = await admin.post('/purchases', new URLSearchParams([['new_supplier', 'Dhaka Wholesale'], ['new_supplier_phone', '01811111111'], ['date', '2026-11-20'],
+      ['product_id', String(A)], ['qty', '10'], ['cost', '330'], ['product_id', String(B)], ['qty', '5'], ['cost', '100'], ['shipping', '200'], ['discount', '0'], ['paid', '1000'], ['method', 'bKash']]));
+    assert.equal(r.status, 303);
+    const pid = Number(r.headers.get('location').split('/').pop());
+    const a = app.repo.getProduct(A);
+    assert.equal(a.stock, before.stock + 10);
+    // subtotal 3800 + 200 shipping = 4000; landed cost 330 × 4000/3800 = 347 → avg (20×300 + 10×347)/30 = 316
+    assert.equal(a.cost, 316);
+    const P = app.ctx.purchases;
+    const p = P.purchase(pid);
+    assert.equal(p.total, 4000);
+    assert.equal(p.paid, 1000);
+    const sup = P.supplier(p.supplier_id);
+    assert.equal(sup.balance, 3000, 'due');
+    assert.match(await admin.text('/purchases'), /You owe suppliers/);
+    // pay more than due -> credit
+    await admin.post(`/purchases/suppliers/${sup.id}/pay`, { amount: '3200', method: 'Cash' });
+    assert.equal(P.supplier(sup.id).balance, -200);
+    const led = await admin.text(`/purchases/suppliers/${sup.id}`);
+    assert.match(led, /৳200 credit/);
+    assert.match(led, /Payment \(bKash\)/);
+    // stock ledger links to the purchase
+    assert.ok(app.repo.stockMoves({ productId: A }).rows.some((m) => m.reason === 'Purchase received' && m.ref_type === 'purchase' && m.ref_id === pid));
+    // validation
+    assert.equal((await admin.post('/purchases', new URLSearchParams([['supplier_id', String(sup.id)], ['product_id', ''], ['qty', ''], ['cost', '']]))).status, 400);
+    // delete reverses stock
+    await admin.post(`/purchases/${pid}/delete`);
+    assert.equal(app.repo.getProduct(A).stock, before.stock);
+    assert.equal(P.purchase(pid), null);
+  });
+
+  test('expenses feed into profit & loss', async () => {
+    const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    await admin.post('/purchases/expenses', { date: today, category: 'Ads & marketing', amount: '1500', method: 'Card', note: 'Facebook boost' });
+    await admin.post('/purchases/expenses', { date: today, category: 'Packaging', amount: '500' });
+    assert.equal((await admin.post('/purchases/expenses', { date: today, category: 'X', amount: '0' })).status, 303);
+    assert.equal(admin.flash().type, 'error');
+    const pl = app.ctx.reports.pl(today, today);
+    assert.equal(pl.exp, 2000);
+    assert.equal(pl.net, pl.gross - 2000);
+    const html = await admin.text('/reports/pl?preset=0');
+    assert.match(html, /Expense: Ads &amp; marketing/);
+    assert.match(html, /Net profit/);
+  });
+});
+
+describe('reports', () => {
+  test('every report renders with data; product report lists sold products; areas detect districts', async () => {
+    // one delivered order, one partly returned
+    const d1 = await makeOrder(admin, [[A, 1]], { send: true });
+    await app.hook({ consignment_id: app.repo.getOrder(d1).consignment_id, status: 'delivered' });
+    const d2 = await makeOrder(admin, [[A, 3]], { send: true });
+    await app.hook({ consignment_id: app.repo.getOrder(d2).consignment_id, status: 'partial_delivered', cod_amount: 500 });
+    await admin.post(`/orders/${d2}/return`, { [`qty_${app.repo.getOrder(d2).items[0].id}`]: '2' });
+    for (const p of ['/reports', '/reports/pl', '/reports/orders?preset=29', '/reports/courier?preset=month', '/reports/products?preset=364', '/reports/products?basis=delivered', '/reports/customers', '/reports/business', '/reports/areas?preset=lastmonth']) {
+      assert.equal((await admin.get(p)).status, 200, p);
+    }
+    const prod = await admin.text('/reports/products?preset=364');
+    assert.match(prod, /Alpha Box/);
+    const rows = app.ctx.reports.soldProducts('2000-01-01', '2100-01-01', 'all');
+    const alpha = rows.find((r) => r.name === 'Alpha Box');
+    assert.equal(alpha.sold, 2, '1 delivered + 1 kept from the partial');
+    assert.equal(alpha.returned, 2, 'returned units counted');
+    assert.equal(alpha.revenue, 1000);
+    assert.match(await (await admin.get('/reports/products.csv?preset=364')).text(), /product,sku,sold,returned/);
+    assert.match(await admin.text('/reports/areas?preset=364'), /Mirpur|Dhaka/);
+  });
+});
+
+describe('HRM', () => {
+  test('clicks and page actions build work sessions; staff can not open HRM', async () => {
+    const H = app.ctx.hrm;
+    const me = app.repo.getUserByUsername('admin');
+    const now = H.nowMin();
+    // simulate: worked 10 minutes, 30 min break, worked 5 minutes
+    for (let m = now - 50; m < now - 40; m++) H.upsert.run(me.id, m, 3, 0);
+    for (let m = now - 10; m < now - 5; m++) H.upsert.run(me.id, m, 1, 1);
+    const r = await admin.postJson('/hrm/ping', { clicks: 4 });
+    assert.equal(r.status, 200);
+    const d = H.day(me.id, H.today());
+    assert.ok(d.sessions.length >= 2, 'break splits sessions');
+    assert.ok(d.active >= 16);
+    const html = await admin.text('/hrm');
+    assert.match(html, /Working now/);
+    assert.match(html, /class="timeline"/);
+    assert.match(await admin.text('/hrm/timesheet'), /Admin/);
+    assert.match(await (await admin.get('/hrm/timesheet.csv')).text(), /date,staff,start,end,worked_minutes/);
+    await admin.post('/hrm/settings', { idle: '45' });
+    assert.equal(H.day(me.id, H.today()).sessions.length <= d.sessions.length - 1 || H.day(me.id, H.today()).sessions.length === 1, true);
+    // permissions
+    await admin.post('/users', { name: 'Mina', username: 'mina', password: 'managerpw1', role: 'manager' });
+    await admin.post('/users', { name: 'Sami', username: 'sami', password: 'staffpw123', role: 'staff' });
+    const mgr = browser(app.base); await mgr.login('mina', 'managerpw1');
+    const stf = browser(app.base); await stf.login('sami', 'staffpw123');
+    assert.equal((await mgr.get('/purchases')).status, 200);
+    assert.equal((await mgr.get('/hrm')).status, 403);
+    assert.equal((await stf.get('/purchases')).status, 403);
+    assert.equal((await stf.get('/inventory')).status, 403);
+    assert.equal((await stf.post('/hrm/ping', {})).status, 200, 'everyone reports activity');
+    const sami = app.repo.getUserByUsername('sami');
+    assert.ok(H.day(sami.id, H.today()), 'staff activity recorded');
+  });
+});
+
+describe('owner alerts', () => {
+  test('discount alert, scheduled daily/weekly/monthly reports, no duplicates', async () => {
+    await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
+    let r = await admin.post('/settings/alerts', { owner_numbers: 'bad-number' });
+    assert.equal(r.status, 400);
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111, +8801922222222\n01711111111', notify_discount: '1', notify_discount_pct: '10',
+      notify_daily: '1', notify_weekly: '1', notify_monthly: '1', notify_time: '22:00', notify_week_start: '6' });
+    const N = app.ctx.notify;
+    assert.deepEqual(N.cfg().owners, ['01711111111', '01922222222']);
+
+    // 5% discount: no alert; 20%: alert to both owners
+    let n = mock.sms.length;
+    await makeOrder(admin, [[A, 2]], { extra: { discount: '50' } });
+    await Promise.all([...N.discountPending]);
+    assert.equal(mock.sms.length, n);
+    const id = await makeOrder(admin, [[A, 2]], { extra: { discount: '200' } });
+    await Promise.all([...N.discountPending]);
+    assert.equal(mock.sms.length, n + 2);
+    const inv = app.repo.getOrder(id).invoice_no;
+    assert.match(mock.sms.at(-1).message, new RegExp(`discount alert: ${inv} 20% off \\(Tk200 of Tk1,000\\)\\. Customer 017\\d{8}\\. By Admin\\.`));
+    assert.deepEqual(mock.sms.slice(-2).map((m) => m.to).sort(), ['8801711111111', '8801922222222']);
+    // editing without changing the discount does not alert again
+    const o = app.repo.getOrder(id);
+    await admin.post(`/orders/${id}/edit`, new URLSearchParams([['customer_name', o.customer_name], ['customer_phone', o.customer_phone], ['customer_address', o.customer_address], ['discount', '200'], ['delivery_charge', String(o.delivery_charge)], ['product_id', String(A)], ['qty', '2']]));
+    await Promise.all([...N.discountPending]);
+    assert.equal(mock.sms.length, n + 2);
+
+    // scheduler: Friday 30 Jan 2026 22:05 Dhaka = last day of a Sat-start week AND last day of the month
+    n = mock.sms.length;
+    const t = Date.parse('2026-01-30T16:05:00Z') + 86400e3; // 31 Jan 2026 22:05 local is a Saturday → not week end
+    let sent = await N.runSchedule(Date.parse('2026-01-30T16:05:00Z')); // 30 Jan 22:05 local (Friday)
+    assert.deepEqual(sent.map((s) => s.kind), ['daily', 'weekly']);
+    assert.equal(mock.sms.length, n + 4);
+    assert.match(mock.sms.at(-3).message, /^Garnish Hunt Daily 30 Jan: Orders \d+ Tk/);
+    assert.match(mock.sms.at(-1).message, /^Garnish Hunt Weekly 24 Jan-30 Jan:/);
+    assert.equal((await N.runSchedule(Date.parse('2026-01-30T16:30:00Z'))).length, 0, 'not twice');
+    assert.equal((await N.runSchedule(Date.parse('2026-01-31T10:00:00Z'))).length, 0, 'before 22:00');
+    sent = await N.runSchedule(t);
+    assert.deepEqual(sent.map((s) => s.kind), ['daily', 'monthly']);
+    assert.match(mock.sms.at(-1).message, /^Garnish Hunt Jan 1-31:/);
+    // send now + page
+    const page2 = await admin.text('/settings/alerts');
+    assert.match(page2, /Preview &amp; send now/);
+    r = await admin.post('/settings/alerts/send', { kind: 'daily' });
+    assert.match(await r.text(), /Sent to 2 owner numbers/);
+  });
+});

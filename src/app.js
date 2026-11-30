@@ -9,6 +9,11 @@ import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
 import * as V from './views.js';
 import { SMS_PRESETS, DEFAULT_TEMPLATE, renderTemplate, orderVars, sendSms } from './sms.js';
+import * as inventory from './inventory.js';
+import * as purchases from './purchases.js';
+import * as hrm from './hrm.js';
+import * as reports from './reports.js';
+import * as notify from './notify.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -272,6 +277,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
+      runHooks('orderCreated', id, req.user);
       const smsNote = S().sms.autoOnCreate && smsReady() ? ' · SMS sending to customer' : '';
       redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}${smsNote}` });
     } catch (e) {
@@ -372,6 +378,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const values = orderInput(await formBody(req));
     try {
       repo.updateOrder(id, values, req.user);
+      runHooks('orderEdited', id, req.user);
       redirect(res, `/orders/${id}`, { type: 'ok', text: 'Order updated' });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -863,6 +870,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         note: body.note, internal_note: body.internal_note, source: body.source || key.name, created_by: `API: ${key.name}`,
       });
       autoSmsOnCreate(id, null, req);
+      runHooks('orderCreated', id, null);
       json(res, 201, { order: publicOrder(repo.getOrder(id)) });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -877,6 +885,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     json(res, 200, { order: publicOrder(o) });
   }, { auth: false });
 
+  // ================================================================ modules
+  // Each module adds its own tables, pages and routes. Hooks let them react to app events.
+  const hooks = { request: [], orderCreated: [], orderEdited: [], stop: [], start: [] };
+  const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
+  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady,
+    sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
+  for (const m of [inventory, purchases, hrm, reports, notify]) m.install(ctx);
+
   // ================================================================ request handling
   async function handle(req, res) {
     req.url_ = new URL(req.url, 'http://local');
@@ -887,6 +903,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     if (req.method === 'GET' && path.startsWith('/public/')) return serveStatic(path, res);
     req.user = repo.sessionUser(req.cookies.sid);
+    if (req.user) runHooks('request', req);
 
     for (const r of routes) {
       if (r.method !== req.method) continue;
@@ -929,6 +946,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   let pollTimer;
   let started = false;
   const startPolling = () => {
+    if (!started) runHooks('start');
     started = true;
     const mins = sfConfig().pollMinutes;
     if (!mins || !courier.configured) return;
@@ -937,7 +955,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   function restartPolling() { clearInterval(pollTimer); pollTimer = null; if (started) startPolling(); }
 
-  return { server, repo, get courier() { return courier; }, settings: S, smsQueue, startPolling, stop: () => clearInterval(pollTimer) };
+  return { server, repo, ctx, get courier() { return courier; }, settings: S, smsQueue, startPolling, stop: () => { clearInterval(pollTimer); runHooks('stop'); } };
 }
 
 // ---------------------------------------------------------------- utilities
