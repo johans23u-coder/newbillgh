@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { readFile, unlink } from 'node:fs/promises';
-import { join, normalize, extname } from 'node:path';
+import { readFile, unlink, writeFile, mkdir } from 'node:fs/promises';
+import { join, normalize, extname, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -78,6 +78,31 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   let courier = steadfastClient(sfConfig(), fetchImpl);
   const reloadCourier = () => { courier = steadfastClient(sfConfig(), fetchImpl); restartPolling(); };
+
+  // ---------------------------------------------------------------- product photos
+  const UPLOAD_DIR = resolve(config.dbFile === ':memory:' ? join(tmpdir(), 'garnish-uploads') : join(dirname(config.dbFile), 'uploads'));
+  const IMG_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  /** Save a photo sent as a data URL (resized in the browser). Returns its /uploads/ address. */
+  async function savePhoto(dataUrl) {
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+    if (!m) throw new UserError('Photo must be a JPG, PNG or WebP image');
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 2 * 1024 * 1024) throw new UserError('Photo is too large (max 2 MB)');
+    const magic = { jpg: [0xff, 0xd8], png: [0x89, 0x50], webp: [0x52, 0x49] }[IMG_TYPES[m[1]]];
+    if (buf[0] !== magic[0] || buf[1] !== magic[1]) throw new UserError('That file is not a valid image');
+    await mkdir(UPLOAD_DIR, { recursive: true });
+    const name = `p-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.${IMG_TYPES[m[1]]}`;
+    await writeFile(join(UPLOAD_DIR, name), buf);
+    return `/uploads/${name}`;
+  }
+  async function serveUpload(path, res) {
+    const file = normalize(join(UPLOAD_DIR, decodeURIComponent(path.slice('/uploads/'.length))));
+    if (!file.startsWith(UPLOAD_DIR + '/') || !/\.(jpg|png|webp)$/.test(file)) return send(res, 404, 'Not found');
+    try {
+      const data = await readFile(file);
+      send(res, 200, data, { 'Content-Type': { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }[extname(file)], 'Cache-Control': 'public, max-age=31536000, immutable' });
+    } catch { send(res, 404, 'Not found'); }
+  }
 
   // ---------------------------------------------------------------- SMS
   const smsQueue = new Set(); // in-flight sends (tests wait on these)
@@ -313,7 +338,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const ids = (sp.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 500);
     const status = ['pending', 'confirmed'].includes(sp.get('status')) ? sp.get('status') : 'pending';
-    send(res, 200, V.pickListPage({ ...repo.pickList({ ids, status }), status, ids, shop: S().shop }));
+    send(res, 200, V.pickListPage({ ...repo.pickList({ ids, status }), status, ids, shop: S().shop }), { 'Cache-Control': 'no-store' });
   }, { perm: 'orders' });
 
   on('GET', '/orders/needed', (req, res) => send(res, 200, V.neededPage({ rows: repo.neededStock(), shop: S().shop })), { perm: 'orders' });
@@ -549,9 +574,11 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'products' });
 
   on('POST', '/products', async (req, res) => {
-    const b = await formBody(req);
+    const b = await formBody(req, 4e6);
     const values = Object.fromEntries(b);
     try {
+      if (values.image_data) values.image_url = await savePhoto(values.image_data);
+      delete values.image_data;
       repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' }, req.user);
       redirect(res, '/products', { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
@@ -889,7 +916,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // Each module adds its own tables, pages and routes. Hooks let them react to app events.
   const hooks = { request: [], orderCreated: [], orderEdited: [], stop: [], start: [] };
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
-  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady,
+  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
   for (const m of [inventory, purchases, hrm, reports, notify]) m.install(ctx);
 
@@ -902,6 +929,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       try { req.flash = JSON.parse(Buffer.from(req.cookies.flash, 'base64url').toString()); } catch { /* ignore */ }
     }
     if (req.method === 'GET' && path.startsWith('/public/')) return serveStatic(path, res);
+    if (req.method === 'GET' && path.startsWith('/uploads/')) return serveUpload(path, res);
     req.user = repo.sessionUser(req.cookies.sid);
     if (req.user) runHooks('request', req);
 
@@ -1008,8 +1036,8 @@ function rawBody(req, limit = 1_000_000) {
   });
 }
 
-async function formBody(req) {
-  return new URLSearchParams(await rawBody(req));
+async function formBody(req, limit) {
+  return new URLSearchParams(await rawBody(req, limit));
 }
 
 export { STATUSES };

@@ -22,7 +22,7 @@ export function install(ctx) {
     const st = repo.getSettings();
     return {
       owners: String(st.owner_numbers || '').split(/[\s,;]+/).map(normalizePhone).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i),
-      daily: st.notify_daily === '1', weekly: st.notify_weekly === '1', monthly: st.notify_monthly === '1',
+      daily: st.notify_daily !== '0', weekly: st.notify_weekly === '1', monthly: st.notify_monthly === '1',
       time: /^\d{2}:\d{2}$/.test(st.notify_time || '') ? st.notify_time : '22:00',
       weekStart: Number.isInteger(Number(st.notify_week_start)) && st.notify_week_start !== undefined ? Number(st.notify_week_start) : 6, // Saturday
       discount: st.notify_discount === '1', discountPct: Number(st.notify_discount_pct) > 0 ? Number(st.notify_discount_pct) : 10,

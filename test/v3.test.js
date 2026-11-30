@@ -90,21 +90,28 @@ describe('returns', () => {
 });
 
 describe('pick list, needed stock, parcel barcode', () => {
-  test('pick list groups pending orders by product; selected orders via bulk', async () => {
-    const C = app.repo.saveProduct({ name: 'Cherry Jar', sku: 'CJ1', price: 300, cost: 150, stock: 1, active: 1 });
+  test('pick list: selected orders → picking list like EcomDrive (image, SKU, qty, name, orders, picked)', async () => {
+    const C = app.repo.saveProduct({ name: 'Cherry Jar', sku: 'CJ1', price: 300, cost: 150, stock: 1, active: 1, image_url: 'https://cdn.example.com/cj.jpg' });
     const o1 = await makeOrder(admin, [[C, 2], [B, 1]]);
     const o2 = await makeOrder(admin, [[C, 1]]);
-    const html = await admin.text('/orders/picklist?status=pending');
-    assert.match(html, /Pick list/);
-    const row = html.match(/<tr class="row-short">.*?Cherry Jar.*?<\/tr>/s)?.[0];
-    assert.ok(row, 'Cherry Jar row flagged short (need 3, have 1)');
-    assert.match(row, /<td class="r big-num">3<\/td>/);
-    assert.ok(row.includes(app.repo.getOrder(o1).invoice_no) && row.includes(app.repo.getOrder(o2).invoice_no));
+    const html = await admin.text(`/orders/picklist?ids=${o1},${o2}`);
+    assert.match(html, /<title>Picking List<\/title>/);
+    assert.match(html, /Total Orders: 2<br>Total Products: 2<br>Date: \d{1,2}\/\d{1,2}\/\d{4}, \d{1,2}:\d{2} (am|pm)/);
+    assert.match(html, /<th class="pk-img">Image<\/th><th>SKU<\/th><th class="pk-qty">Qty<\/th><th>Name<\/th><th class="pk-orders">Order Numbers<\/th><th class="pk-picked">Picked<\/th>/);
+    const row = html.match(/<tr><td class="pk-img"><img src="https:\/\/cdn.example.com\/cj.jpg"[^]*?<\/tr>/)?.[0];
+    assert.ok(row, 'Cherry Jar row with image');
+    assert.match(row, /<td>CJ1<\/td><td class="pk-qty">3<\/td><td>Cherry Jar<\/td>/);
+    assert.ok(row.includes(`${app.repo.getOrder(o1).invoice_no} (2)`) && row.includes(app.repo.getOrder(o2).invoice_no));
+    assert.ok(html.indexOf('Beta Pack') < html.indexOf('Cherry Jar'), 'sorted by name');
+    assert.match(html, /Picked By:/); assert.match(html, /Signature:/);
+    assert.match(html, /data-autoprint="1"/);
+    // orders page has the Pick list button for selected orders; bulk action still works
+    assert.match(await admin.text('/orders'), /data-picklist/);
     const f = new URLSearchParams({ action: 'print_picklist' }); f.append('order_id', o2);
     const r = await admin.post('/orders/bulk', f);
     assert.equal(r.headers.get('location'), `/orders/picklist?ids=${o2}`);
     const sel = await admin.text(r.headers.get('location'));
-    assert.match(sel, /1 selected orders/);
+    assert.match(sel, /Total Orders: 1/);
     assert.ok(!sel.includes('Beta Pack'), 'only selected order items');
     // products needed
     const need = await admin.text('/orders/needed');
@@ -314,5 +321,51 @@ describe('owner alerts', () => {
     assert.match(page2, /Preview &amp; send now/);
     r = await admin.post('/settings/alerts/send', { kind: 'daily' });
     assert.match(await r.text(), /Sent to 2 owner numbers/);
+  });
+});
+
+describe('product photo & daily owner report default', () => {
+  test('add product with an uploaded photo; photo is served and shown', async () => {
+    // 1×1 PNG
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    let r = await admin.post('/inventory/add', { name: 'Photo Product', sku: 'PH1', price: 100, cost: 50, stock: 1, active: '1', image_data: png });
+    assert.equal(r.status, 303);
+    const p = app.repo.getProductBySku('PH1');
+    assert.match(p.image_url, /^\/uploads\/p-[a-z0-9]+-[0-9a-f]{8}\.png$/);
+    const img = await fetch(app.base + p.image_url);
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    assert.match(await admin.text('/products'), new RegExp(`<img src="${p.image_url}"`));
+    // edit form on the products page also accepts a photo
+    r = await admin.post('/products', { id: p.id, name: 'Photo Product', sku: 'PH1', price: 100, cost: 50, stock: 1, active: '1', image_url: p.image_url, image_data: png });
+    assert.equal(r.status, 303);
+    assert.notEqual(app.repo.getProduct(p.id).image_url, p.image_url, 'new photo replaces old');
+    // keeping the existing uploaded photo when saving without a new one
+    const keep = app.repo.getProduct(p.id).image_url;
+    await admin.post('/products', { id: p.id, name: 'Photo Product 2', sku: 'PH1', price: 100, cost: 50, stock: 1, active: '1', image_url: keep });
+    assert.equal(app.repo.getProduct(p.id).image_url, keep);
+    // rejects non-images and path tricks
+    assert.equal((await admin.post('/inventory/add', { name: 'Bad', sku: 'BAD9', price: 1, image_data: 'data:text/html;base64,PGgxPg==' })).status, 400);
+    assert.equal((await admin.post('/inventory/add', { name: 'Bad2', sku: 'BAD8', price: 1, image_data: 'data:image/png;base64,PGgxPg==' })).status, 400);
+    assert.equal((await fetch(`${app.base}/uploads/..%2F..%2Fetc%2Fpasswd`)).status, 404);
+    assert.match(await admin.text('/inventory/add'), /data-photo/);
+  });
+
+  test('daily owner report is automatic unless switched off', async () => {
+    const m2 = await startMock();
+    const a2 = await startApp(m2);
+    try {
+      const adm = browser(a2.base);
+      await adm.login('admin', 'secret123');
+      await adm.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${m2.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi' });
+      a2.repo.setSettings({ owner_numbers: '01711111111' }); // owner numbers only, no switches touched
+      assert.equal(a2.ctx.notify.cfg().daily, true);
+      const sent = await a2.ctx.notify.runSchedule(Date.parse('2026-02-10T16:30:00Z')); // 22:30 Dhaka
+      assert.deepEqual(sent.map((x) => x.kind), ['daily']);
+      assert.match(m2.sms.at(-1).message, /Daily 10 Feb/);
+      assert.match(await adm.text('/settings/alerts'), /name="notify_daily" value="1" checked/);
+      await adm.post('/settings/alerts', { owner_numbers: '01711111111', notify_time: '22:00', notify_week_start: '6' }); // unticked = off
+      assert.equal(a2.ctx.notify.cfg().daily, false);
+    } finally { a2.server.close(); m2.server.close(); }
   });
 });
