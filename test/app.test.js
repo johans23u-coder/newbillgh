@@ -145,7 +145,8 @@ test('SMS helpers: template, parts, phone format, POST/JSON bodies', async () =>
 
 test('courier status mapping', () => {
   assert.equal(mapCourierStatus('delivered'), 'delivered');
-  assert.equal(mapCourierStatus('cancelled'), 'returned');
+  assert.equal(mapCourierStatus('cancelled'), 'pending_return', 'cancelled parcels wait for the physical return');
+  assert.equal(mapCourierStatus('partial_delivered'), 'pending_return', 'undelivered part is coming back');
   assert.equal(mapCourierStatus('hold'), 'on_hold');
   assert.equal(mapCourierStatus('in_review'), 'in_transit');
   assert.equal(mapCourierStatus('unknown'), null);
@@ -601,7 +602,7 @@ describe('main app', () => {
     assert.equal(app.settings().requirePacking, false);
 
     // barcodes: invoice, label and SKU sticker sheet
-    assert.match(await (await admin.get(`/orders/print?ids=${id}`)).text(), new RegExp(`<svg class="barcode"[^>]*aria-label="Barcode ${o.invoice_no}"`));
+    assert.match(await (await admin.get(`/orders/print?ids=${id}`)).text(), new RegExp(`<svg class="barcode[^"]*"[^>]*aria-label="Barcode ${o.invoice_no}"`));
     assert.match(await (await admin.get(`/orders/print?ids=${id}&type=label`)).text(), new RegExp(`aria-label="Barcode ${o.invoice_no}"`));
     const sheet = await (await admin.get(`/products/barcodes?ids=${gb.id},${noSku}&copies=3`)).text();
     assert.equal((sheet.match(/aria-label="Barcode GB1"/g) || []).length, 3);

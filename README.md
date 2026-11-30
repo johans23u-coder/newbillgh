@@ -34,8 +34,50 @@ One row per order with everything at a glance:
 - Send or re-send an SMS from any order (⋮ menu, or a free-text box on the order page)
 - Every SMS is logged with its result (Settings → SMS log and the order's history)
 
+### Returns (Pending return → Received)
+- Steadfast **cancelled** or **partially delivered** parcels move automatically to **Pending return**. Stock is *not* put back until the parcel physically arrives
+- **Receive return:** open the order, enter how many of each item came back. Received units go straight back into stock (logged in the stock ledger)
+  - everything back → **Returned**
+  - some back → **Partial** (the rest counts as delivered or lost)
+- **Delivered**, **Paid partial** (the COD Steadfast actually collected) and courier fees are recorded automatically. A late courier update can't undo a return you've received
+- Orders list tabs: **Pending return** and **Partial**; dashboard reminder when parcels are coming back
+
+### Pick list & products needed
+- **📋 Pick list:** all products to pick for pending or confirmed orders (or the orders you select → *Print pick list*), grouped by product with quantity, stock and order numbers. Printable with tick boxes
+- **🛒 Products needed:** what pending orders need against current stock, how many are short and the estimated cost. Printable shopping list
+
+### Inventory
+- **Dashboard:** products, units, stock value at cost/retail, low and out of stock, stock in vs out (30 days), value by category, best sellers, items not moving
+- **Products**, **Add products** (single form or CSV/Excel paste import), **Stock ledger** (every stock change with reason, reference, balance and who did it; filter and export), **Low stock** (per-product alert level, waiting quantity, sold in 30 days, days of stock left, suggested reorder → one click to a purchase)
+
+### Purchases, suppliers & expenses
+- **Dashboard:** purchases this month, what you owe suppliers, supplier credit, expenses, 6-month trend, biggest dues
+- **New purchase:** stock goes up on save. Product cost becomes the weighted average, including shipping and discount (landed cost). Pay now or later (cash/bKash/Nagad/bank…)
+- **Suppliers:** balance as **due** or **credit**, payments, full **supplier ledger** with running balance, opening balance
+- **Expenses** by category (ads, packaging, rent, salary…), used in Profit & loss
+
+### HRM: staff time
+- Working time is tracked from **real activity** (clicks, typing, page actions), not just logging in
+- **Today:** who is working now, when each person **started**, last active, time worked and active, a day timeline, and orders created, confirmed and packed
+- **Timesheet** for any date range with totals per staff (CSV export). The idle limit (default 10 minutes) is adjustable
+
+### Reports
+- **Profit & loss:** product sales − discounts + delivery income = revenue; − product cost − courier fees = gross profit; − expenses = **net profit**. Compared with the previous period, plus a cash view (COD still with the courier)
+- **Orders:** per day, status, source, staff, busiest hours, confirm and cancel rates
+- **Courier:** parcels sent, delivery success, COD expected, collected and received, fees, average days to deliver, return reasons, highest-return areas
+- **Products:** sold product list for any date range (sold, returned, revenue, profit, margin), CSV export
+- **Customers:** new vs returning, top customers, customers with returns
+- **Business:** 12-month table and chart (orders, revenue, gross and net profit, expenses, purchases, success rate)
+- **Areas:** orders by **division (tile map)** and district. Districts are recognised from the address in English or Bangla, including Dhaka areas like Mirpur or Uttara
+
+### Owner SMS alerts (Settings → Owner alerts)
+- Several owner numbers
+- **Daily** (today), **weekly** (7 days ending on the last day of your week; choose the start day) and **monthly** (from the 1st, sent on the last day) sales reports at a time you choose. Each has a preview and a **Send now** button
+- **Big discount alert:** when an order's discount is more than X% (default 10%) of the product price, owners get the invoice number, discount, customer number and who made it
+- Messages use "Tk" so English reports fit in one 160-character SMS
+
 ### Printing
-- A4 invoices with logo and custom footer, several invoices per print job (one per page)
+- A4 invoices with logo and custom footer, several invoices per print job (one per page). Once a parcel is booked, the invoice and label show a **large parcel-ID barcode** with the ID written underneath, and the invoice barcode at half that size
 - Shipping labels, two per row, showing the COD amount in large print
 
 ### Packing station (barcode scanner)
@@ -98,7 +140,7 @@ One row per order with everything at a glance:
 ### Tech
 - Node.js 22+, built-in SQLite, **zero npm dependencies**
 - Existing databases upgrade automatically on start
-- 23 automated tests covering every module
+- 35 automated tests covering every module
 
 ## Requirements
 
@@ -222,6 +264,13 @@ src/db.js          SQLite schema, migrations, data functions, reports
 src/auth.js        roles, password hashing
 src/barcode.js     Code 128 barcode generator (SVG)
 src/sms.js         SMS gateway client, templates, presets
+src/inventory.js   inventory dashboard, import, stock ledger, low stock
+src/purchases.js   purchases, suppliers, payments, expenses
+src/hrm.js         staff activity tracking and timesheets
+src/reports.js     P&L, orders, courier, products, customers, business, areas
+src/notify.js      owner SMS reports and discount alerts
+src/charts.js      minimal animated charts (HTML/SVG)
+src/geo.js         Bangladesh districts and divisions
 src/steadfast.js   Steadfast client, status mapping, poller
 src/views.js       HTML pages
 src/config.js      .env loading

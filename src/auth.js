@@ -3,14 +3,14 @@ import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypt
 export const ROLES = ['admin', 'manager', 'staff'];
 
 export const ROLE_INFO = {
-  admin: 'Everything, including settings, users, courier keys, API keys and backups',
-  manager: 'Orders, products, customers, courier, reports and exports',
+  admin: 'Everything, including settings, users, HRM, courier keys, API keys and backups',
+  manager: 'Orders, inventory, purchases & suppliers, customers, courier, reports and exports',
   staff: 'Create, edit and confirm orders, send to courier, view customers',
 };
 
 const PERMS = {
   admin: new Set(['*']),
-  manager: new Set(['orders', 'courier', 'products', 'customers', 'reports', 'export', 'cod']),
+  manager: new Set(['orders', 'courier', 'products', 'customers', 'reports', 'export', 'cod', 'purchases']),
   staff: new Set(['orders', 'courier', 'customers']),
 };
 

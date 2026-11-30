@@ -60,8 +60,9 @@ export function steadfastClient({ baseUrl, apiKey, secretKey }, fetchImpl = glob
 export function mapCourierStatus(s) {
   switch (String(s || '').toLowerCase()) {
     case 'delivered': return 'delivered';
-    case 'partial_delivered': return 'partial_delivered';
-    case 'cancelled': return 'returned';
+    // Parcel is coming back (fully or the undelivered part): wait until we physically receive it.
+    case 'partial_delivered': return 'pending_return';
+    case 'cancelled': return 'pending_return';
     case 'hold': return 'on_hold';
     case 'pending':
     case 'in_review':
@@ -75,8 +76,13 @@ export function mapCourierStatus(s) {
 }
 
 /** Apply a courier status to an order: record it, and move the order status if it maps. */
-export function applyCourierStatus(repo, orderId, courierStatus, message, charge) {
+export function applyCourierStatus(repo, orderId, courierStatus, message, charge, codAmount) {
   repo.setCourierStatus(orderId, courierStatus, message, charge);
+  const st = String(courierStatus || '').toLowerCase();
+  if (['delivered', 'partial_delivered'].includes(st)) repo.setCodCollected(orderId, codAmount ?? (st === 'delivered' ? (() => { const o = repo.getOrder(orderId); return o ? o.total - o.paid : null; })() : null));
+  // Once we've received the return ourselves, courier updates no longer move the order.
+  const o = repo.getOrder(orderId);
+  if (o?.return_received_at) return;
   const mapped = mapCourierStatus(courierStatus);
   // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
   if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });

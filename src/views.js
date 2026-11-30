@@ -5,8 +5,9 @@ import { barcodeSvg } from './barcode.js';
 // ---------------------------------------------------------------- helpers
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-export const tk = (n) => `৳${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
-const label = (s) => String(s || '').replace(/_/g, ' ');
+export const tk = (n) => { const v = Math.round(Number(n || 0)); return `${v < 0 ? '−' : ''}৳${Math.abs(v).toLocaleString('en-IN')}`; };
+const STATUS_NAMES = { partial_delivered: 'partial', pending_return: 'pending return' };
+const label = (s) => STATUS_NAMES[s] || String(s || '').replace(/_/g, ' ');
 const badge = (s) => `<span class="badge s-${esc(s)}">${esc(label(s))}</span>`;
 const pct = (n) => (n === null || n === undefined ? '—' : `${n}%`);
 const qs = (obj) => {
@@ -56,9 +57,11 @@ ${user && !bare ? `<header class="top">
     ${link('/orders', 'Orders', 'orders', 'orders')}
     ${link('/packing', 'Packing', 'packing', 'orders')}
     ${link('/customers', 'Customers', 'customers', 'customers')}
-    ${link('/products', 'Products', 'products', 'products')}
+    ${link('/inventory', 'Inventory', 'products', 'products')}
+    ${link('/purchases', 'Purchases', 'purchases', 'purchases')}
     ${link('/courier', 'Courier', 'courier', 'courier')}
     ${link('/reports', 'Reports', 'reports', 'reports')}
+    ${link('/hrm', 'HRM', 'hrm', 'hrm')}
     ${link('/settings', 'Settings', 'settings', 'admin')}
     <a href="/orders/new" class="btn sm new">+ New order</a>
     <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
@@ -114,6 +117,7 @@ export function dashboardPage(d, { steadfastOn, user }) {
   const alerts = [];
   if (!steadfastOn && can(user, 'admin')) alerts.push('Steadfast isn’t connected — <a href="/courier">connect it on the Courier page</a>.');
   if (d.shortCount) alerts.push(`<b>${d.shortCount}</b> pending order${d.shortCount > 1 ? 's' : ''} can’t be confirmed — not enough stock. <a href="/orders?cod=short">See which</a>${can(user, 'products') ? ' or <a href="/products">add stock</a>' : ''}.`);
+  if (d.pendingReturns) alerts.push(`<b>${d.pendingReturns}</b> parcel${d.pendingReturns > 1 ? 's are' : ' is'} coming back from the courier — <a href="/orders?status=pending_return">receive returns</a> when they arrive.`);
   if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
   if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
   if (d.codDue.n && can(user, 'cod')) alerts.push(`${tk(d.codDue.amt)} COD from <b>${d.codDue.n}</b> delivered orders not yet marked received — <a href="/orders?cod=due">reconcile</a>.`);
@@ -166,7 +170,7 @@ export const panelLink = (tpl, o) => String(tpl || '').replace(/\{(consignment_i
   encodeURIComponent(k === 'invoice' ? o.invoice_no : o[k] || ''));
 const trackLink = (o) => `https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}`;
 const initials = (name) => esc(String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase());
-const STATUS_LABEL = { pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped', in_transit: 'In transit', on_hold: 'On hold', delivered: 'Delivered', partial_delivered: 'Partial', returned: 'Returned', cancelled: 'Cancelled' };
+const STATUS_LABEL = { pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped', in_transit: 'In transit', on_hold: 'On hold', pending_return: 'Pending return', delivered: 'Delivered', partial_delivered: 'Partial', returned: 'Returned', cancelled: 'Cancelled' };
 
 function rowMenu(o, { user, steadfastOn, smsReady }) {
   const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
@@ -183,6 +187,7 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
     o.status === 'pending' ? (o.short_stock ? '<span class="mi disabled" title="Not enough stock">✓ Confirm (no stock)</span>' : st('confirmed', '✓ Confirm')) : '',
     open && o.status === 'confirmed' && steadfastOn && can(user, 'courier') ? post('send', '🚚 Send to Steadfast') : '',
     o.status === 'confirmed' && !o.consignment_id ? st('pending', '↩ Send to pending') : '',
+    o.status === 'pending_return' ? `<a class="mi" href="/orders/${o.id}/return">↩ Receive return</a>` : '',
     smsReady ? post('sms', '💬 Send order SMS') : '',
     `<a class="mi" href="/orders/new?copy=${o.id}">⧉ Duplicate</a>`,
     open ? '<hr>' + st('cancelled', '✕ Cancel', 'danger', 'Cancel this order? Stock goes back.') : '',
@@ -231,7 +236,7 @@ function orderRow(o, ctx) {
   <td class="c-tags">${tagCell(o, ctx)}</td>
   <td class="c-stags">${statusTagCell(o, ctx)}</td>
   <td class="c-print">${o.printed_at ? `<span class="ok-text" title="Printed ${fmtDate(o.printed_at)}">✓</span>` : '<span class="muted" title="Not printed">—</span>'}</td>
-  <td class="c-total r"><b>${tk(o.total)}</b>${o.paid ? `<br><small class="muted">COD ${tk(o.total - o.paid)}</small>` : ''}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? `<br><small class="${o.cod_received ? 'ok-text' : 'muted'}">${o.cod_received ? 'COD received' : 'COD due'}</small>` : ''}</td>
+  <td class="c-total r"><b>${tk(o.total)}</b>${o.paid ? `<br><small class="muted">COD ${tk(o.total - o.paid)}</small>` : ''}${o.cod_collected !== null && o.cod_collected !== undefined && o.cod_collected < o.total - o.paid ? `<br><small class="warn-text">Paid partial ${tk(o.cod_collected)}</small>` : ''}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? `<br><small class="${o.cod_received ? 'ok-text' : 'muted'}">${o.cod_received ? 'COD received' : 'COD due'}</small>` : ''}${o.status === 'pending_return' ? `<br><a href="/orders/${o.id}/return" class="btn ghost sm">Receive return</a>` : ''}</td>
   <td class="c-up">${o.consignment_id ? `<div class="ok-text">✓ ${esc(o.consignment_id)}</div>
       ${o.tracking_code ? `<a href="${trackLink(o)}" target="_blank" rel="noopener">Public Tracking</a><br>` : ''}
       <a href="${esc(panelLink(ctx.panelUrl, o))}" target="_blank" rel="noopener">Panel Link</a>
@@ -245,10 +250,13 @@ function orderRow(o, ctx) {
 export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['delivered', 'Delivered'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
-  <div class="actions">${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
+  <div class="actions">
+    <a class="btn ghost" href="/orders/picklist${qs({ status: f.status === 'confirmed' ? 'confirmed' : 'pending' })}" target="_blank" title="Products to pick for ${f.status === 'confirmed' ? 'confirmed' : 'pending'} orders">📋 Pick list</a>
+    <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
+    ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
 <nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
   <a href="/orders${qs({ cod: 'to_pack' })}" class="${f.cod === 'to_pack' ? 'on' : ''}">To pack</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
@@ -271,11 +279,13 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${steadfastOn ? '<option value="send">Send to Steadfast</option>' : ''}
     <option value="print_invoices">Print invoices</option>
     <option value="print_labels">Print shipping labels</option>
+    <option value="print_picklist">Print pick list</option>
     ${can(user, 'cod') ? '<option value="cod_received">Mark COD received</option>' : ''}
     <option value="cancel">Cancel orders</option>
   </select>
   <button class="btn sm">Apply</button>
 </form>
+${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed yet. <a href="/orders/needed" target="_blank">🛒 Print the products-needed list</a> to see what to buy.</p>' : ''}
 <datalist id="all-tags">${allTags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
 <div class="card flush otable-wrap">${rows.length ? `<table class="otable"><thead><tr>
   <th class="w1"><input type="checkbox" data-check-all="order_id" aria-label="Select all"></th>
@@ -381,6 +391,9 @@ export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortag
 
   return `<div class="row"><h1>${esc(o.invoice_no)} ${badge(o.status)}</h1><small class="muted">Created ${fmtDate(o.created_at)}${o.created_by ? ` by ${esc(o.created_by)}` : ''}${o.source ? ` · ${esc(o.source)}` : ''}</small></div>
 <div class="actions">${btns.join('')}</div>
+${o.status === 'pending_return' ? `<div class="return-alert"><b>↩ Parcel is coming back${o.courier_status === 'partial_delivered' ? ' (partly delivered)' : ''}.</b> When it arrives, count what came back. Received items go back into stock.
+  <a class="btn sm" href="/orders/${o.id}/return">Receive return</a></div>` : ''}
+${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.return_received_at)}</p>` : ''}
 ${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
   <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
   ${can(user, 'products') ? '<a href="/products">Add stock</a> · ' : ''}${open ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
@@ -408,7 +421,7 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
 </div>
 <section class="card"><div class="row"><h2>Items</h2><small class="muted">${o.stock_held ? '✓ Stock taken for this order' : ['cancelled', 'returned'].includes(o.status) ? 'Stock returned' : 'Stock is taken when the order is confirmed'}</small></div>
 <table><thead><tr><th>Product</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
-${o.items.map((i) => { const sh = shortages.find((x) => x.name === i.name); return `<tr class="${sh ? 'row-short' : ''}"><td>${esc(i.name)}${sh ? ` <small class="error-text">only ${sh.have} in stock</small>` : ''}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`; }).join('')}
+${o.items.map((i) => { const sh = shortages.find((x) => x.name === i.name); return `<tr class="${sh ? 'row-short' : ''}"><td>${esc(i.name)}${sh ? ` <small class="error-text">only ${sh.have} in stock</small>` : ''}${i.returned_qty ? ` <span class="badge s-returned">${i.returned_qty} returned</span>` : ''}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`; }).join('')}
 </tbody><tfoot>
 <tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(o.subtotal)}</td></tr>
 <tr><td colspan="3" class="r">Delivery${o.delivery_zone ? ` (${o.delivery_zone} Dhaka)` : ''}</td><td class="r">${tk(o.delivery_charge)}</td></tr>
@@ -416,6 +429,7 @@ ${o.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk
 <tr><td colspan="3" class="r"><b>Total</b></td><td class="r"><b>${tk(o.total)}</b></td></tr>
 <tr><td colspan="3" class="r">Advance paid</td><td class="r">${tk(o.paid)}</td></tr>
 <tr class="due"><td colspan="3" class="r"><b>Cash on delivery</b></td><td class="r"><b>${tk(o.cod)}</b></td></tr>
+${o.cod_collected !== null && o.cod_collected !== undefined ? `<tr><td colspan="3" class="r">Collected by courier</td><td class="r ${o.cod_collected < o.cod ? 'warn-text' : 'ok-text'}">${tk(o.cod_collected)}${o.cod_collected < o.cod ? ' (partial)' : ''}</td></tr>` : ''}
 </tfoot></table>
 ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" class="inline-form">
   <label>Advance paid <input type="number" name="paid" min="0" max="${o.total}" value="${o.paid}"></label><button class="btn ghost sm">Update</button></form>`}
@@ -464,7 +478,11 @@ function invoiceSheet(o, shop) {
   return `<div class="sheet">
   <div class="inv-head">
     <div>${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="" class="logo">` : ''}<h1>${esc(shop.name)}</h1><p>${esc(shop.address)}<br>${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p></div>
-    <div class="r"><h2>INVOICE</h2>${barcodeSvg(o.invoice_no, { height: 40 })}<p><b>${esc(o.invoice_no)}</b><br>${fmtDate(o.created_at, false)}</p></div>
+    <div class="r"><h2>INVOICE</h2>
+      ${o.consignment_id ? `<div class="parcel-bc">${barcodeSvg(o.consignment_id, { height: 48, module: 2, className: 'barcode bc-parcel' })}<div class="pid">Parcel ID <b>${esc(o.consignment_id)}</b></div></div>
+      <div class="inv-bc">${barcodeSvg(o.invoice_no, { height: 24, module: 1, className: 'barcode bc-inv' })}</div>`
+    : barcodeSvg(o.invoice_no, { height: 40 })}
+      <p><b>${esc(o.invoice_no)}</b><br>${fmtDate(o.created_at, false)}</p></div>
   </div>
   <div class="inv-to"><b>Bill to</b><br>${esc(o.customer_name)}<br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
   <table><thead><tr><th>#</th><th>Item</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
@@ -485,7 +503,8 @@ function invoiceSheet(o, shop) {
 function labelCard(o, shop) {
   return `<div class="label">
   <div class="lab-head"><b>${esc(shop.name)}</b><span>${esc(shop.phone)}</span></div>
-  <div class="lab-inv">${barcodeSvg(o.invoice_no, { height: 38 })}<span>${esc(o.invoice_no)}${o.tracking_code ? ` · <b>${esc(o.tracking_code)}</b>` : ''}</span></div>
+  ${o.consignment_id ? `<div class="lab-parcel">${barcodeSvg(o.consignment_id, { height: 44, module: 2, className: 'barcode bc-parcel' })}<div class="pid">Parcel ID <b>${esc(o.consignment_id)}</b></div></div>` : ''}
+  <div class="lab-inv">${barcodeSvg(o.invoice_no, o.consignment_id ? { height: 22, module: 1, className: 'barcode bc-inv' } : { height: 38 })}<span>${esc(o.invoice_no)}${o.tracking_code ? ` · <b>${esc(o.tracking_code)}</b>` : ''}</span></div>
   <div class="lab-to"><small>TO</small><br><b>${esc(o.customer_name)}</b><br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
   <div class="lab-items">${o.items.map((i) => `${esc(i.name)} ×${i.qty}`).join(', ')}</div>
   <div class="lab-cod">COD <b>${tk(o.cod)}</b></div>
@@ -508,7 +527,8 @@ export function productsPage({ products, edit, error, categories, search, user, 
   const e = edit || {};
   const editable = can(user, 'products');
   const value = products.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0);
-  return `<div class="row"><h1>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h1>
+  return `${inventoryTabs('products')}
+<div class="row"><h2>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h2>
   <form method="get" action="/products/barcodes" target="_blank" class="inline-form barcode-form"><label>Copies each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn ghost">🏷 Print all SKU barcodes</button></form></div>
 <p class="muted">Stock = available to sell. Pending orders don’t take stock; it’s taken when an order is confirmed. “Waiting” shows what pending orders need.</p>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -518,9 +538,9 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th><th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
 ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td class="prod-cell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="thumb" loading="lazy">` : `<span class="ph">${initials(p.name)}</span>`}<span>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</span></td><td><small>${esc(p.sku || '')}</small></td>
 <td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
-<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= lowStock ? 'warn-text' : ''}"><b>${p.stock}</b></td>
+<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= (p.reorder_level ?? lowStock) ? 'warn-text' : ''}"><b>${p.stock}</b></td>
 <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
-${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a>${p.sku ? ` · <a href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank" title="Print ${Math.max(1, p.stock)} SKU stickers">Barcode</a>` : ''}</td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
+${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a> · <a href="/inventory/ledger${qs({ product: p.id })}">History</a>${p.sku ? ` · <a href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank" title="Print ${Math.max(1, p.stock)} SKU stickers">Barcode</a>` : ''}</td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
 </tbody></table></section>
 ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
 <form method="post" action="/products">
@@ -531,7 +551,8 @@ ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}
   <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
-  <label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <div class="grid2"><label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
   <label>Image URL <small class="muted">(optional, https://…)</small><input name="image_url" type="url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
@@ -583,7 +604,7 @@ export function customerPage({ c, stats, orders }) {
 export function reportsPage({ r, series, from, to }) {
   const presets = [['Today', 0], ['7 days', 6], ['30 days', 29], ['90 days', 89]];
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
-  return `<div class="row"><h1>Reports</h1><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
+  return `${reportTabs('overview')}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
 <form class="filters" method="get">
   ${presets.map(([t, n]) => `<button class="btn ghost sm" name="preset" value="${n}">${t}</button>`).join('')}
   <input type="date" name="from" value="${esc(from)}" aria-label="From"><span class="muted">to</span><input type="date" name="to" value="${esc(to)}" aria-label="To">
@@ -889,7 +910,7 @@ ${missing.length ? `<span class="warn-text">Skipped (no SKU): ${missing.map((p) 
 
 const splitTagStr = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 
-const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
+export const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['alerts', '/settings/alerts', 'Owner alerts'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 // ---------------------------------------------------------------- SMS settings
@@ -954,3 +975,75 @@ ${test ? `<div class="${test.ok ? 'flash ok' : 'flash error'}"><b>${test.ok ? '�
   </tbody></table>` : '<p class="muted pad">No SMS sent yet.</p>'}
 </section>`;
 }
+
+// ---------------------------------------------------------------- receive return
+export function returnPage(o) {
+  const open = o.items.filter((i) => i.qty - (i.returned_qty || 0) > 0);
+  return `<div class="row"><h1>↩ Receive return · ${esc(o.invoice_no)} ${badge(o.status)}</h1><a href="/orders/${o.id}">← Back to order</a></div>
+<div class="grid2 wide-left">
+<section class="card">
+  <p>Count what physically came back from the courier. <b>Received units go straight back into stock.</b></p>
+  <form method="post" action="/orders/${o.id}/return" id="return-form">
+    <table><thead><tr><th>Product</th><th class="r">Ordered</th><th class="r">Already back</th><th class="r w-qty">Received now</th></tr></thead><tbody>
+    ${open.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${i.returned_qty || 0}</td>
+      <td class="r"><input type="number" name="qty_${i.id}" min="0" max="${i.qty - (i.returned_qty || 0)}" value="${o.courier_status === 'partial_delivered' ? 0 : i.qty - (i.returned_qty || 0)}" data-max="${i.qty - (i.returned_qty || 0)}"></td></tr>`).join('')}
+    </tbody></table>
+    <div class="actions mt">
+      <button type="button" class="btn ghost" data-fill="all">All came back</button>
+      <button type="button" class="btn ghost" data-fill="none">Clear</button>
+      <button class="btn">✓ Receive into stock</button>
+    </div>
+    <p class="muted">Everything back → the order becomes <b>Returned</b>. Only some items back → it becomes <b>Partial</b> (the rest counts as delivered or lost).</p>
+  </form>
+</section>
+<section class="card"><h2>Parcel</h2>
+  <p><b>${esc(o.customer_name)}</b> · ${esc(o.customer_phone)}<br><small class="muted">${esc(o.customer_address)}</small></p>
+  ${o.consignment_id ? `<p>Consignment <b>${esc(o.consignment_id)}</b><br>Steadfast: ${esc(label(o.courier_status || ''))}${o.courier_message ? `<br><small class="muted">${esc(o.courier_message)}</small>` : ''}</p>` : ''}
+  ${o.cod_collected !== null && o.cod_collected !== undefined ? `<p>Courier collected <b>${tk(o.cod_collected)}</b> of ${tk(o.cod)}</p>` : ''}
+</section>
+</div>`;
+}
+
+export { ago, qs, badge, label, initials, STATUS_LABEL };
+
+// ---------------------------------------------------------------- pick list & needed stock (printable)
+const printShell = (title, bar, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<link rel="stylesheet" href="/public/style.css"></head><body class="print print-list">
+<div class="noprint printbar">${bar} <button class="btn" data-print>Print</button></div>
+<div class="sheet list-sheet">${body}</div><script src="/public/app.js" defer></script></body></html>`;
+
+export function pickListPage({ orders, lines, units, status, ids, shop }) {
+  const scope = ids?.length ? `${orders.length} selected orders` : `${orders.length} ${label(status)} orders`;
+  const bar = `<b>Pick list</b> · ${esc(scope)} ·
+    ${['pending', 'confirmed'].map((st) => `<a href="/orders/picklist?status=${st}" class="${!ids?.length && status === st ? 'on' : ''}">${STATUS_LABEL[st]}</a>`).join(' · ')}`;
+  const body = `<div class="list-head"><div><h1>Pick list</h1><p class="muted">${esc(shop.name)} · ${esc(scope)} · ${units} units · printed ${fmtDate(new Date().toISOString().slice(0, 19).replace('T', ' '))}</p></div></div>
+  ${lines.length ? `<table class="pick"><thead><tr><th class="w1">✓</th><th>Product</th><th>SKU</th><th class="r">Qty to pick</th><th class="r">In stock</th><th>Orders</th></tr></thead><tbody>
+  ${lines.map((l) => `<tr class="${l.qty > l.stock && status === 'pending' ? 'row-short' : ''}"><td><span class="tick"></span></td><td><b>${esc(l.name)}</b>${l.category ? `<br><small class="muted">${esc(l.category)}</small>` : ''}</td><td><code>${esc(l.sku || '—')}</code></td>
+    <td class="r big-num">${l.qty}</td><td class="r ${l.qty > l.stock ? 'error-text' : ''}">${l.stock}</td><td><small>${esc(l.orders.join(', '))}</small></td></tr>`).join('')}
+  </tbody><tfoot><tr><td></td><td colspan="2"><b>Total</b></td><td class="r big-num">${units}</td><td colspan="2"></td></tr></tfoot></table>
+  <h2 class="mt">Orders in this list</h2>
+  <p class="order-chips">${orders.map((o) => `<span>${esc(o.invoice_no)} <small class="muted">${esc(o.customer_name)}</small></span>`).join('')}</p>`
+  : '<p class="muted">No orders to pick.</p>'}
+  <p class="muted sign">Picked by: ____________________ &nbsp; Checked by: ____________________</p>`;
+  return printShell('Pick list', bar, body);
+}
+
+export function neededPage({ rows, shop }) {
+  const short = rows.filter((r) => r.short > 0);
+  const cost = short.reduce((t, r) => t + r.short * (r.cost || 0), 0);
+  const body = `<div class="list-head"><div><h1>Products needed</h1><p class="muted">${esc(shop.name)} · to confirm all pending orders · ${fmtDate(new Date().toISOString().slice(0, 19).replace('T', ' '))}</p></div></div>
+  <div class="mini-stats"><div><b>${short.length}</b><span>products short</span></div><div><b>${short.reduce((t, r) => t + r.short, 0)}</b><span>units to buy</span></div><div><b>${tk(cost)}</b><span>estimated cost</span></div></div>
+  ${rows.length ? `<table class="pick"><thead><tr><th>Product</th><th>SKU</th><th class="r">Needed</th><th class="r">In stock</th><th class="r">Short</th><th class="r">Est. cost</th><th>Orders</th></tr></thead><tbody>
+  ${rows.map((r) => `<tr class="${r.short ? 'row-short' : ''}"><td><b>${esc(r.name)}</b></td><td><code>${esc(r.sku || '—')}</code></td><td class="r">${r.needed}</td><td class="r">${r.stock}</td>
+    <td class="r big-num ${r.short ? 'error-text' : 'ok-text'}">${r.short || '✓'}</td><td class="r">${r.short && r.cost ? tk(r.short * r.cost) : '—'}</td><td><small>${r.orders} order${r.orders > 1 ? 's' : ''}: ${esc(r.invoices)}</small></td></tr>`).join('')}
+  </tbody></table>` : '<p class="muted">No pending orders.</p>'}`;
+  return printShell('Products needed', `<b>Products needed to confirm pending orders</b> · ${short.length} short`, body);
+}
+
+export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add">+ Add product</a></div>
+<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['low', '/inventory/low-stock', 'Low stock']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+
+export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>
+<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;

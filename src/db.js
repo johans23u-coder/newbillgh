@@ -9,6 +9,7 @@ export const STATUSES = [
   'shipped',          // handed to Steadfast (consignment created)
   'in_transit',       // courier is working on it
   'on_hold',          // courier put it on hold
+  'pending_return',   // courier cancelled / partly delivered — parcel coming back, not yet received
   'delivered',
   'partial_delivered',
   'returned',         // courier cancelled / returned to merchant
@@ -18,7 +19,7 @@ export const OPEN_STATUSES = ['pending', 'confirmed'];
 export const COURIER_STATUSES = ['shipped', 'in_transit', 'on_hold'];
 // Orders in these statuses have their products taken out of stock.
 // Pending orders do NOT hold stock; confirming needs every product in stock.
-export const HOLD_STATUSES = new Set(['confirmed', 'shipped', 'in_transit', 'on_hold', 'delivered', 'partial_delivered']);
+export const HOLD_STATUSES = new Set(['confirmed', 'shipped', 'in_transit', 'on_hold', 'pending_return', 'delivered', 'partial_delivered']);
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -104,6 +105,21 @@ CREATE TABLE IF NOT EXISTS customers (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS stock_moves (
+  id         INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  delta      INTEGER NOT NULL,
+  balance    INTEGER NOT NULL,
+  reason     TEXT    NOT NULL,
+  ref_type   TEXT,
+  ref_id     INTEGER,
+  note       TEXT,
+  user_name  TEXT,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_moves_product ON stock_moves(product_id, id);
+CREATE INDEX IF NOT EXISTS idx_moves_created ON stock_moves(created_at);
+
 CREATE TABLE IF NOT EXISTS sms_log (
   id         INTEGER PRIMARY KEY,
   order_id   INTEGER,
@@ -147,6 +163,10 @@ const MIGRATIONS = [
   ['orders', 'status_tags', 'TEXT'],
   ['orders', 'printed_at', 'TEXT'],
   ['products', 'image_url', 'TEXT'],
+  ['products', 'reorder_level', 'INTEGER'],
+  ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'cod_collected', 'INTEGER'],
+  ['orders', 'return_received_at', 'TEXT'],
 ];
 
 // Orders that can go through the packing station.
@@ -302,9 +322,22 @@ export function createRepo(db, opts) {
        ON CONFLICT(phone) DO UPDATE SET name = excluded.name, address = excluded.address`).run(phone, name, address);
   }
 
-  function restock(orderId, sign) {
+  /** Every stock change goes through here so the stock ledger is complete. */
+  function moveStock(productId, delta, reason, { refType = null, refId = null, note = null, user = null } = {}) {
+    delta = toInt(delta);
+    if (!productId || !delta) return;
+    q('UPDATE products SET stock = stock + ? WHERE id = ?').run(delta, productId);
+    const { stock } = q('SELECT stock FROM products WHERE id = ?').get(productId) || { stock: 0 };
+    q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
+      .run(productId, delta, stock, reason, refType, refId, note, user?.name || (typeof user === 'string' ? user : null));
+  }
+
+  /** Put back (+1) or take out (-1) the units an order holds (ordered minus already returned). */
+  function restock(orderId, sign, reason = null, user = null) {
+    const inv = q('SELECT invoice_no FROM orders WHERE id = ?').get(orderId)?.invoice_no;
     for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(orderId)) {
-      if (it.product_id) q('UPDATE products SET stock = stock + ? WHERE id = ?').run(sign * it.qty, it.product_id);
+      const units = it.qty - (it.returned_qty || 0);
+      if (it.product_id && units > 0) moveStock(it.product_id, sign * units, reason || (sign > 0 ? 'Order released' : 'Order confirmed'), { refType: 'order', refId: orderId, note: inv, user });
     }
   }
 
@@ -330,7 +363,7 @@ export function createRepo(db, opts) {
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
     getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
-    saveProduct({ id, name, sku, price, cost, stock, category, active, image_url }) {
+    saveProduct({ id, name, sku, price, cost, stock, category, active, image_url, reorder_level }, user = null) {
       name = String(name || '').trim();
       if (!name) throw new UserError('Product name is required');
       sku = String(sku || '').trim() || null;
@@ -346,21 +379,26 @@ export function createRepo(db, opts) {
         if (clash) throw new UserError(`SKU "${sku}" is already used by another product`);
       }
       try {
+        const rl = reorder_level === undefined || reorder_level === null || reorder_level === '' ? null : Math.max(0, toInt(reorder_level));
         if (id) {
-          q('UPDATE products SET name=?, sku=?, price=?, cost=?, stock=?, category=?, active=?, image_url=? WHERE id=?').run(name, sku, price, cost, stock, category, active, image_url, id);
+          const old = q('SELECT stock FROM products WHERE id = ?').get(id);
+          q('UPDATE products SET name=?, sku=?, price=?, cost=?, category=?, active=?, image_url=?, reorder_level=? WHERE id=?').run(name, sku, price, cost, category, active, image_url, rl, id);
+          if (old && old.stock !== stock) moveStock(Number(id), stock - old.stock, 'Stock count corrected', { refType: 'product', refId: Number(id), user });
           return Number(id);
         }
-        return Number(q('INSERT INTO products (name, sku, price, cost, stock, category, active, image_url) VALUES (?,?,?,?,?,?,?,?)').run(name, sku, price, cost, stock, category, active, image_url).lastInsertRowid);
+        const nid = Number(q('INSERT INTO products (name, sku, price, cost, stock, category, active, image_url, reorder_level) VALUES (?,?,?,?,0,?,?,?,?)').run(name, sku, price, cost, category, active, image_url, rl).lastInsertRowid);
+        if (stock) moveStock(nid, stock, 'Opening stock', { refType: 'product', refId: nid, user });
+        return nid;
       } catch (e) {
         if (String(e.message).includes('UNIQUE')) throw new UserError(`SKU "${sku}" is already used by another product`);
         throw e;
       }
     },
-    adjustStock(id, delta) {
+    adjustStock(id, delta, { note = null, user = null, reason = 'Manual adjustment' } = {}) {
       const p = repo.getProduct(id);
       if (!p) throw new UserError('Product not found');
       if (p.stock + toInt(delta) < 0) throw new UserError(`${p.name} has only ${p.stock} in stock — can’t remove ${-toInt(delta)}`);
-      q('UPDATE products SET stock = stock + ? WHERE id = ?').run(toInt(delta), id);
+      moveStock(Number(id), toInt(delta), reason, { refType: 'product', refId: Number(id), note: note ? String(note).slice(0, 200) : null, user });
     },
     productCategories() {
       return q("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category != '' ORDER BY category").all().map((r) => r.category);
@@ -451,11 +489,11 @@ export function createRepo(db, opts) {
         }
         const { lines, subtotal } = resolveItems(d.items, { check: held, credit });
         const m = money(d, subtotal);
-        if (held) restock(id, +1);
+        if (held) restock(id, +1, 'Order edited (old items back)', user);
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         for (const { p, qty } of lines) {
           q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
-          if (held) q('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, p.id);
+          if (held) moveStock(p.id, -qty, 'Order edited (new items out)', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
         q(`UPDATE orders SET customer_name=?, customer_phone=?, customer_address=?, note=?, internal_note=?, source=?, delivery_zone=?,
             subtotal=?, delivery_charge=?, discount=?, total=?, paid=?, updated_at=datetime('now') WHERE id=?`)
@@ -552,11 +590,11 @@ export function createRepo(db, opts) {
         if (hold && !o.stock_held) {
           const short = shortages(id);
           if (short.length && !force) throw new UserError(`${o.invoice_no} can’t be ${status.replace(/_/g, ' ')}: ${shortageText(short)}`);
-          restock(id, -1);
+          restock(id, -1, `Order ${status.replace(/_/g, ' ')}`, user || (source !== 'admin' ? source : null));
           q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
           if (short.length) addEvent(id, 'stock', `Stock went negative on courier update — ${shortageText(short)}`);
         } else if (!hold && o.stock_held) {
-          restock(id, +1);
+          restock(id, +1, `Order ${status.replace(/_/g, ' ')}`, user || (source !== 'admin' ? source : null));
           q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
         }
         q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
@@ -605,6 +643,94 @@ export function createRepo(db, opts) {
     },
 
     addEvent,
+    moveStock,
+
+    // ================= returns =================
+    /**
+     * Record what physically came back from the courier. `received` = { [order_item_id]: qty }.
+     * Received units go back into stock. Everything back → Returned; some back → Partial.
+     */
+    receiveReturn(id, received, user = null) {
+      return tx(db, () => {
+        const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+        if (!o) throw new UserError('Order not found');
+        if (!['pending_return', 'shipped', 'in_transit', 'on_hold', 'partial_delivered'].includes(o.status)) throw new UserError(`${o.invoice_no} is ${o.status.replace(/_/g, ' ')} — nothing to receive`);
+        if (!o.stock_held) throw new UserError(`${o.invoice_no} doesn't hold stock, so there is nothing to put back`);
+        const items = q('SELECT * FROM order_items WHERE order_id = ?').all(id);
+        let total = 0;
+        const lines = [];
+        for (const it of items) {
+          const n = toInt(received?.[it.id] ?? 0);
+          const open = it.qty - (it.returned_qty || 0);
+          if (n < 0 || n > open) throw new UserError(`${it.name}: can receive 0–${open}, not ${n}`);
+          if (n) { lines.push({ it, n }); total += n; }
+        }
+        if (!total) throw new UserError('Enter how many units came back');
+        for (const { it, n } of lines) {
+          q('UPDATE order_items SET returned_qty = returned_qty + ? WHERE id = ?').run(n, it.id);
+          if (it.product_id) moveStock(it.product_id, n, 'Return received', { refType: 'order', refId: id, note: o.invoice_no, user });
+        }
+        const left = q('SELECT COALESCE(SUM(qty - returned_qty), 0) AS n FROM order_items WHERE order_id = ?').get(id).n;
+        const status = left === 0 ? 'returned' : 'partial_delivered';
+        q(`UPDATE orders SET status = ?, stock_held = ?, return_received_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(status, left === 0 ? 0 : 1, id);
+        addEvent(id, 'return', `Return received: ${lines.map(({ it, n }) => `${it.name} ×${n}`).join(', ')} → back in stock. Order is now ${status === 'returned' ? 'Returned' : 'Partial'}`, user?.name);
+        if (o.status !== status) addEvent(id, 'status', `${o.status} → ${status} (return received)`, user?.name);
+        return status;
+      });
+    },
+    setCodCollected(id, amount) {
+      if (amount === undefined || amount === null || amount === '') return;
+      q('UPDATE orders SET cod_collected = ? WHERE id = ?').run(Math.max(0, toInt(amount)), id);
+    },
+
+    // ================= stock ledger =================
+    stockMoves({ productId, from, to, reason, limit = 200, offset = 0 } = {}) {
+      const where = []; const args = [];
+      if (productId) { where.push('m.product_id = ?'); args.push(productId); }
+      if (reason) { where.push('m.reason = ?'); args.push(reason); }
+      dateFilter(from, to, where, args, 'm.created_at');
+      const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const rows = q(`SELECT m.*, p.name, p.sku FROM stock_moves m JOIN products p ON p.id = m.product_id ${w} ORDER BY m.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const { n } = q(`SELECT COUNT(*) AS n FROM stock_moves m ${w}`).get(...args);
+      return { rows, total: n };
+    },
+    stockReasons() { return q('SELECT DISTINCT reason FROM stock_moves ORDER BY reason').all().map((r) => r.reason); },
+    lowStockProducts() {
+      const g = S().lowStock;
+      return q(`SELECT p.*, COALESCE(p.reorder_level, ?) AS level,
+          COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty,
+          COALESCE((SELECT -SUM(m.delta) FROM stock_moves m WHERE m.product_id = p.id AND m.delta < 0 AND m.reason LIKE 'Order%' AND m.created_at >= datetime('now', '-30 days')), 0) AS sold_30d
+        FROM products p WHERE p.active = 1 AND p.stock <= COALESCE(p.reorder_level, ?) ORDER BY p.stock, p.name`).all(g, g)
+        .map((p) => ({ ...p, days_left: p.sold_30d > 0 ? Math.floor(p.stock / (p.sold_30d / 30)) : null, suggest: Math.max(0, p.level * 2 + p.pending_qty - p.stock) }));
+    },
+
+    // ================= pick list & needed stock =================
+    /** Products to pick for the given orders (or all orders in a status), grouped by product. */
+    pickList({ ids = [], status = 'pending' } = {}) {
+      const orders = ids.length
+        ? ids.map((i) => q('SELECT id, invoice_no, customer_name, status FROM orders WHERE id = ?').get(i)).filter(Boolean)
+        : q('SELECT id, invoice_no, customer_name, status FROM orders WHERE status = ? ORDER BY id').all(status);
+      const map = new Map();
+      for (const o of orders) {
+        for (const i of q('SELECT i.*, p.sku, p.stock, p.image_url, p.category FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ?').all(o.id)) {
+          const key = i.product_id || `x${i.id}`;
+          const line = map.get(key) || { name: i.name, sku: i.sku, stock: i.stock ?? 0, image_url: i.image_url, category: i.category, qty: 0, orders: [] };
+          line.qty += i.qty;
+          line.orders.push(`${o.invoice_no}×${i.qty}`);
+          map.set(key, line);
+        }
+      }
+      const lines = [...map.values()].sort((a, b) => String(a.category || '').localeCompare(String(b.category || '')) || a.name.localeCompare(b.name));
+      return { orders, lines, units: lines.reduce((t, l) => t + l.qty, 0) };
+    },
+    /** What pending orders need, against current stock — the shopping list for confirming them. */
+    neededStock() {
+      return q(`SELECT p.id, p.name, p.sku, p.stock, p.cost, SUM(i.qty) AS needed, COUNT(DISTINCT o.id) AS orders,
+          GROUP_CONCAT(o.invoice_no, ', ') AS invoices
+        FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id
+        WHERE o.status = 'pending' GROUP BY p.id ORDER BY (SUM(i.qty) - p.stock) DESC, p.name`).all()
+        .map((r) => ({ ...r, short: Math.max(0, r.needed - Math.max(0, r.stock)) }));
+    },
 
     // ================= packing =================
     /** Find an order by scanned invoice number (or Steadfast tracking code / consignment id). */
@@ -727,13 +853,14 @@ export function createRepo(db, opts) {
       const month = q("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders WHERE strftime('%Y-%m', created_at, ?) = strftime('%Y-%m', 'now', ?) AND status != 'cancelled'").get(tz, tz);
       const codWithCourier = q("SELECT COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('shipped','in_transit','on_hold')").get().amt;
       const codDue = q("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('delivered','partial_delivered') AND cod_received = 0 AND total > paid").get();
+      const pendingReturns = q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending_return'").get().n;
       const toPack = q("SELECT COUNT(*) AS n FROM orders WHERE status IN ('confirmed','shipped') AND packed_at IS NULL").get().n;
       const shortCount = q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${SHORT_SQL}`).get().n;
       const staleCount = q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND created_at < datetime('now', '-1 day')").get().n;
       const lowStock = q('SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock LIMIT 10').all(S().lowStock);
       const recent = q('SELECT * FROM orders ORDER BY id DESC LIMIT 8').all();
       const r30 = repo.report({ from: daysAgo(29, tz), to: daysAgo(0, tz) });
-      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, toPack, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
+      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, toPack, pendingReturns, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
     },
 
     dailySeries(from, to) {
@@ -768,7 +895,7 @@ export function createRepo(db, opts) {
       const finished = t.delivered + t.returned;
       t.successRate = finished ? Math.round((t.delivered / finished) * 100) : null;
       t.aov = t.placed ? Math.round(t.gross / t.placed) : 0;
-      const cogs = q(`SELECT COALESCE(SUM(i.cost * i.qty),0) AS c, COALESCE(SUM(i.price * i.qty),0) AS rev FROM order_items i JOIN orders o ON o.id = i.order_id
+      const cogs = q(`SELECT COALESCE(SUM(i.cost * (i.qty - i.returned_qty)),0) AS c, COALESCE(SUM(i.price * (i.qty - i.returned_qty)),0) AS rev FROM order_items i JOIN orders o ON o.id = i.order_id
         WHERE o.status IN ('delivered','partial_delivered') ${w}`).get(...args);
       t.productRevenue = cogs.rev;
       t.cogs = cogs.c;

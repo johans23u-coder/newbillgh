@@ -9,6 +9,11 @@ import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
 import * as V from './views.js';
 import { SMS_PRESETS, DEFAULT_TEMPLATE, renderTemplate, orderVars, sendSms } from './sms.js';
+import * as inventory from './inventory.js';
+import * as purchases from './purchases.js';
+import * as hrm from './hrm.js';
+import * as reports from './reports.js';
+import * as notify from './notify.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -272,6 +277,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
+      runHooks('orderCreated', id, req.user);
       const smsNote = S().sms.autoOnCreate && smsReady() ? ' · SMS sending to customer' : '';
       redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}${smsNote}` });
     } catch (e) {
@@ -303,12 +309,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     send(res, 200, V.printPage(orders, type, S().shop));
   }, { perm: 'orders' });
 
+  on('GET', '/orders/picklist', (req, res) => {
+    const sp = req.url_.searchParams;
+    const ids = (sp.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 500);
+    const status = ['pending', 'confirmed'].includes(sp.get('status')) ? sp.get('status') : 'pending';
+    send(res, 200, V.pickListPage({ ...repo.pickList({ ids, status }), status, ids, shop: S().shop }));
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/needed', (req, res) => send(res, 200, V.neededPage({ rows: repo.neededStock(), shop: S().shop })), { perm: 'orders' });
+
   on('POST', '/orders/bulk', async (req, res) => {
     const b = await formBody(req);
     const action = b.get('action');
     const ids = b.getAll('order_id').map(Number).filter(Boolean).slice(0, 200);
     const to = back(req, '/orders');
     if (!ids.length) return redirect(res, to, { type: 'error', text: 'Select at least one order' });
+    if (action === 'print_picklist') return redirect(res, `/orders/picklist?ids=${ids.join(',')}`);
     if (action === 'print_invoices' || action === 'print_labels') {
       return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
     }
@@ -362,6 +378,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const values = orderInput(await formBody(req));
     try {
       repo.updateOrder(id, values, req.user);
+      runHooks('orderEdited', id, req.user);
       redirect(res, `/orders/${id}`, { type: 'ok', text: 'Order updated' });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -399,6 +416,23 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const msg = String((await formBody(req)).get('message') || '').trim().slice(0, 300);
     if (msg && repo.getOrder(id)) repo.addEvent(id, 'note', msg, req.user.name);
     redirect(res, `/orders/${id}`);
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/:id/return', (req, res, { id }) => {
+    const o = repo.getOrder(id);
+    if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    if (!o.stock_held || !['pending_return', 'shipped', 'in_transit', 'on_hold', 'partial_delivered'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order has nothing waiting to be received' });
+    page(req, res, `Receive return ${o.invoice_no}`, V.returnPage(o), { active: 'orders' });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/return', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const received = {};
+    for (const [k, v] of b) if (k.startsWith('qty_')) received[Number(k.slice(4))] = v;
+    await attempt(res, `/orders/${id}/return`, () => {
+      const st = repo.receiveReturn(id, received, req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Return received — items back in stock. Order is now ${st === 'returned' ? 'Returned' : 'Partial'}` });
+    });
   }, { perm: 'orders' });
 
   on('POST', '/orders/:id/tags', async (req, res, { id }) => {
@@ -518,7 +552,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const b = await formBody(req);
     const values = Object.fromEntries(b);
     try {
-      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' });
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' }, req.user);
       redirect(res, '/products', { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -536,10 +570,11 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'orders' });
 
   on('POST', '/products/:id/stock', async (req, res, { id }) => {
-    const delta = Math.round(Number((await formBody(req)).get('delta')));
-    await attempt(res, '/products', () => {
+    const fb = await formBody(req);
+    const delta = Math.round(Number(fb.get('delta')));
+    await attempt(res, back(req, '/products'), () => {
       if (!delta) throw new UserError('Enter a number like 10 or -2');
-      repo.adjustStock(id, delta);
+      repo.adjustStock(id, delta, { user: req.user, note: fb.get('note'), reason: fb.get('reason') === 'damaged' ? 'Damaged / lost' : 'Manual adjustment' });
       const p = repo.getProduct(id);
       redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock}` });
     });
@@ -797,7 +832,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (body.notification_type === 'tracking_update') {
       if (msg) repo.addEvent(orderId, 'courier', `Steadfast update — ${msg}`);
     } else if (body.status) {
-      applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge);
+      applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge, body.cod_amount);
     }
     json(res, 200, { status: 'success', message: 'Webhook received successfully.' });
   }, { auth: false });
@@ -835,6 +870,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         note: body.note, internal_note: body.internal_note, source: body.source || key.name, created_by: `API: ${key.name}`,
       });
       autoSmsOnCreate(id, null, req);
+      runHooks('orderCreated', id, null);
       json(res, 201, { order: publicOrder(repo.getOrder(id)) });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -849,6 +885,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     json(res, 200, { order: publicOrder(o) });
   }, { auth: false });
 
+  // ================================================================ modules
+  // Each module adds its own tables, pages and routes. Hooks let them react to app events.
+  const hooks = { request: [], orderCreated: [], orderEdited: [], stop: [], start: [] };
+  const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
+  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady,
+    sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
+  for (const m of [inventory, purchases, hrm, reports, notify]) m.install(ctx);
+
   // ================================================================ request handling
   async function handle(req, res) {
     req.url_ = new URL(req.url, 'http://local');
@@ -859,6 +903,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     if (req.method === 'GET' && path.startsWith('/public/')) return serveStatic(path, res);
     req.user = repo.sessionUser(req.cookies.sid);
+    if (req.user) runHooks('request', req);
 
     for (const r of routes) {
       if (r.method !== req.method) continue;
@@ -901,6 +946,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   let pollTimer;
   let started = false;
   const startPolling = () => {
+    if (!started) runHooks('start');
     started = true;
     const mins = sfConfig().pollMinutes;
     if (!mins || !courier.configured) return;
@@ -909,7 +955,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   function restartPolling() { clearInterval(pollTimer); pollTimer = null; if (started) startPolling(); }
 
-  return { server, repo, get courier() { return courier; }, settings: S, smsQueue, startPolling, stop: () => clearInterval(pollTimer) };
+  return { server, repo, ctx, get courier() { return courier; }, settings: S, smsQueue, startPolling, stop: () => { clearInterval(pollTimer); runHooks('stop'); } };
 }
 
 // ---------------------------------------------------------------- utilities

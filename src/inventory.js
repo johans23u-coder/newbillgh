@@ -1,0 +1,200 @@
+// Inventory: dashboard, add products (form + CSV import), stock ledger, low-stock alerts.
+import { esc, tk, fmtDate, ago, qs, initials, inventoryTabs } from './views.js';
+import * as C from './charts.js';
+
+export function install(ctx) {
+  const { on, db, repo, page, send, redirect, formBody, attempt, back, S, UserError, tz } = ctx;
+  const q = (sql) => db.prepare(sql);
+
+  // ------------------------------------------------------------ data
+  function stats() {
+    const t = q(`SELECT COUNT(*) AS products, COALESCE(SUM(active),0) AS active,
+        COALESCE(SUM(MAX(stock,0)),0) AS units, COALESCE(SUM(MAX(stock,0) * cost),0) AS costValue, COALESCE(SUM(MAX(stock,0) * price),0) AS retailValue,
+        COALESCE(SUM(active = 1 AND stock <= 0),0) AS outOfStock FROM products`).get();
+    t.low = repo.lowStockProducts().filter((p) => p.stock > 0).length;
+    const days = [];
+    const map = new Map(q(`SELECT date(created_at, ?) AS d, SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END) AS i, SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END) AS o
+      FROM stock_moves WHERE created_at >= datetime('now', '-30 days') GROUP BY d`).all(tz).map((r) => [r.d, r]));
+    for (let k = 29; k >= 0; k--) {
+      const d = new Date(Date.now() + Number(tz.match(/-?\d+/)[0]) * 3600e3 - k * 86400e3).toISOString().slice(0, 10);
+      days.push({ d, i: map.get(d)?.i || 0, o: map.get(d)?.o || 0 });
+    }
+    t.days = days;
+    t.categories = q(`SELECT COALESCE(NULLIF(category,''),'Uncategorised') AS label, SUM(MAX(stock,0) * cost) AS value FROM products GROUP BY 1 ORDER BY value DESC`).all();
+    t.topSellers = q(`SELECT p.id, p.name, p.sku, p.stock, -SUM(m.delta) AS qty FROM stock_moves m JOIN products p ON p.id = m.product_id
+      WHERE m.reason LIKE 'Order%' AND m.delta < 0 AND m.created_at >= datetime('now', '-30 days') GROUP BY p.id ORDER BY qty DESC LIMIT 8`).all();
+    t.slow = q(`SELECT p.* FROM products p WHERE p.active = 1 AND p.stock > 0 AND NOT EXISTS (
+      SELECT 1 FROM stock_moves m WHERE m.product_id = p.id AND m.delta < 0 AND m.created_at >= datetime('now', '-30 days')) ORDER BY p.stock * p.cost DESC LIMIT 8`).all();
+    t.recent = repo.stockMoves({ limit: 10 }).rows;
+    return t;
+  }
+
+  function parseCsv(text) {
+    const rows = [];
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      if (!raw.trim()) continue;
+      const cells = []; let cur = ''; let inQ = false;
+      for (let i = 0; i < raw.length; i++) {
+        const c = raw[i];
+        if (inQ) { if (c === '"' && raw[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') inQ = false; else cur += c; }
+        else if (c === '"') inQ = true;
+        else if (c === ',' || c === '\t') { cells.push(cur.trim()); cur = ''; }
+        else cur += c;
+      }
+      cells.push(cur.trim());
+      rows.push(cells);
+    }
+    if (rows.length && /name/i.test(rows[0][0] || '') && /sku|price/i.test(rows[0].join(' '))) rows.shift(); // header
+    return rows;
+  }
+
+  function importCsv(text, { updateStock }, user) {
+    const out = { added: 0, updated: 0, errors: [] };
+    parseCsv(text).forEach((r, n) => {
+      const [name, sku, price, cost, stockV, category, reorder] = r;
+      try {
+        const existing = sku ? repo.getProductBySku(sku) : null;
+        if (existing) {
+          repo.saveProduct({ id: existing.id, name: name || existing.name, sku: existing.sku, price: price === '' || price === undefined ? existing.price : price,
+            cost: cost === '' || cost === undefined ? existing.cost : cost, stock: updateStock && stockV !== '' && stockV !== undefined ? stockV : existing.stock,
+            category: category ?? existing.category, active: existing.active, image_url: existing.image_url, reorder_level: reorder ?? existing.reorder_level }, user);
+          out.updated++;
+        } else {
+          repo.saveProduct({ name, sku, price, cost, stock: stockV || 0, category, active: 1, reorder_level: reorder }, user);
+          out.added++;
+        }
+      } catch (e) {
+        if (!(e instanceof UserError)) throw e;
+        out.errors.push(`Line ${n + 1}: ${e.message}`);
+      }
+    });
+    return out;
+  }
+
+  // ------------------------------------------------------------ pages
+  on('GET', '/inventory', (req, res) => {
+    const t = stats();
+    const body = `${inventoryTabs('dash')}
+${C.kpis([
+  { label: 'Products', value: t.active, sub: `${t.products} incl. hidden` },
+  { label: 'Units in stock', value: t.units },
+  { label: 'Stock value (cost)', value: t.costValue, money: true, sub: `retail ${tk(t.retailValue)}` },
+  { label: 'Low stock', value: t.low, href: '/inventory/low-stock', cls: t.low ? 'hot' : '' },
+  { label: 'Out of stock', value: t.outOfStock, href: '/inventory/low-stock', cls: t.outOfStock ? 'bad' : '' },
+])}
+<div class="grid2 wide-left">
+  <section class="card"><div class="row"><h2>Stock in vs out · 30 days</h2><a href="/inventory/ledger">Stock ledger →</a></div>
+    ${C.line(t.days.map((d) => d.d.slice(8)), [{ name: 'In (purchases, returns)', values: t.days.map((d) => d.i), color: '#2f7d4f' }, { name: 'Out (orders, damage)', values: t.days.map((d) => d.o), color: '#d9644a' }], { money: false })}
+  </section>
+  <section class="card"><h2>Stock value by category</h2>${C.donut(t.categories, { center: tk(t.costValue), sub: 'at cost', money: true })}</section>
+</div>
+<div class="grid3">
+  <section class="card"><h2>Best sellers · 30 days</h2>${C.hbars(t.topSellers.map((p) => ({ label: p.name, value: p.qty, sub: `${p.stock} left` })))}</section>
+  <section class="card"><h2>Not moving · 30 days</h2>${t.slow.length ? `<table>${t.slow.map((p) => `<tr><td>${esc(p.name)}</td><td class="r">${p.stock}</td><td class="r muted">${tk(p.stock * p.cost)}</td></tr>`).join('')}</table><p class="muted">Stock with no sales in 30 days. Consider a promotion.</p>` : '<p class="muted">Everything is moving.</p>'}</section>
+  <section class="card"><h2>Latest stock moves</h2><ul class="events">${t.recent.map((m) => `<li><time>${ago(m.created_at)}</time> <b class="${m.delta > 0 ? 'ok-text' : 'error-text'}">${m.delta > 0 ? '+' : ''}${m.delta}</b> ${esc(m.name)} <small class="muted">${esc(m.reason)}</small></li>`).join('') || '<li class="muted">No moves yet.</li>'}</ul></section>
+</div>`;
+    page(req, res, 'Inventory', body, { active: 'products' });
+  }, { perm: 'products' });
+
+  const addView = (req, res, extra = {}, status = 200) => page(req, res, 'Add products', `${inventoryTabs('add')}
+${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
+${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok'}">Imported: ${extra.result.added} added, ${extra.result.updated} updated${extra.result.errors.length ? `<br>${extra.result.errors.slice(0, 10).map(esc).join('<br>')}` : ''}</div>` : ''}
+<div class="grid2">
+<section class="card"><h2>Add a product</h2>
+<form method="post" action="/inventory/add">
+  <label>Name <input name="name" required value="${esc(extra.values?.name)}"></label>
+  <div class="grid2"><label>SKU / barcode <input name="sku" value="${esc(extra.values?.sku)}" placeholder="GH-001"></label>
+  <label>Category <input name="category" list="cats" value="${esc(extra.values?.category)}"></label></div>
+  <datalist id="cats">${repo.productCategories().map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+  <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" required value="${esc(extra.values?.price ?? '')}"></label>
+  <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(extra.values?.cost ?? '')}"></label></div>
+  <div class="grid2"><label>Opening stock <input name="stock" type="number" min="0" value="${esc(extra.values?.stock ?? 0)}"></label>
+  <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${S().lowStock}" value="${esc(extra.values?.reorder_level ?? '')}"></label></div>
+  <label>Image URL <small class="muted">(optional)</small><input name="image_url" type="url" placeholder="https://…" value="${esc(extra.values?.image_url)}"></label>
+  <label class="check"><input type="checkbox" name="active" value="1" checked> Available for new orders</label>
+  <div class="actions"><button class="btn">Add product</button><button class="btn ghost" name="again" value="1">Add &amp; add another</button></div>
+</form></section>
+<section class="card"><h2>Import many (CSV)</h2>
+<p class="muted">One product per line: <code>name, sku, price, cost, stock, category, low-stock level</code>. A header row is fine. Copy straight from Excel or Google Sheets (tabs work too). Existing SKUs are updated.</p>
+<form method="post" action="/inventory/import">
+  <textarea name="csv" rows="9" placeholder="Garnish Box Classic, GB-01, 650, 400, 40, Boxes, 5&#10;Herb Pack, HP-01, 220, 120, 60, Herbs"></textarea>
+  <label class="check"><input type="checkbox" name="update_stock" value="1"> For existing SKUs, set stock to the value in the file (logged as a stock count correction)</label>
+  <button class="btn ghost">Import</button>
+</form></section>
+</div>`, { status, active: 'products' });
+
+  on('GET', '/inventory/add', (req, res) => addView(req, res), { perm: 'products' });
+  on('POST', '/inventory/add', async (req, res) => {
+    const b = await formBody(req);
+    const values = Object.fromEntries(b);
+    try {
+      repo.saveProduct({ ...values, active: b.get('active') === '1' }, req.user);
+      redirect(res, b.get('again') ? '/inventory/add' : '/products', { type: 'ok', text: `Added “${values.name}”` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      addView(req, res, { error: e.message, values }, 400);
+    }
+  }, { perm: 'products' });
+  on('POST', '/inventory/import', async (req, res) => {
+    const b = await formBody(req);
+    if (!String(b.get('csv') || '').trim()) return addView(req, res, { error: 'Paste at least one line' }, 400);
+    addView(req, res, { result: importCsv(b.get('csv'), { updateStock: b.get('update_stock') === '1' }, req.user) });
+  }, { perm: 'products' });
+
+  // ------------------------------------------------------------ stock ledger
+  const refLink = (m) => (m.ref_type === 'order' ? `<a href="/orders/${m.ref_id}">${esc(m.note || `Order #${m.ref_id}`)}</a>`
+    : m.ref_type === 'purchase' ? `<a href="/purchases/${m.ref_id}">${esc(m.note || `Purchase #${m.ref_id}`)}</a>` : esc(m.note || ''));
+
+  on('GET', '/inventory/ledger', (req, res) => {
+    const sp = req.url_.searchParams;
+    const f = { product: Number(sp.get('product')) || '', reason: sp.get('reason') || '', from: sp.get('from') || '', to: sp.get('to') || '' };
+    const pg = Math.max(1, Number(sp.get('page')) || 1);
+    const size = 100;
+    const { rows, total } = repo.stockMoves({ productId: f.product, reason: f.reason, from: f.from, to: f.to, limit: size, offset: (pg - 1) * size });
+    const prod = f.product ? repo.getProduct(f.product) : null;
+    const pages = Math.max(1, Math.ceil(total / size));
+    const body = `${inventoryTabs('ledger')}
+<form class="filters" method="get">
+  <select name="product"><option value="">All products</option>${repo.listProducts().map((p) => `<option value="${p.id}" ${p.id === f.product ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</select>
+  <select name="reason"><option value="">All reasons</option>${repo.stockReasons().map((r) => `<option ${r === f.reason ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
+  <input type="date" name="from" value="${esc(f.from)}"><input type="date" name="to" value="${esc(f.to)}">
+  <button class="btn ghost">Filter</button>${Object.values(f).some(Boolean) ? '<a href="/inventory/ledger">Clear</a>' : ''}
+  <a class="btn ghost" href="/inventory/ledger.csv${qs(f)}">Export CSV</a>
+</form>
+${prod ? `<div class="tiles kpis">${['In stock', 'Cost value'].map((l, i) => `<div class="tile kpi" style="--i:${i}"><span>${l}</span><strong>${i ? tk(prod.stock * prod.cost) : prod.stock}</strong></div>`).join('')}<div class="tile kpi"><span>${esc(prod.name)}</span><strong><a href="/products?edit=${prod.id}">Edit product</a></strong></div></div>` : ''}
+<div class="card flush">${rows.length ? `<table><thead><tr><th>Time</th><th>Product</th><th>Reason</th><th>Reference</th><th class="r">Change</th><th class="r">Balance</th><th>By</th></tr></thead><tbody>
+${rows.map((m) => `<tr><td><small>${fmtDate(m.created_at)}</small></td><td><a href="/inventory/ledger?product=${m.product_id}">${esc(m.name)}</a>${m.sku ? `<br><small class="muted">${esc(m.sku)}</small>` : ''}</td>
+<td>${esc(m.reason)}</td><td><small>${refLink(m)}</small></td><td class="r"><b class="${m.delta > 0 ? 'ok-text' : 'error-text'}">${m.delta > 0 ? '+' : ''}${m.delta}</b></td><td class="r">${m.balance}</td><td><small>${esc(m.user_name || '—')}</small></td></tr>`).join('')}
+</tbody></table>` : '<p class="muted empty">No stock moves found.</p>'}</div>
+${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...f, page: pg - 1 })}">← Prev</a>` : ''} Page ${pg} of ${pages} ${pg < pages ? `<a href="/inventory/ledger${qs({ ...f, page: pg + 1 })}">Next →</a>` : ''}</p>` : ''}`;
+    page(req, res, 'Stock ledger', body, { active: 'products' });
+  }, { perm: 'products' });
+
+  on('GET', '/inventory/ledger.csv', (req, res) => {
+    const sp = req.url_.searchParams;
+    const { rows } = repo.stockMoves({ productId: Number(sp.get('product')) || null, reason: sp.get('reason'), from: sp.get('from'), to: sp.get('to'), limit: 100000 });
+    const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const lines = ['time,product,sku,reason,reference,change,balance,user', ...rows.map((m) => [fmtDate(m.created_at), m.name, m.sku, m.reason, m.note, m.delta, m.balance, m.user_name].map(cell).join(','))];
+    send(res, 200, `﻿${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stock-ledger.csv"' });
+  }, { perm: 'products' });
+
+  // ------------------------------------------------------------ low stock
+  on('GET', '/inventory/low-stock', (req, res) => {
+    const rows = repo.lowStockProducts();
+    const body = `${inventoryTabs('low')}
+<p class="muted">Products at or below their low-stock level (default ${S().lowStock}; set per product). “Suggested” = enough for twice the alert level plus pending orders.</p>
+${rows.length ? `<form method="get" action="/purchases/new" class="card flush">
+<table><thead><tr><th class="w1"><input type="checkbox" data-check-all="pick" aria-label="Select all"></th><th>Product</th><th class="r">In stock</th><th class="r">Alert at</th><th class="r">Waiting (pending)</th><th class="r">Sold 30d</th><th class="r">Days left</th><th class="r">Suggested order</th></tr></thead><tbody>
+${rows.map((p) => `<tr class="${p.stock <= 0 ? 'row-short' : ''}"><td><input type="checkbox" name="pick" value="${p.id}:${p.suggest || 1}"></td>
+<td class="prod-cell">${p.image_url ? `<img src="${esc(p.image_url)}" class="thumb" alt="">` : `<span class="ph">${initials(p.name)}</span>`}<span><a href="/inventory/ledger?product=${p.id}">${esc(p.name)}</a>${p.sku ? `<br><small class="muted">${esc(p.sku)}</small>` : ''}</span></td>
+<td class="r"><b class="${p.stock <= 0 ? 'error-text' : 'warn-text'}">${p.stock}</b></td>
+<td class="r"><small>${p.level}${p.reorder_level === null ? ' (default)' : ''}</small></td><td class="r">${p.pending_qty || '—'}</td><td class="r">${p.sold_30d || '—'}</td>
+<td class="r">${p.days_left === null ? '—' : p.days_left <= 3 ? `<b class="error-text">${p.days_left}</b>` : p.days_left}</td><td class="r"><b>${p.suggest}</b></td></tr>`).join('')}
+</tbody></table>
+<div class="pad actions"><button class="btn">🛒 Create purchase for selected</button><a class="btn ghost" href="/orders/needed" target="_blank">Products needed for pending orders</a></div>
+</form>` : '<div class="card empty-state"><h2>✓ All stocked up</h2><p class="muted">No product is at or below its alert level.</p></div>'}`;
+    page(req, res, 'Low stock', body, { active: 'products' });
+  }, { perm: 'products' });
+
+  ctx.inventoryStats = stats;
+}
