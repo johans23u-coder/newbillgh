@@ -392,3 +392,8 @@ details[open] > summary { border-color: var(--brand); color: var(--brand); }
 .c-up { width: 150px; min-width: 140px; white-space: nowrap; }
 .c-print { width: 44px; }
 .otable { min-width: 1650px; }
+
+/* ---------- returns ---------- */
+.return-alert { background: #fff4e5; border: 1px solid #f6d3a1; color: #6b4300; padding: 12px 14px; border-radius: 10px; margin: 0 0 14px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.s-pending_return { background: #ffe9d6; color: #9a4b00; }
+.st-dot.s-pending_return { color: #c26100; }

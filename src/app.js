@@ -401,6 +401,23 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     redirect(res, `/orders/${id}`);
   }, { perm: 'orders' });
 
+  on('GET', '/orders/:id/return', (req, res, { id }) => {
+    const o = repo.getOrder(id);
+    if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    if (!o.stock_held || !['pending_return', 'shipped', 'in_transit', 'on_hold', 'partial_delivered'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order has nothing waiting to be received' });
+    page(req, res, `Receive return ${o.invoice_no}`, V.returnPage(o), { active: 'orders' });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/return', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const received = {};
+    for (const [k, v] of b) if (k.startsWith('qty_')) received[Number(k.slice(4))] = v;
+    await attempt(res, `/orders/${id}/return`, () => {
+      const st = repo.receiveReturn(id, received, req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Return received — items back in stock. Order is now ${st === 'returned' ? 'Returned' : 'Partial'}` });
+    });
+  }, { perm: 'orders' });
+
   on('POST', '/orders/:id/tags', async (req, res, { id }) => {
     const b = await formBody(req);
     const to = back(req, `/orders/${id}`);
@@ -518,7 +535,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const b = await formBody(req);
     const values = Object.fromEntries(b);
     try {
-      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' });
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' }, req.user);
       redirect(res, '/products', { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -536,10 +553,11 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'orders' });
 
   on('POST', '/products/:id/stock', async (req, res, { id }) => {
-    const delta = Math.round(Number((await formBody(req)).get('delta')));
-    await attempt(res, '/products', () => {
+    const fb = await formBody(req);
+    const delta = Math.round(Number(fb.get('delta')));
+    await attempt(res, back(req, '/products'), () => {
       if (!delta) throw new UserError('Enter a number like 10 or -2');
-      repo.adjustStock(id, delta);
+      repo.adjustStock(id, delta, { user: req.user, note: fb.get('note'), reason: fb.get('reason') === 'damaged' ? 'Damaged / lost' : 'Manual adjustment' });
       const p = repo.getProduct(id);
       redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock}` });
     });
@@ -797,7 +815,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (body.notification_type === 'tracking_update') {
       if (msg) repo.addEvent(orderId, 'courier', `Steadfast update — ${msg}`);
     } else if (body.status) {
-      applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge);
+      applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge, body.cod_amount);
     }
     json(res, 200, { status: 'success', message: 'Webhook received successfully.' });
   }, { auth: false });

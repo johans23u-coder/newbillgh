@@ -414,3 +414,10 @@ function smsParts(text) {
   document.querySelector('.otable-wrap')?.addEventListener('scroll', closeAll, { passive: true });
   window.addEventListener('scroll', () => $$('details.rowmenu[open], details.tagadd[open]').forEach(place), { passive: true });
 })();
+
+// ---------- receive return: quick fill ----------
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-fill]');
+  if (!b) return;
+  $$('#return-form input[data-max]').forEach((i) => { i.value = b.dataset.fill === 'all' ? i.dataset.max : 0; });
+});

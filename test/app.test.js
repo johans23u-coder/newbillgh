@@ -145,7 +145,8 @@ test('SMS helpers: template, parts, phone format, POST/JSON bodies', async () =>
 
 test('courier status mapping', () => {
   assert.equal(mapCourierStatus('delivered'), 'delivered');
-  assert.equal(mapCourierStatus('cancelled'), 'returned');
+  assert.equal(mapCourierStatus('cancelled'), 'pending_return', 'cancelled parcels wait for the physical return');
+  assert.equal(mapCourierStatus('partial_delivered'), 'pending_return', 'undelivered part is coming back');
   assert.equal(mapCourierStatus('hold'), 'on_hold');
   assert.equal(mapCourierStatus('in_review'), 'in_transit');
   assert.equal(mapCourierStatus('unknown'), null);
