@@ -1,0 +1,419 @@
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { openDb, normalizePhone } from '../src/db.js';
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { pollAll, mapCourierStatus } from '../src/steadfast.js';
+
+const quiet = { log() {}, warn() {}, error() {} };
+const sent = [];
+let nextStatus = 'in_review';
+let mock;
+let mockBase;
+
+before(async () => {
+  mock = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.headers['api-key'] !== 'k' || req.headers['secret-key'] !== 's') { res.statusCode = 401; return res.end(JSON.stringify({ status: 401, message: 'Unauthorized' })); }
+      if (req.url === '/create_order') {
+        const b = JSON.parse(body);
+        sent.push(b);
+        return res.end(JSON.stringify({ status: 200, message: 'ok', consignment: { consignment_id: 1424100 + sent.length, invoice: b.invoice, tracking_code: `TRK${sent.length}`, status: 'in_review' } }));
+      }
+      if (req.url === '/get_balance') return res.end(JSON.stringify({ status: 200, current_balance: 5000 }));
+      if (req.url.startsWith('/status_by_cid/')) return res.end(JSON.stringify({ status: 200, delivery_status: nextStatus }));
+      res.statusCode = 404; res.end('{}');
+    });
+  });
+  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
+  mockBase = `http://127.0.0.1:${mock.address().port}`;
+});
+after(() => mock.close());
+
+async function startApp(overrides = {}, dbFile = ':memory:') {
+  const config = loadConfig({
+    dbFile, adminUser: 'admin', adminPassword: 'secret123', cookieSecure: false, tzOffsetHours: 6,
+    shop: { name: 'Garnish Hunt', phone: '01700000000', address: 'Dhaka', email: '' },
+    invoicePrefix: 'GH', defaultDeliveryCharge: 60, deliveryOutside: 120,
+    steadfast: { baseUrl: mockBase, apiKey: 'k', secretKey: 's', webhookToken: 'hooktoken', pollMinutes: 0 },
+    ...overrides,
+  });
+  const app = createApp({ config, db: openDb(dbFile), log: quiet });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  app.base = `http://127.0.0.1:${app.server.address().port}`;
+  return app;
+}
+
+/** Tiny browser with its own cookie jar. */
+function browser(base) {
+  const jar = {};
+  const cookieHeader = () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
+  const store = (r) => {
+    for (const c of r.headers.getSetCookie?.() || []) {
+      const [kv] = c.split(';');
+      const i = kv.indexOf('=');
+      const k = kv.slice(0, i); const v = kv.slice(i + 1);
+      if (v) jar[k] = v; else delete jar[k];
+    }
+    return r;
+  };
+  const b = {
+    jar,
+    get: (path) => fetch(base + path, { redirect: 'manual', headers: { Cookie: cookieHeader() } }).then(store),
+    post: (path, data = {}, headers = {}) => fetch(base + path, {
+      method: 'POST', redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookieHeader(), ...headers },
+      body: data instanceof URLSearchParams ? data : new URLSearchParams(data),
+    }).then(store),
+    flash() { return jar.flash ? JSON.parse(Buffer.from(decodeURIComponent(jar.flash), 'base64url').toString()) : null; },
+    async login(username, password) {
+      const r = await b.post('/login', { username, password });
+      assert.equal(r.status, 303, `login ${username}`);
+      return r;
+    },
+  };
+  return b;
+}
+
+const orderForm = (fields, items) => {
+  const f = new URLSearchParams(fields);
+  for (const [pid, qty] of items) { f.append('product_id', pid); f.append('qty', qty); }
+  return f;
+};
+const idFrom = (r) => Number(r.headers.get('location').split('/').pop());
+
+// ===================================================================
+test('phone normalisation', () => {
+  assert.equal(normalizePhone('+880 1712-345678'), '01712345678');
+  assert.equal(normalizePhone('8801712345678'), '01712345678');
+  assert.equal(normalizePhone('01712345678'), '01712345678');
+  assert.equal(normalizePhone('0171234567'), null);
+  assert.equal(normalizePhone('01212345678'), null);
+});
+
+test('courier status mapping', () => {
+  assert.equal(mapCourierStatus('delivered'), 'delivered');
+  assert.equal(mapCourierStatus('cancelled'), 'returned');
+  assert.equal(mapCourierStatus('hold'), 'on_hold');
+  assert.equal(mapCourierStatus('in_review'), 'in_transit');
+  assert.equal(mapCourierStatus('unknown'), null);
+});
+
+test('first-run setup creates the admin when .env has no password', async () => {
+  const app = await startApp({ adminPassword: '' });
+  try {
+    const b = browser(app.base);
+    let r = await b.get('/');
+    assert.equal(r.headers.get('location'), '/setup');
+    assert.equal((await b.post('/setup', { name: 'Johan', username: 'johan', password: 'short' })).status, 400);
+    r = await b.post('/setup', { name: 'Johan', username: 'johan', password: 'longpassword' });
+    assert.equal(r.status, 303);
+    assert.equal((await b.get('/')).status, 200);
+    assert.equal((await browser(app.base).get('/setup')).headers.get('location'), '/login');
+  } finally { app.server.close(); }
+});
+
+test('upgrades an existing v1 database in place', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-'));
+  const file = join(dir, 'old.db');
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, sku TEXT UNIQUE, price INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, invoice_no TEXT UNIQUE, customer_name TEXT NOT NULL, customer_phone TEXT NOT NULL, customer_address TEXT NOT NULL, note TEXT,
+      subtotal INTEGER NOT NULL DEFAULT 0, delivery_charge INTEGER NOT NULL DEFAULT 0, discount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending', stock_restored INTEGER NOT NULL DEFAULT 0, consignment_id TEXT, tracking_code TEXT, courier_status TEXT, courier_message TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, product_id INTEGER, name TEXT NOT NULL, price INTEGER NOT NULL, qty INTEGER NOT NULL);
+    CREATE TABLE order_events (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    INSERT INTO sessions VALUES ('old', 99999999999999);
+    INSERT INTO orders (invoice_no, customer_name, customer_phone, customer_address, total) VALUES ('GH00001', 'Old Customer', '01711111111', 'Banani, Dhaka', 500);`);
+  old.close();
+  const app = await startApp({}, file);
+  try {
+    const o = app.repo.getOrderByInvoice('GH00001');
+    assert.equal(o.cod_received, 0);
+    assert.equal(app.repo.getCustomerByPhone('01711111111').name, 'Old Customer');
+    const b = browser(app.base);
+    await b.login('admin', 'secret123');
+    assert.equal((await b.get('/orders/1')).status, 200);
+  } finally { app.server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ===================================================================
+describe('main app', () => {
+  let app; let admin; let gb; let hp;
+  before(async () => {
+    app = await startApp();
+    admin = browser(app.base);
+  });
+  after(() => app.server.close());
+
+  test('auth: login required, wrong password, cross-site blocked', async () => {
+    assert.equal((await admin.get('/')).headers.get('location'), '/login');
+    assert.equal((await admin.post('/products', { name: 'x' })).status, 401);
+    assert.equal((await admin.post('/login', { username: 'admin', password: 'nope' })).status, 401);
+    await admin.login('admin', 'secret123');
+    assert.equal((await admin.get('/')).status, 200);
+    assert.equal((await admin.post('/products', { name: 'Evil' }, { Origin: 'https://evil.example' })).status, 403);
+  });
+
+  test('products: create, duplicate SKU, stock adjust', async () => {
+    assert.equal((await admin.post('/products', { name: 'Garnish Box', sku: 'GB1', price: 650, cost: 400, stock: 10, category: 'Boxes', active: '1' })).status, 303);
+    assert.equal((await admin.post('/products', { name: 'Herb Pack', sku: 'HP1', price: 200, cost: 120, stock: 3, active: '1' })).status, 303);
+    assert.equal((await admin.post('/products', { name: 'Dupe', sku: 'gb1', price: 1, stock: 1, active: '1' })).status, 400);
+    gb = app.repo.getProductBySku('GB1');
+    hp = app.repo.getProductBySku('HP1');
+    await admin.post(`/products/${hp.id}/stock`, { delta: '7' });
+    assert.equal(app.repo.getProduct(hp.id).stock, 10);
+    await admin.post(`/products/${hp.id}/stock`, { delta: '-5' });
+    assert.equal(app.repo.getProduct(hp.id).stock, 5);
+  });
+
+  test('orders: full lifecycle with Steadfast, webhook, COD and profit', async () => {
+    const bad = await admin.post('/orders', orderForm({ customer_name: 'Rahim', customer_phone: '01712345678', customer_address: 'Mirpur 10, Dhaka', delivery_zone: 'inside', delivery_charge: 60 }, [[hp.id, 50]]));
+    assert.equal(bad.status, 400);
+    assert.match(await bad.text(), /Not enough stock/);
+
+    // 2×650 + 1×200 + 60 − 30 = 1530, 100 advance → COD 1430
+    const r = await admin.post('/orders', orderForm({ customer_name: 'Rahim <script>', customer_phone: '+8801712345678', customer_address: 'Mirpur 10, Dhaka',
+      delivery_zone: 'inside', delivery_charge: 60, discount: 30, paid: 100, note: 'Call first', source: 'Facebook', internal_note: 'VIP' }, [[gb.id, 1], [hp.id, 1], [gb.id, 1]]));
+    assert.equal(r.status, 303);
+    const id = idFrom(r);
+    let o = app.repo.getOrder(id);
+    assert.equal(o.invoice_no, `GH${String(id).padStart(5, '0')}`);
+    assert.equal(o.items.length, 2, 'same product lines are merged');
+    assert.equal(o.total, 1530);
+    assert.equal(o.cod, 1430);
+    assert.equal(o.created_by, 'Admin');
+    assert.equal(o.source, 'Facebook');
+    assert.equal(app.repo.getProduct(gb.id).stock, 8);
+
+    const html = await (await admin.get(`/orders/${id}`)).text();
+    assert.ok(html.includes('Rahim &lt;script&gt;') && !html.includes('Rahim <script>'), 'escaped');
+    assert.match(html, /VIP/);
+
+    const inv = await (await admin.get(`/orders/print?ids=${id}&type=invoice`)).text();
+    assert.match(inv, /INVOICE/);
+    assert.match(inv, /৳1,430/);
+    const lab = await (await admin.get(`/orders/print?ids=${id}&type=label`)).text();
+    assert.match(lab, /COD <b>৳1,430/);
+
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    assert.equal((await admin.post(`/orders/${id}/send`)).status, 303);
+    assert.deepEqual(sent.at(-1), { invoice: o.invoice_no, recipient_name: 'Rahim <script>', recipient_phone: '01712345678', recipient_address: 'Mirpur 10, Dhaka', cod_amount: 1430, note: 'Call first' });
+    o = app.repo.getOrder(id);
+    assert.equal(o.status, 'shipped');
+    assert.ok(o.consignment_id);
+    const before = sent.length;
+    await admin.post(`/orders/${id}/send`);
+    assert.equal(sent.length, before, 'no double send');
+    assert.equal((await admin.get(`/orders/${id}/edit`)).status, 303, 'cannot edit shipped order');
+    await admin.post(`/orders/${id}/payment`, { paid: 0 });
+    assert.equal(admin.flash().type, 'error', 'cannot change payment once shipped');
+
+    nextStatus = 'pending';
+    await pollAll(app.repo, app.courier, quiet);
+    assert.equal(app.repo.getOrder(id).status, 'in_transit');
+
+    const hook = (body, token = 'hooktoken') => fetch(`${app.base}/webhooks/steadfast`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+    assert.equal((await hook({ consignment_id: o.consignment_id, status: 'delivered' }, 'wrong')).status, 401);
+    assert.equal((await hook({ notification_type: 'tracking_update', consignment_id: o.consignment_id, tracking_message: 'Picked up by rider' })).status, 200);
+    const wr = await hook({ notification_type: 'delivery_status', consignment_id: o.consignment_id, invoice: o.invoice_no, cod_amount: 1430, status: 'delivered', delivery_charge: 70, tracking_message: 'Delivered' });
+    assert.equal((await wr.json()).status, 'success');
+    o = app.repo.getOrder(id);
+    assert.equal(o.status, 'delivered');
+    assert.equal(o.courier_charge, 70);
+    assert.equal(o.cod_received, 0);
+
+    assert.match(await (await admin.get('/orders?cod=due')).text(), new RegExp(o.invoice_no));
+    await admin.post(`/orders/${id}/cod`, { received: '1' });
+    assert.equal(app.repo.getOrder(id).cod_received, 1);
+
+    // Profit: products 1500 − cost (2×400 + 120 = 920) − discount 30 + delivery 60 − courier 70 = 540
+    const rep = app.repo.report({});
+    assert.equal(rep.grossProfit, 540);
+    assert.equal(rep.codReceived, 1430);
+    assert.equal(rep.successRate, 100);
+    assert.match(await (await admin.get('/reports?preset=29')).text(), /৳540/);
+
+    const csv = await (await admin.get('/orders/export.csv')).text();
+    assert.match(csv, /Garnish Box x2/);
+    assert.match(csv, /Facebook/);
+  });
+
+  test('order editing adjusts stock and totals', async () => {
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Karim', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram', delivery_zone: 'outside' }, [[gb.id, 2]])));
+    let o = app.repo.getOrder(id);
+    assert.equal(o.delivery_charge, 120, 'outside-Dhaka default');
+    const stockBefore = app.repo.getProduct(gb.id).stock;
+    const e = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'Karim Uddin', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram', delivery_zone: 'outside', delivery_charge: 120 }, [[gb.id, 1], [hp.id, 2]]));
+    assert.equal(e.status, 303);
+    o = app.repo.getOrder(id);
+    assert.equal(o.customer_name, 'Karim Uddin');
+    assert.equal(o.total, 650 + 400 + 120);
+    assert.equal(app.repo.getProduct(gb.id).stock, stockBefore + 1);
+    const bad = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'K', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[hp.id, 999]]));
+    assert.equal(bad.status, 400);
+    assert.equal(app.repo.getOrder(id).total, 1170, 'failed edit changes nothing');
+    const s = app.repo.getProduct(hp.id).stock;
+    await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
+    assert.equal(app.repo.getProduct(hp.id).stock, s + 2);
+    app.repo.setStatus(id, 'pending');
+    assert.equal(app.repo.getProduct(hp.id).stock, s);
+  });
+
+  test('customers: lookup, history, blocking', async () => {
+    const look = await (await admin.get('/customers/lookup?phone=01712345678')).json();
+    assert.equal(look.found, true);
+    assert.equal(look.stats.delivered, 1);
+    assert.equal((await (await admin.get('/customers/lookup?phone=123')).json()).valid, false);
+    const c = app.repo.getCustomerByPhone('01812345678');
+    await admin.post(`/customers/${c.id}`, { name: c.name, address: c.address, note: 'Refused twice', blocked: '1' });
+    const f = orderForm({ customer_name: 'Karim', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[gb.id, 1]]);
+    const r = await admin.post('/orders', f);
+    assert.equal(r.status, 400);
+    assert.match(await r.text(), /blocked/);
+    f.set('allow_blocked', '1');
+    assert.equal((await admin.post('/orders', f)).status, 303);
+    assert.match(await (await admin.get('/customers?filter=blocked')).text(), /Karim/);
+    assert.equal((await admin.get(`/customers/${c.id}`)).status, 200);
+  });
+
+  test('bulk actions: confirm, print, send, cancel', async () => {
+    const ids = [];
+    for (const [n, p] of [['Sumi', '01911111111'], ['Rina', '01922222222']]) {
+      ids.push(idFrom(await admin.post('/orders', orderForm({ customer_name: n, customer_phone: p, customer_address: 'Uttara Sector 7, Dhaka' }, [[gb.id, 1]]))));
+    }
+    const form = (action) => { const f = new URLSearchParams({ action }); ids.forEach((i) => f.append('order_id', i)); return f; };
+    await admin.post('/orders/bulk', form('confirm'));
+    assert.ok(ids.every((i) => app.repo.getOrder(i).status === 'confirmed'));
+    const pr = await admin.post('/orders/bulk', form('print_labels'));
+    assert.equal(pr.headers.get('location'), `/orders/print?ids=${ids.join(',')}&type=label`);
+    const n = sent.length;
+    await admin.post('/orders/bulk', form('send'));
+    assert.equal(sent.length, n + 2);
+    await admin.post('/orders/bulk', form('cancel'));
+    assert.equal(admin.flash().type, 'error', 'shipped orders are not cancelled');
+    assert.equal(app.repo.getOrder(ids[0]).status, 'shipped');
+  });
+
+  test('roles: staff can sell but not see settings or reports', async () => {
+    assert.equal((await admin.post('/users', { name: 'Sadia', username: 'sadia', password: 'staffpass1', role: 'staff' })).status, 303);
+    assert.equal((await admin.post('/users', { name: 'X', username: 'sadia', password: 'staffpass1', role: 'staff' })).status, 400);
+    const staff = browser(app.base);
+    await staff.login('sadia', 'staffpass1');
+    for (const p of ['/settings', '/reports', '/users', '/products', '/orders/export.csv']) assert.equal((await staff.get(p)).status, 403, p);
+    assert.equal((await staff.post('/courier/settings', { poll_minutes: '5' })).status, 403);
+    assert.equal((await staff.get('/orders')).status, 200);
+    assert.ok(!(await (await staff.get('/')).text()).includes('href="/settings"'));
+    const r = await staff.post('/orders', orderForm({ customer_name: 'Walk-in', customer_phone: '01555555555', customer_address: 'Dhanmondi 27, Dhaka' }, [[gb.id, 1]]));
+    assert.equal(app.repo.getOrder(idFrom(r)).created_by, 'Sadia');
+    const u = app.repo.getUserByUsername('sadia');
+    await admin.post(`/users/${u.id}`, { name: 'Sadia', role: 'staff' }); // unticked "active" → disabled
+    assert.equal((await staff.get('/')).headers.get('location'), '/login');
+    const me = app.repo.getUserByUsername('admin');
+    assert.equal((await admin.post(`/users/${me.id}`, { name: 'Admin', role: 'staff', active: '1' })).status, 400, 'last admin protected');
+  });
+
+  test('website API: keys, products, create & fetch orders', async () => {
+    const r = await admin.post('/settings/api-keys', { name: 'Website' });
+    const key = (await r.text()).match(/value="(ghk_[^"]+)"/)[1];
+    const api = (path, opts = {}) => fetch(app.base + path, { ...opts, headers: { 'X-API-Key': key, 'Content-Type': 'application/json' } });
+    assert.equal((await fetch(`${app.base}/api/v1/products`, { headers: { 'X-API-Key': 'nope' } })).status, 401);
+    assert.ok((await (await api('/api/v1/products')).json()).products.some((p) => p.sku === 'GB1'));
+    const bad = await api('/api/v1/orders', { method: 'POST', body: JSON.stringify({ customer_name: 'Web', customer_phone: '01611111111', customer_address: 'Gulshan 2, Dhaka', items: [{ sku: 'NOPE', qty: 1 }] }) });
+    assert.equal(bad.status, 422);
+    const ok = await api('/api/v1/orders', { method: 'POST', body: JSON.stringify({ customer_name: 'Web Buyer', customer_phone: '01611111111', customer_address: 'Gulshan 2, Dhaka', delivery_zone: 'outside', items: [{ sku: 'hp1', qty: 1 }] }) });
+    assert.equal(ok.status, 201);
+    const { order } = await ok.json();
+    assert.equal(order.total, 200 + 120);
+    assert.equal(order.status, 'pending');
+    assert.equal((await (await api(`/api/v1/orders/${order.invoice_no}`)).json()).order.invoice_no, order.invoice_no);
+    const o = app.repo.getOrderByInvoice(order.invoice_no);
+    assert.equal(o.created_by, 'API: Website');
+    assert.equal(o.source, 'Website');
+  });
+
+  test('public tracking page needs invoice + matching phone', async () => {
+    const o = app.repo.getOrderByInvoice('GH00001');
+    const anon = browser(app.base);
+    const good = await anon.get(`/track?invoice=${o.invoice_no}&phone=${o.customer_phone}`);
+    assert.equal(good.status, 200);
+    const html = await good.text();
+    assert.match(html, /Delivered/);
+    assert.ok(!html.includes('VIP'), 'internal notes are not exposed');
+    assert.equal((await anon.get(`/track?invoice=${o.invoice_no}&phone=01999999999`)).status, 404);
+    assert.equal((await anon.get('/track')).status, 200);
+  });
+
+  test('settings: shop details, invoice prefix, delivery charges, backup', async () => {
+    const r = await admin.post('/settings', { shop_name: 'Garnish Hunt BD', shop_phone: '01800000000', shop_email: '', shop_address: 'Banani', shop_logo_url: '', invoice_footer: 'ধন্যবাদ!',
+      invoice_prefix: 'gx', delivery_inside: '70', delivery_outside: '130', low_stock: '3', order_sources: 'Facebook, Daraz' });
+    assert.equal(r.status, 303);
+    assert.equal((await admin.post('/settings', { shop_name: 'X', invoice_prefix: 'bad prefix!', delivery_inside: '1', delivery_outside: '1', low_stock: '1' })).status, 400);
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Nadia', customer_phone: '01733333333', customer_address: 'Bashundhara R/A, Dhaka', delivery_zone: 'inside' }, [[gb.id, 1]])));
+    const o = app.repo.getOrder(id);
+    assert.match(o.invoice_no, /^GX\d{5}$/);
+    assert.equal(o.delivery_charge, 70);
+    const inv = await (await admin.get(`/orders/print?ids=${id}`)).text();
+    assert.match(inv, /Garnish Hunt BD/);
+    assert.match(inv, /ধন্যবাদ!/);
+    assert.match(await (await admin.get('/orders/new')).text(), /Daraz/);
+    const bk = await admin.get('/settings/backup');
+    assert.equal(bk.status, 200);
+    assert.equal(Buffer.from(await bk.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3');
+  });
+
+  test('courier page: keys override .env, test, sync, token rotation', async () => {
+    const html = await (await admin.get('/courier')).text();
+    assert.match(html, /Steadfast connected/);
+    assert.ok(!html.includes('value="k"'), 'keys not echoed');
+    await admin.post('/courier/test');
+    assert.match(admin.flash().text, /Connected/);
+    assert.equal((await admin.post('/courier/settings', { poll_minutes: 'abc' })).status, 400);
+    await admin.post('/courier/settings', { api_key: 'wrong', secret_key: '', poll_minutes: '15' });
+    await admin.post('/courier/test');
+    assert.equal(admin.flash().type, 'error');
+    await admin.post('/courier/clear');
+    assert.equal(app.courier.configured, true);
+    nextStatus = 'hold';
+    await admin.post('/courier/sync');
+    assert.ok(app.repo.ordersWithCourier().every((o) => o.status === 'on_hold'));
+    await admin.post('/courier/settings', { regenerate_token: '1' });
+    const tok = app.repo.getSettings().sf_webhook_token;
+    const hook = (t) => fetch(`${app.base}/webhooks/steadfast`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` }, body: '{"invoice":"GH00001","status":"delivered"}' });
+    assert.equal((await hook('hooktoken')).status, 401);
+    assert.equal((await hook(tok)).status, 200);
+    assert.match(await (await admin.get('/')).text(), /on hold at the courier/);
+  });
+
+  test('every page renders', async () => {
+    for (const p of ['/', '/orders', '/orders?status=with_courier&q=a&from=2020-01-01&to=2030-01-01&source=Facebook', '/orders/new', '/orders/new?copy=1', '/orders/new?phone=01712345678',
+      '/orders/1', '/customers', '/customers?filter=returners', '/customers?filter=repeat', '/products', '/products?edit=1', '/products?q=box', '/reports', '/reports?from=2020-01-01&to=2030-12-31',
+      '/settings', '/users', '/users?edit=1', '/account', '/courier', '/public/style.css', '/public/app.js']) {
+      assert.equal((await admin.get(p)).status, 200, p);
+    }
+    assert.equal((await admin.get('/orders/99999')).status, 404);
+    assert.equal((await admin.get('/public/../src/db.js')).status, 404);
+  });
+
+  test('account: change password signs out other sessions', async () => {
+    const other = browser(app.base);
+    await other.login('admin', 'secret123');
+    assert.equal((await admin.post('/account/password', { current: 'wrong', password: 'newpassword1' })).status, 400);
+    await admin.post('/account/password', { current: 'secret123', password: 'newpassword1' });
+    assert.equal((await admin.get('/')).status, 200, 'current session kept');
+    assert.equal((await other.get('/')).headers.get('location'), '/login', 'other session ended');
+    await admin.post('/logout');
+    assert.equal((await admin.get('/')).headers.get('location'), '/login');
+    await admin.login('admin', 'newpassword1');
+  });
+});

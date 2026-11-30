@@ -1,0 +1,815 @@
+import http from 'node:http';
+import { readFile, unlink } from 'node:fs/promises';
+import { join, normalize, extname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { createRepo, UserError, normalizePhone, daysAgo, STATUSES } from './db.js';
+import { can, verifyPassword, safeEqual, newToken } from './auth.js';
+import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
+import * as V from './views.js';
+
+const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
+const SESSION_TTL = 14 * 24 * 3600 * 1000;
+const MIME = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const DEFAULT_SOURCES = 'Facebook,Instagram,Website,WhatsApp,Phone,Other';
+
+export function createApp({ config, db, fetchImpl, log = console }) {
+  V.setTz(config.tzOffsetHours);
+  const tz = `${config.tzOffsetHours >= 0 ? '+' : ''}${config.tzOffsetHours} hours`;
+  const num = (v, d) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? d : Number(v));
+
+  // Effective settings: values saved in the app override .env defaults
+  const S = () => {
+    const st = repo.getSettings();
+    return {
+      shop: {
+        name: st.shop_name || config.shop.name,
+        phone: st.shop_phone ?? config.shop.phone,
+        address: st.shop_address ?? config.shop.address,
+        email: st.shop_email ?? config.shop.email,
+        logoUrl: st.shop_logo_url || '',
+        footer: st.invoice_footer || '',
+      },
+      invoicePrefix: st.invoice_prefix || config.invoicePrefix,
+      deliveryInside: num(st.delivery_inside, config.defaultDeliveryCharge),
+      deliveryOutside: num(st.delivery_outside, config.deliveryOutside),
+      lowStock: num(st.low_stock, 5),
+      sources: (st.order_sources || DEFAULT_SOURCES).split(',').map((x) => x.trim()).filter(Boolean),
+    };
+  };
+  const repo = createRepo(db, { settings: S, tz });
+
+  // Courier settings: values saved on the Courier page override .env
+  const sfConfig = () => {
+    const st = repo.getSettings();
+    return {
+      baseUrl: (st.sf_base_url || config.steadfast.baseUrl).replace(/\/+$/, ''),
+      apiKey: st.sf_api_key || config.steadfast.apiKey,
+      secretKey: st.sf_secret_key || config.steadfast.secretKey,
+      webhookToken: st.sf_webhook_token || config.steadfast.webhookToken,
+      pollMinutes: st.sf_poll_minutes !== undefined ? Number(st.sf_poll_minutes) : config.steadfast.pollMinutes,
+    };
+  };
+  let courier = steadfastClient(sfConfig(), fetchImpl);
+  const reloadCourier = () => { courier = steadfastClient(sfConfig(), fetchImpl); restartPolling(); };
+
+  // First admin from .env (if no users yet)
+  if (repo.countUsers() === 0 && config.adminPassword) {
+    try {
+      repo.createUser({ name: 'Admin', username: config.adminUser, password: config.adminPassword, role: 'admin' });
+      log.log(`Created admin user "${config.adminUser}" from .env`);
+    } catch (e) {
+      log.warn(`Could not create admin from .env: ${e.message}`);
+    }
+  }
+  if (repo.countUsers() === 0) log.warn('No users yet — open the app in a browser and create the first admin on the setup screen.');
+
+  const failedLogins = new Map();
+  const trackLimiter = limiter(30, 10 * 60 * 1000);
+  const apiLimiter = limiter(120, 60 * 1000);
+
+  // ---------------------------------------------------------------- response helpers
+  const secHeaders = { 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
+  const send = (res, status, body, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', ...secHeaders, ...headers });
+    res.end(body);
+  };
+  const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  const cookie = (name, value, maxAgeSec) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${config.cookieSecure ? '; Secure' : ''}`;
+  const redirect = (res, to, flash) => {
+    const headers = { Location: to };
+    if (flash) headers['Set-Cookie'] = cookie('flash', Buffer.from(JSON.stringify(flash)).toString('base64url'), 60);
+    send(res, 303, '', headers);
+  };
+  const page = (req, res, title, body, { status = 200, active = '' } = {}) => {
+    const headers = { 'Cache-Control': 'no-store' };
+    if (req.flash) headers['Set-Cookie'] = cookie('flash', '', 0);
+    send(res, status, V.layout({ title, body, shop: S().shop, user: req.user, flash: req.flash, active }), headers);
+  };
+  const barePage = (res, title, body, status = 200) => send(res, status, V.layout({ title, body, shop: S().shop, bare: true }), { 'Cache-Control': 'no-store' });
+  const back = (req, fallback) => {
+    const ref = req.headers.referer;
+    try { const u = new URL(ref); if (u.host === req.headers.host) return u.pathname + u.search; } catch { /* ignore */ }
+    return fallback;
+  };
+  const baseUrl = (req) => {
+    const proto = (req.headers['x-forwarded-proto'] || (config.cookieSecure ? 'https' : 'http')).split(',')[0].trim();
+    return `${proto}://${req.headers.host}`;
+  };
+  /** Run fn; on UserError redirect back with an error flash. */
+  const attempt = async (res, to, fn) => {
+    try { return await fn(); } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      redirect(res, to, { type: 'error', text: e.message });
+    }
+  };
+
+  // ---------------------------------------------------------------- router
+  const routes = [];
+  const on = (method, path, handler, { auth = true, perm = null } = {}) => {
+    const keys = [];
+    const re = new RegExp(`^${path.replace(/\./g, '\\.').replace(/:(\w+)/g, (_, k) => (keys.push(k), k === 'id' ? '(\\d+)' : '([^/]+)'))}$`);
+    routes.push({ method, re, keys, handler, auth, perm });
+  };
+
+  // ================================================================ public
+  on('GET', '/healthz', (req, res) => send(res, 200, 'ok', { 'Content-Type': 'text/plain' }), { auth: false });
+
+  on('GET', '/setup', (req, res) => (repo.countUsers() ? redirect(res, '/login') : barePage(res, 'Setup', V.setupPage({}))), { auth: false });
+  on('POST', '/setup', async (req, res) => {
+    if (repo.countUsers()) return redirect(res, '/login');
+    const b = await formBody(req);
+    try {
+      const id = repo.createUser({ name: b.get('name'), username: b.get('username'), password: b.get('password'), role: 'admin' });
+      startSession(res, id, '/');
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      barePage(res, 'Setup', V.setupPage({ error: e.message }), 400);
+    }
+  }, { auth: false });
+
+  on('GET', '/login', (req, res) => {
+    if (!repo.countUsers()) return redirect(res, '/setup');
+    if (req.user) return redirect(res, '/');
+    barePage(res, 'Sign in', V.loginPage({ shop: S().shop }));
+  }, { auth: false });
+
+  on('POST', '/login', async (req, res) => {
+    const ip = clientIp(req);
+    const f = failedLogins.get(ip);
+    if (f && f.until > Date.now()) return barePage(res, 'Sign in', V.loginPage({ shop: S().shop, error: 'Too many attempts. Try again in a few minutes.' }), 429);
+    const b = await formBody(req);
+    const u = repo.getUserByUsername(b.get('username'));
+    const ok = verifyPassword(b.get('password') || '', u?.password_hash || 'scrypt$AAAA$AAAA') && u?.active;
+    if (!ok) {
+      const n = (f?.n || 0) + 1;
+      failedLogins.set(ip, { n, until: n >= 5 ? Date.now() + 10 * 60 * 1000 : 0 });
+      return barePage(res, 'Sign in', V.loginPage({ shop: S().shop, error: u && !u.active ? 'This account is disabled.' : 'Wrong username or password' }), 401);
+    }
+    failedLogins.delete(ip);
+    repo.touchLogin(u.id);
+    const next = b.get('next');
+    startSession(res, u.id, next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
+  }, { auth: false });
+
+  function startSession(res, userId, to) {
+    const token = newToken();
+    repo.createSession(token, userId, SESSION_TTL);
+    send(res, 303, '', { Location: to, 'Set-Cookie': cookie('sid', token, SESSION_TTL / 1000) });
+  }
+
+  on('GET', '/track', (req, res) => {
+    const invoice = (req.url_.searchParams.get('invoice') || '').trim();
+    const phone = (req.url_.searchParams.get('phone') || '').trim();
+    const shop = { ...S().shop, invoicePrefix: S().invoicePrefix };
+    let order = null;
+    let error = '';
+    if (invoice || phone) {
+      if (!trackLimiter(clientIp(req))) error = 'Too many lookups. Please wait a few minutes.';
+      else {
+        const o = repo.getOrderByInvoice(invoice);
+        if (o && normalizePhone(phone) === o.customer_phone) order = o;
+        else error = 'No order found with that invoice number and phone. Please check both.';
+      }
+    }
+    send(res, error ? 404 : 200, V.layout({ title: 'Track order', body: V.trackPage({ order, error, invoice, phone, shop }), shop, bare: true }), { 'Cache-Control': 'no-store' });
+  }, { auth: false });
+
+  // ================================================================ dashboard
+  on('POST', '/logout', (req, res) => {
+    repo.deleteSession(req.cookies.sid);
+    send(res, 303, '', { Location: '/login', 'Set-Cookie': cookie('sid', '', 0) });
+  });
+
+  on('GET', '/', (req, res) => page(req, res, 'Dashboard', V.dashboardPage(repo.dashboard(), { steadfastOn: courier.configured, user: req.user }), { active: 'dash' }));
+
+  // ================================================================ orders
+  on('GET', '/orders', (req, res) => {
+    const sp = req.url_.searchParams;
+    const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '' };
+    const pageSize = 50;
+    const pg = Math.max(1, Number(sp.get('page')) || 1);
+    const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
+    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured }), { active: 'orders' });
+  }, { perm: 'orders' });
+
+  const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
+    page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
+      V.orderFormPage({ mode, order, values, error, products: repo.listProducts(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+
+  on('GET', '/orders/new', (req, res) => {
+    const sp = req.url_.searchParams;
+    let values = {};
+    const copy = repo.getOrder(Number(sp.get('copy')));
+    if (copy) {
+      values = { customer_name: copy.customer_name, customer_phone: copy.customer_phone, customer_address: copy.customer_address, delivery_zone: copy.delivery_zone,
+        delivery_charge: copy.delivery_charge, source: copy.source, items: copy.items.map((i) => ({ product_id: i.product_id, qty: i.qty })) };
+    } else if (sp.get('phone')) {
+      const c = repo.getCustomerByPhone(sp.get('phone'));
+      values = c ? { customer_phone: c.phone, customer_name: c.name, customer_address: c.address } : { customer_phone: sp.get('phone') };
+    }
+    formPage(req, res, { values });
+  }, { perm: 'orders' });
+
+  const orderInput = (b) => {
+    const pids = b.getAll('product_id');
+    const qtys = b.getAll('qty');
+    const values = Object.fromEntries(b);
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i] }));
+    values.allow_blocked = b.get('allow_blocked') === '1';
+    return values;
+  };
+
+  on('POST', '/orders', async (req, res) => {
+    const values = orderInput(await formBody(req));
+    try {
+      const id = repo.createOrder(values, req.user);
+      const o = repo.getOrder(id);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      formPage(req, res, { values, error: e.message, status: 400 });
+    }
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/export.csv', (req, res) => {
+    const sp = req.url_.searchParams;
+    const cols = ['invoice_no', 'created_at', 'customer_name', 'customer_phone', 'customer_address', 'items_text', 'source', 'delivery_zone', 'subtotal', 'delivery_charge', 'discount', 'total', 'paid',
+      'status', 'consignment_id', 'tracking_code', 'courier_status', 'courier_charge', 'cod_received', 'created_by'];
+    const csvCell = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // block spreadsheet formula injection
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = repo.exportOrders({ from: sp.get('from'), to: sp.get('to'), status: sp.get('status') });
+    const lines = [cols.join(','), ...rows.map((o) => cols.map((c) => csvCell(c === 'created_at' ? V.fmtDate(o[c]) : o[c])).join(','))];
+    send(res, 200, `\uFEFF${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="orders-${daysAgo(0, tz)}.csv"` });
+  }, { perm: 'export' });
+
+  on('GET', '/orders/print', (req, res) => {
+    const ids = (req.url_.searchParams.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 200);
+    const type = req.url_.searchParams.get('type') === 'label' ? 'label' : 'invoice';
+    const orders = repo.getOrders(ids);
+    if (!orders.length) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    send(res, 200, V.printPage(orders, type, S().shop));
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/bulk', async (req, res) => {
+    const b = await formBody(req);
+    const action = b.get('action');
+    const ids = b.getAll('order_id').map(Number).filter(Boolean).slice(0, 200);
+    const to = back(req, '/orders');
+    if (!ids.length) return redirect(res, to, { type: 'error', text: 'Select at least one order' });
+    if (action === 'print_invoices' || action === 'print_labels') {
+      return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
+    }
+    const perms = { send: 'courier', cod_received: 'cod', confirm: 'orders', cancel: 'orders' };
+    if (!perms[action]) return redirect(res, to, { type: 'error', text: 'Choose an action' });
+    if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'Your role can’t do that' });
+    let ok = 0;
+    const failed = [];
+    for (const id of ids) {
+      try {
+        const o = repo.getOrder(id);
+        if (!o) continue;
+        if (action === 'confirm') {
+          if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status}`);
+          repo.setStatus(id, 'confirmed', { user: req.user });
+        } else if (action === 'cancel') {
+          if (!['pending', 'confirmed'].includes(o.status) || o.consignment_id) throw new UserError(`${o.invoice_no} can’t be cancelled (${o.status})`);
+          repo.setStatus(id, 'cancelled', { user: req.user });
+        } else if (action === 'send') {
+          await sendOrder(repo, courier, id, req.user);
+        } else if (action === 'cod_received') {
+          repo.markCodReceived(id, true, req.user);
+        }
+        ok++;
+      } catch (e) {
+        if (action === 'send') repo.addEvent(id, 'error', `Send to Steadfast failed: ${e.message}`, req.user.name);
+        failed.push(e.message);
+      }
+    }
+    const verb = { confirm: 'Confirmed', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
+    redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}` });
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/:id', (req, res, { id }) => {
+    const o = repo.getOrder(id);
+    if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    const customer = repo.getCustomerByPhone(o.customer_phone);
+    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop }), { active: 'orders' });
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/:id/edit', (req, res, { id }) => {
+    const o = repo.getOrder(id);
+    if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    if (o.consignment_id || !['pending', 'confirmed'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order can no longer be edited' });
+    formPage(req, res, { mode: 'edit', order: o });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/edit', async (req, res, { id }) => {
+    const values = orderInput(await formBody(req));
+    try {
+      repo.updateOrder(id, values, req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: 'Order updated' });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      const o = repo.getOrder(id);
+      if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+      formPage(req, res, { mode: 'edit', order: o, values, error: e.message, status: 400 });
+    }
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/status', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/orders/${id}`, () => {
+      const changed = repo.setStatus(id, b.get('status'), { user: req.user });
+      redirect(res, `/orders/${id}`, { type: 'ok', text: changed ? `Marked ${String(b.get('status')).replace(/_/g, ' ')}` : 'No change' });
+    });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/payment', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/orders/${id}`, () => {
+      repo.recordPayment(id, b.get('paid'), req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: 'Advance payment updated' });
+    });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/cod', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/orders/${id}`, () => {
+      repo.markCodReceived(id, b.get('received') === '1', req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: 'COD status updated' });
+    });
+  }, { perm: 'cod' });
+
+  on('POST', '/orders/:id/note', async (req, res, { id }) => {
+    const msg = String((await formBody(req)).get('message') || '').trim().slice(0, 300);
+    if (msg && repo.getOrder(id)) repo.addEvent(id, 'note', msg, req.user.name);
+    redirect(res, `/orders/${id}`);
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/send', async (req, res, { id }) => {
+    try {
+      const c = await sendOrder(repo, courier, id, req.user);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Sent to Steadfast — tracking ${c.tracking_code}` });
+    } catch (e) {
+      repo.addEvent(id, 'error', `Send to Steadfast failed: ${e.message}`, req.user.name);
+      redirect(res, `/orders/${id}`, { type: 'error', text: e.message });
+    }
+  }, { perm: 'courier' });
+
+  on('POST', '/orders/:id/refresh', async (req, res, { id }) => {
+    try {
+      const s = await refreshOrder(repo, courier, id);
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Steadfast status: ${String(s).replace(/_/g, ' ')}` });
+    } catch (e) {
+      redirect(res, `/orders/${id}`, { type: 'error', text: e.message });
+    }
+  }, { perm: 'courier' });
+
+  // ================================================================ customers
+  on('GET', '/customers', (req, res) => {
+    const sp = req.url_.searchParams;
+    const search = (sp.get('q') || '').trim();
+    const filter = sp.get('filter') || '';
+    const pageSize = 50;
+    const pg = Math.max(1, Number(sp.get('page')) || 1);
+    const r = repo.listCustomers({ search, filter, limit: pageSize, offset: (pg - 1) * pageSize });
+    page(req, res, 'Customers', V.customersPage({ ...r, search, filter, page: pg, pageSize }), { active: 'customers' });
+  }, { perm: 'customers' });
+
+  on('GET', '/customers/lookup', (req, res) => {
+    const phone = normalizePhone(req.url_.searchParams.get('phone'));
+    if (!phone) return json(res, 200, { found: false, valid: false });
+    const c = repo.getCustomerByPhone(phone);
+    if (!c) return json(res, 200, { found: false, valid: true });
+    const st = repo.customerStats(phone);
+    json(res, 200, { found: true, valid: true, id: c.id, name: c.name, address: c.address, blocked: !!c.blocked, note: c.note,
+      stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk } });
+  }, { perm: 'orders' });
+
+  on('GET', '/customers/:id', (req, res, { id }) => {
+    const c = repo.getCustomer(id);
+    if (!c) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    page(req, res, c.name, V.customerPage({ c, stats: repo.customerStats(c.phone), orders: repo.customerOrders(c.phone) }), { active: 'customers' });
+  }, { perm: 'customers' });
+
+  on('POST', '/customers/:id', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/customers/${id}`, () => {
+      repo.updateCustomer(id, { name: b.get('name'), address: b.get('address'), note: b.get('note'), blocked: b.get('blocked') === '1' });
+      redirect(res, `/customers/${id}`, { type: 'ok', text: 'Customer saved' });
+    });
+  }, { perm: 'customers' });
+
+  // ================================================================ products
+  on('GET', '/products', (req, res) => {
+    const sp = req.url_.searchParams;
+    const editId = Number(sp.get('edit'));
+    const search = (sp.get('q') || '').trim();
+    page(req, res, 'Products', V.productsPage({ products: repo.listProducts({ search }), edit: editId ? repo.getProduct(editId) : null,
+      categories: repo.productCategories(), search, user: req.user, lowStock: S().lowStock }), { active: 'products' });
+  }, { perm: 'products' });
+
+  on('POST', '/products', async (req, res) => {
+    const b = await formBody(req);
+    const values = Object.fromEntries(b);
+    try {
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' });
+      redirect(res, '/products', { type: 'ok', text: `Saved “${values.name}”` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      page(req, res, 'Products', V.productsPage({ products: repo.listProducts(), edit: { ...values, active: b.get('active') === '1' }, error: e.message,
+        categories: repo.productCategories(), search: '', user: req.user, lowStock: S().lowStock }), { status: 400, active: 'products' });
+    }
+  }, { perm: 'products' });
+
+  on('POST', '/products/:id/stock', async (req, res, { id }) => {
+    const delta = Math.round(Number((await formBody(req)).get('delta')));
+    await attempt(res, '/products', () => {
+      if (!delta) throw new UserError('Enter a number like 10 or -2');
+      repo.adjustStock(id, delta);
+      const p = repo.getProduct(id);
+      redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock}` });
+    });
+  }, { perm: 'products' });
+
+  // ================================================================ reports
+  on('GET', '/reports', (req, res) => {
+    const sp = req.url_.searchParams;
+    let from = sp.get('from');
+    let to = sp.get('to');
+    if (sp.get('preset') !== null) { from = daysAgo(Number(sp.get('preset')) || 0, tz); to = daysAgo(0, tz); }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '')) from = daysAgo(29, tz);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to || '')) to = daysAgo(0, tz);
+    if (from > to) [from, to] = [to, from];
+    page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to }), { active: 'reports' });
+  }, { perm: 'reports' });
+
+  // ================================================================ settings, users, account
+  const settingsView = (req, res, extra = {}, status = 200) =>
+    page(req, res, 'Settings', V.settingsPage({ s: S(), apiKeys: repo.listApiKeys(), baseUrl: baseUrl(req), ...extra }), { status, active: 'settings' });
+
+  on('GET', '/settings', (req, res) => settingsView(req, res), { perm: 'admin' });
+
+  on('POST', '/settings', async (req, res) => {
+    const b = await formBody(req);
+    const g = (k) => String(b.get(k) ?? '').trim();
+    const err = (m) => settingsView(req, res, { error: m }, 400);
+    if (!g('shop_name')) return err('Shop name is required');
+    if (!/^[A-Za-z0-9-]{1,6}$/.test(g('invoice_prefix'))) return err('Invoice prefix: 1–6 letters, numbers or dashes');
+    if (g('shop_logo_url') && !/^https:\/\/\S+$/.test(g('shop_logo_url'))) return err('Logo URL must start with https://');
+    for (const k of ['delivery_inside', 'delivery_outside', 'low_stock']) if (!/^\d+$/.test(g(k))) return err('Delivery charges and low-stock level must be whole numbers');
+    repo.setSettings({
+      shop_name: g('shop_name'), shop_phone: g('shop_phone'), shop_email: g('shop_email'), shop_address: g('shop_address'),
+      shop_logo_url: g('shop_logo_url'), invoice_footer: g('invoice_footer'), invoice_prefix: g('invoice_prefix').toUpperCase(),
+      delivery_inside: g('delivery_inside'), delivery_outside: g('delivery_outside'), low_stock: g('low_stock'),
+      order_sources: g('order_sources').split(',').map((x) => x.trim()).filter(Boolean).join(','),
+    });
+    redirect(res, '/settings', { type: 'ok', text: 'Settings saved' });
+  }, { perm: 'admin' });
+
+  on('POST', '/settings/api-keys', async (req, res) => {
+    try {
+      const key = repo.createApiKey((await formBody(req)).get('name'));
+      settingsView(req, res, { newKey: key });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      settingsView(req, res, { error: e.message }, 400);
+    }
+  }, { perm: 'admin' });
+
+  on('POST', '/settings/api-keys/:id/delete', (req, res, { id }) => {
+    repo.deleteApiKey(id);
+    redirect(res, '/settings', { type: 'ok', text: 'API key revoked' });
+  }, { perm: 'admin' });
+
+  on('GET', '/settings/backup', async (req, res) => {
+    const file = join(tmpdir(), `gh-backup-${randomBytes(8).toString('hex')}.db`);
+    db.exec(`VACUUM INTO '${file}'`);
+    try {
+      const data = await readFile(file);
+      send(res, 200, data, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="garnish-billing-${daysAgo(0, tz)}.db"` });
+    } finally {
+      unlink(file).catch(() => {});
+    }
+  }, { perm: 'admin' });
+
+  const usersView = (req, res, extra = {}, status = 200) =>
+    page(req, res, 'Users', V.usersPage({ users: repo.listUsers(), me: req.user, ...extra }), { status, active: 'settings' });
+
+  on('GET', '/users', (req, res) => {
+    const id = Number(req.url_.searchParams.get('edit'));
+    usersView(req, res, { edit: id ? repo.getUser(id) : null });
+  }, { perm: 'admin' });
+
+  on('POST', '/users', async (req, res) => {
+    const b = await formBody(req);
+    try {
+      repo.createUser({ name: b.get('name'), username: b.get('username'), password: b.get('password'), role: b.get('role') });
+      redirect(res, '/users', { type: 'ok', text: `Added ${b.get('name')}` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      usersView(req, res, { error: e.message }, 400);
+    }
+  }, { perm: 'admin' });
+
+  on('POST', '/users/:id', async (req, res, { id }) => {
+    const b = await formBody(req);
+    try {
+      const active = b.get('active') === '1';
+      if (id === req.user.id && !active) throw new UserError('You can’t disable your own account');
+      repo.updateUser(id, { name: b.get('name'), role: b.get('role'), active });
+      if (b.get('password')) {
+        repo.setPassword(id, b.get('password'));
+        repo.deleteUserSessions(id, id === req.user.id ? req.cookies.sid : undefined);
+      }
+      redirect(res, '/users', { type: 'ok', text: 'User saved' });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      usersView(req, res, { error: e.message, edit: repo.getUser(id) }, 400);
+    }
+  }, { perm: 'admin' });
+
+  on('GET', '/account', (req, res) => page(req, res, 'My account', V.accountPage({ user: req.user })));
+
+  on('POST', '/account/password', async (req, res) => {
+    const b = await formBody(req);
+    const u = repo.getUser(req.user.id);
+    try {
+      if (!verifyPassword(b.get('current') || '', u.password_hash)) throw new UserError('Current password is wrong');
+      repo.setPassword(u.id, b.get('password'));
+      repo.deleteUserSessions(u.id, req.cookies.sid);
+      redirect(res, '/account', { type: 'ok', text: 'Password changed' });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      page(req, res, 'My account', V.accountPage({ user: req.user, error: e.message }), { status: 400 });
+    }
+  });
+
+  // ================================================================ courier
+  const courierView = (req, res, extra = {}, status = 200) => {
+    const st = repo.getSettings();
+    page(req, res, 'Courier', V.courierPage({
+      cfg: sfConfig(),
+      fromPage: { apiKey: !!st.sf_api_key, secretKey: !!st.sf_secret_key, webhookToken: !!st.sf_webhook_token },
+      configured: courier.configured,
+      webhookUrl: `${baseUrl(req)}/webhooks/steadfast`,
+      readyToShip: repo.ordersReadyToShip(),
+      inFlight: repo.ordersWithCourier(),
+      user: req.user,
+      ...extra,
+    }), { status, active: 'courier' });
+  };
+
+  on('GET', '/courier', (req, res) => courierView(req, res), { perm: 'courier' });
+
+  on('POST', '/courier/settings', async (req, res) => {
+    const b = await formBody(req);
+    const poll = b.get('poll_minutes');
+    if (poll !== null && poll !== '' && (!/^\d+$/.test(poll) || Number(poll) > 1440)) {
+      return courierView(req, res, { error: 'Sync interval must be a whole number of minutes between 0 and 1440' }, 400);
+    }
+    const base = (b.get('base_url') || '').trim();
+    if (base && !/^https?:\/\/\S+$/.test(base)) return courierView(req, res, { error: 'API base URL must start with https://' }, 400);
+    repo.setSettings({
+      sf_api_key: (b.get('api_key') || '').trim() || undefined,
+      sf_secret_key: (b.get('secret_key') || '').trim() || undefined,
+      sf_webhook_token: b.get('regenerate_token') === '1' ? randomBytes(24).toString('hex') : (b.get('webhook_token') || '').trim() || undefined,
+      sf_poll_minutes: poll === null ? undefined : poll,
+      sf_base_url: b.has('base_url') ? base : undefined,
+    });
+    reloadCourier();
+    redirect(res, '/courier', { type: 'ok', text: b.get('regenerate_token') === '1' ? 'New webhook token generated — paste it into Steadfast' : 'Courier settings saved' });
+  }, { perm: 'admin' });
+
+  on('POST', '/courier/clear', (req, res) => {
+    repo.setSettings({ sf_api_key: null, sf_secret_key: null });
+    reloadCourier();
+    redirect(res, '/courier', { type: 'ok', text: 'Saved API keys removed' });
+  }, { perm: 'admin' });
+
+  on('POST', '/courier/test', async (req, res) => {
+    try {
+      if (!courier.configured) throw new Error('Enter the API key and secret key first');
+      const bal = await courier.balance();
+      redirect(res, '/courier', { type: 'ok', text: `Connected to Steadfast ✓ — current balance ৳${bal ?? '?'}` });
+    } catch (e) {
+      redirect(res, '/courier', { type: 'error', text: `Connection failed: ${e.message}` });
+    }
+  }, { perm: 'admin' });
+
+  on('POST', '/courier/sync', async (req, res) => {
+    try {
+      if (!courier.configured) throw new Error('Steadfast is not connected yet');
+      const n = await pollAll(repo, courier, log);
+      redirect(res, back(req, '/courier'), { type: 'ok', text: `Checked ${n} parcel${n === 1 ? '' : 's'} with Steadfast` });
+    } catch (e) {
+      redirect(res, '/courier', { type: 'error', text: e.message });
+    }
+  }, { perm: 'courier' });
+
+  on('POST', '/courier/send', async (req, res) => {
+    const ids = (await formBody(req)).getAll('order_id').map(Number).filter(Boolean);
+    if (!ids.length) return redirect(res, '/courier', { type: 'error', text: 'Select at least one order' });
+    let ok = 0;
+    const failed = [];
+    for (const id of ids.slice(0, 200)) {
+      try {
+        await sendOrder(repo, courier, id, req.user);
+        ok++;
+      } catch (e) {
+        repo.addEvent(id, 'error', `Send to Steadfast failed: ${e.message}`, req.user.name);
+        failed.push(`#${id}: ${e.message}`);
+      }
+    }
+    const text = `Sent ${ok} order${ok === 1 ? '' : 's'} to Steadfast${failed.length ? `. Failed ${failed.length} — ${failed.slice(0, 3).join('; ')}` : ''}`;
+    redirect(res, '/courier', { type: failed.length ? 'error' : 'ok', text });
+  }, { perm: 'courier' });
+
+  // ================================================================ Steadfast webhook
+  on('POST', '/webhooks/steadfast', async (req, res) => {
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const expected = sfConfig().webhookToken;
+    if (!expected || !safeEqual(token, expected)) return json(res, 401, { status: 'error', message: 'Unauthorized' });
+    let body;
+    try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { status: 'error', message: 'Invalid JSON' }); }
+    const orderId = repo.findOrderForCourier({ consignment_id: body.consignment_id, invoice: body.invoice });
+    if (!orderId) return json(res, 404, { status: 'error', message: 'Order not found' });
+    const msg = body.tracking_message || body.tracked_message || body.message;
+    if (body.notification_type === 'tracking_update') {
+      if (msg) repo.addEvent(orderId, 'courier', `Steadfast update — ${msg}`);
+    } else if (body.status) {
+      applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge);
+    }
+    json(res, 200, { status: 'success', message: 'Webhook received successfully.' });
+  }, { auth: false });
+
+  // ================================================================ public JSON API (website / app)
+  const apiAuth = (req, res) => {
+    const raw = req.headers['x-api-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const key = repo.apiKeyByRaw(raw);
+    if (!key) { json(res, 401, { error: 'Invalid or missing API key' }); return null; }
+    if (!apiLimiter(key.id)) { json(res, 429, { error: 'Too many requests' }); return null; }
+    return key;
+  };
+  const publicOrder = (o) => ({
+    invoice_no: o.invoice_no, status: o.status, created_at: o.created_at, customer_name: o.customer_name, customer_phone: o.customer_phone,
+    items: o.items.map((i) => ({ name: i.name, price: i.price, qty: i.qty })), subtotal: o.subtotal, delivery_charge: o.delivery_charge,
+    discount: o.discount, total: o.total, paid: o.paid, cod_amount: o.cod, tracking_code: o.tracking_code, courier_status: o.courier_status,
+  });
+
+  on('GET', '/api/v1/products', (req, res) => {
+    if (!apiAuth(req, res)) return;
+    json(res, 200, { products: repo.listProducts({ includeInactive: false }).map((p) => ({ sku: p.sku, name: p.name, price: p.price, stock: p.stock, category: p.category })) });
+  }, { auth: false });
+
+  on('POST', '/api/v1/orders', async (req, res) => {
+    const key = apiAuth(req, res);
+    if (!key) return;
+    let body;
+    try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Body must be JSON' }); }
+    if (!body || typeof body !== 'object' || !Array.isArray(body.items)) return json(res, 422, { error: 'items must be an array of {sku, qty}' });
+    try {
+      const id = repo.createOrder({
+        customer_name: body.customer_name, customer_phone: body.customer_phone, customer_address: body.customer_address,
+        items: body.items.map((i) => ({ sku: i.sku, product_id: i.product_id, qty: i.qty })),
+        delivery_zone: body.delivery_zone, delivery_charge: body.delivery_charge, discount: body.discount, paid: body.paid,
+        note: body.note, internal_note: body.internal_note, source: body.source || key.name, created_by: `API: ${key.name}`,
+      });
+      json(res, 201, { order: publicOrder(repo.getOrder(id)) });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      json(res, 422, { error: e.message });
+    }
+  }, { auth: false });
+
+  on('GET', '/api/v1/orders/:invoice', (req, res, { invoice }) => {
+    if (!apiAuth(req, res)) return;
+    const o = repo.getOrderByInvoice(decodeURIComponent(invoice));
+    if (!o) return json(res, 404, { error: 'Order not found' });
+    json(res, 200, { order: publicOrder(o) });
+  }, { auth: false });
+
+  // ================================================================ request handling
+  async function handle(req, res) {
+    req.url_ = new URL(req.url, 'http://local');
+    const path = req.url_.pathname;
+    req.cookies = parseCookies(req.headers.cookie);
+    if (req.cookies.flash) {
+      try { req.flash = JSON.parse(Buffer.from(req.cookies.flash, 'base64url').toString()); } catch { /* ignore */ }
+    }
+    if (req.method === 'GET' && path.startsWith('/public/')) return serveStatic(path, res);
+    req.user = repo.sessionUser(req.cookies.sid);
+
+    for (const r of routes) {
+      if (r.method !== req.method) continue;
+      const m = path.match(r.re);
+      if (!m) continue;
+      const browserPost = req.method === 'POST' && !path.startsWith('/api/') && !path.startsWith('/webhooks/');
+      if (browserPost && !sameOrigin(req)) return send(res, 403, 'Cross-site request blocked');
+      if (r.auth) {
+        if (!req.user) {
+          if (!repo.countUsers()) return redirect(res, '/setup');
+          return req.method === 'GET' ? redirect(res, '/login') : send(res, 401, 'Not signed in');
+        }
+        if (r.perm && !can(req.user, r.perm)) return page(req, res, 'No access', V.forbiddenPage(), { status: 403 });
+      }
+      const params = Object.fromEntries(r.keys.map((k, i) => [k, k === 'id' ? Number(m[i + 1]) : m[i + 1]]));
+      return r.handler(req, res, params);
+    }
+    if (path.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
+    req.user ? page(req, res, 'Not found', V.notFoundPage(), { status: 404 }) : redirect(res, '/login');
+  }
+
+  async function serveStatic(path, res) {
+    const file = normalize(join(PUBLIC_DIR, path.slice('/public/'.length)));
+    if (!file.startsWith(PUBLIC_DIR)) return send(res, 404, 'Not found');
+    try {
+      const data = await readFile(file);
+      send(res, 200, data, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Cache-Control': 'public, max-age=300' });
+    } catch {
+      send(res, 404, 'Not found');
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      log.error(e);
+      if (!res.headersSent) send(res, e.statusCode || 500, e.statusCode === 413 ? 'Request too large' : 'Something went wrong. Check the server log.');
+    });
+  });
+
+  let pollTimer;
+  let started = false;
+  const startPolling = () => {
+    started = true;
+    const mins = sfConfig().pollMinutes;
+    if (!mins || !courier.configured) return;
+    pollTimer = setInterval(() => pollAll(repo, courier, log).catch((e) => log.error(e)), mins * 60 * 1000);
+    pollTimer.unref();
+  };
+  function restartPolling() { clearInterval(pollTimer); pollTimer = null; if (started) startPolling(); }
+
+  return { server, repo, get courier() { return courier; }, settings: S, startPolling, stop: () => clearInterval(pollTimer) };
+}
+
+// ---------------------------------------------------------------- utilities
+function parseCookies(header = '') {
+  const out = {};
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) {
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* bad cookie */ }
+    }
+  }
+  return out;
+}
+
+function clientIp(req) {
+  const peer = req.socket.remoteAddress || '';
+  const behindProxy = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+  return (behindProxy && req.headers['x-real-ip']) || peer;
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin || origin === 'null') return true; // SameSite=Lax still protects the session cookie
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
+function limiter(max, windowMs) {
+  const hits = new Map();
+  return (key) => {
+    const now = Date.now();
+    let e = hits.get(key);
+    if (!e || e.reset < now) { e = { n: 0, reset: now + windowMs }; hits.set(key, e); }
+    e.n++;
+    if (hits.size > 10000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
+    return e.n <= max;
+  };
+}
+
+function rawBody(req, limit = 1_000_000) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { req.destroy(); reject(Object.assign(new Error('Body too large'), { statusCode: 413 })); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function formBody(req) {
+  return new URLSearchParams(await rawBody(req));
+}
+
+export { STATUSES };

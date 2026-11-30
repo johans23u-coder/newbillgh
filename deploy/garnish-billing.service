@@ -1,14 +1,14 @@
-# systemd unit: copy to /etc/systemd/system/garnish-billing.service
+# systemd unit — copy to /etc/systemd/system/garnish-billing.service
 # then: sudo systemctl daemon-reload && sudo systemctl enable --now garnish-billing
 [Unit]
-Description=Garnish Hunt OMS (etechs)
+Description=Garnish Hunt billing (etechs)
 After=network.target
 
 [Service]
 Type=simple
 User=garnish
 WorkingDirectory=/opt/garnish-billing
-ExecStart=/usr/bin/node /opt/garnish-billing/server.js
+ExecStart=/usr/bin/node --no-warnings=ExperimentalWarning src/server.js
 Restart=always
 RestartSec=3
 Environment=NODE_ENV=production

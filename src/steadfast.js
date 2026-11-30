@@ -1,0 +1,117 @@
+// Steadfast Courier API client + status sync.
+// API docs: Steadfast merchant portal -> API. Base URL: https://portal.packzy.com/api/v1
+
+export function steadfastClient({ baseUrl, apiKey, secretKey }, fetchImpl = globalThis.fetch) {
+  async function call(method, path, body) {
+    const res = await fetchImpl(baseUrl + path, {
+      method,
+      headers: {
+        'Api-Key': apiKey,
+        'Secret-Key': secretKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+    if (!res.ok || (data.status && Number(data.status) >= 400)) {
+      const detail = data.errors ? JSON.stringify(data.errors) : data.message || text.slice(0, 200);
+      throw new Error(`Steadfast error (${res.status}): ${detail}`);
+    }
+    return data;
+  }
+
+  return {
+    get configured() { return Boolean(apiKey && secretKey); },
+
+    /** Create a consignment for one order. */
+    async createOrder(order) {
+      const data = await call('POST', '/create_order', {
+        invoice: order.invoice_no,
+        recipient_name: order.customer_name,
+        recipient_phone: order.customer_phone,
+        recipient_address: order.customer_address.slice(0, 250),
+        cod_amount: order.total - order.paid,
+        note: order.note || '',
+      });
+      const c = data.consignment;
+      if (!c || !c.consignment_id) throw new Error(`Steadfast did not return a consignment: ${data.message || JSON.stringify(data).slice(0, 200)}`);
+      return c; // { consignment_id, invoice, tracking_code, status, ... }
+    },
+
+    async statusByCid(cid) {
+      const data = await call('GET', `/status_by_cid/${encodeURIComponent(cid)}`);
+      return data.delivery_status;
+    },
+
+    async balance() {
+      const data = await call('GET', '/get_balance');
+      return data.current_balance;
+    },
+  };
+}
+
+/** Map Steadfast delivery_status -> our order status (null = don't change). */
+export function mapCourierStatus(s) {
+  switch (String(s || '').toLowerCase()) {
+    case 'delivered': return 'delivered';
+    case 'partial_delivered': return 'partial_delivered';
+    case 'cancelled': return 'returned';
+    case 'hold': return 'on_hold';
+    case 'pending':
+    case 'in_review':
+    case 'delivered_approval_pending':
+    case 'partial_delivered_approval_pending':
+    case 'cancelled_approval_pending':
+    case 'unknown_approval_pending':
+      return 'in_transit';
+    default: return null;
+  }
+}
+
+/** Apply a courier status to an order: record it, and move the order status if it maps. */
+export function applyCourierStatus(repo, orderId, courierStatus, message, charge) {
+  repo.setCourierStatus(orderId, courierStatus, message, charge);
+  const mapped = mapCourierStatus(courierStatus);
+  if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast' });
+}
+
+/** Push one order to Steadfast. */
+export async function sendOrder(repo, client, orderId, user = null) {
+  const o = repo.getOrder(orderId);
+  if (!o) throw new Error('Order not found');
+  if (o.consignment_id) throw new Error(`Already sent (consignment ${o.consignment_id})`);
+  if (['cancelled', 'returned', 'delivered'].includes(o.status)) throw new Error(`Cannot send a ${o.status} order`);
+  if (!client.configured) throw new Error('Steadfast is not connected — add the API keys on the Courier page');
+  const c = await client.createOrder(o);
+  repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status }, user);
+  repo.setStatus(orderId, 'shipped', { source: 'steadfast', user });
+  return c;
+}
+
+export async function refreshOrder(repo, client, orderId) {
+  const o = repo.getOrder(orderId);
+  if (!o?.consignment_id) throw new Error('Order has not been sent to Steadfast');
+  const s = await client.statusByCid(o.consignment_id);
+  if (s) applyCourierStatus(repo, orderId, s);
+  return s;
+}
+
+/** Poll all in-flight consignments. Returns number of orders checked. */
+export async function pollAll(repo, client, log = console) {
+  if (!client.configured) return 0;
+  const list = repo.ordersToPoll();
+  for (const o of list) {
+    try {
+      const s = await client.statusByCid(o.consignment_id);
+      if (s) applyCourierStatus(repo, o.id, s);
+    } catch (e) {
+      log.error(`[steadfast poll] order ${o.id}: ${e.message}`);
+    }
+    await new Promise((r) => setTimeout(r, 300)); // be gentle with the API
+  }
+  return list.length;
+}
