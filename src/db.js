@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS customers (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS sms_log (
+  id         INTEGER PRIMARY KEY,
+  order_id   INTEGER,
+  phone      TEXT NOT NULL,
+  message    TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  ok         INTEGER NOT NULL DEFAULT 0,
+  response   TEXT,
+  user_name  TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS api_keys (
   id           INTEGER PRIMARY KEY,
   name         TEXT NOT NULL,
@@ -131,6 +143,10 @@ const MIGRATIONS = [
   ['orders', 'stock_held', 'INTEGER NOT NULL DEFAULT 0'],
   ['orders', 'packed_at', 'TEXT'],
   ['orders', 'packed_by', 'TEXT'],
+  ['orders', 'tags', 'TEXT'],
+  ['orders', 'status_tags', 'TEXT'],
+  ['orders', 'printed_at', 'TEXT'],
+  ['products', 'image_url', 'TEXT'],
 ];
 
 // Orders that can go through the packing station.
@@ -314,7 +330,7 @@ export function createRepo(db, opts) {
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
     getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
-    saveProduct({ id, name, sku, price, cost, stock, category, active }) {
+    saveProduct({ id, name, sku, price, cost, stock, category, active, image_url }) {
       name = String(name || '').trim();
       if (!name) throw new UserError('Product name is required');
       sku = String(sku || '').trim() || null;
@@ -323,16 +339,18 @@ export function createRepo(db, opts) {
       if (price < 0 || cost < 0) throw new UserError('Price and cost cannot be negative');
       if (stock < 0) throw new UserError('Stock cannot be negative');
       active = active ? 1 : 0;
+      image_url = String(image_url || '').trim() || null;
+      if (image_url && !/^https:\/\/\S+$/.test(image_url)) throw new UserError('Image URL must start with https://');
       if (sku) {
         const clash = q('SELECT id FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
         if (clash) throw new UserError(`SKU "${sku}" is already used by another product`);
       }
       try {
         if (id) {
-          q('UPDATE products SET name=?, sku=?, price=?, cost=?, stock=?, category=?, active=? WHERE id=?').run(name, sku, price, cost, stock, category, active, id);
+          q('UPDATE products SET name=?, sku=?, price=?, cost=?, stock=?, category=?, active=?, image_url=? WHERE id=?').run(name, sku, price, cost, stock, category, active, image_url, id);
           return Number(id);
         }
-        return Number(q('INSERT INTO products (name, sku, price, cost, stock, category, active) VALUES (?,?,?,?,?,?,?)').run(name, sku, price, cost, stock, category, active).lastInsertRowid);
+        return Number(q('INSERT INTO products (name, sku, price, cost, stock, category, active, image_url) VALUES (?,?,?,?,?,?,?,?)').run(name, sku, price, cost, stock, category, active, image_url).lastInsertRowid);
       } catch (e) {
         if (String(e.message).includes('UNIQUE')) throw new UserError(`SKU "${sku}" is already used by another product`);
         throw e;
@@ -479,7 +497,7 @@ export function createRepo(db, opts) {
       return null;
     },
 
-    listOrders({ status, search, source, from, to, cod, limit = 50, offset = 0 } = {}) {
+    listOrders({ status, search, source, from, to, cod, tag, limit = 50, offset = 0 } = {}) {
       const where = [];
       const args = [];
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
@@ -488,6 +506,7 @@ export function createRepo(db, opts) {
       if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
       if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
+      if (tag) { where.push("(',' || COALESCE(o.tags,'') || ',' || COALESCE(o.status_tags,'') || ',') LIKE ?"); args.push(`%,${tag},%`); }
       if (search) {
         where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
         const s = `%${search}%`;
@@ -496,8 +515,20 @@ export function createRepo(db, opts) {
       dateFilter(from, to, where, args);
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
       const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
-          ${SHORT_SQL} AS short_stock
-        FROM orders o ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+          ${SHORT_SQL} AS short_stock,
+          cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned
+        FROM orders o
+        LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r
+          FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
+        ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const itemQ = q(`SELECT i.name, i.qty, i.price, p.sku, p.image_url FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id`);
+      for (const r of rows) {
+        r.items = itemQ.all(r.id);
+        const fin = (r.cust_delivered || 0) + (r.cust_returned || 0);
+        r.success_rate = fin ? Math.round(((r.cust_delivered || 0) / fin) * 100) : null;
+        r.tag_list = splitTags(r.tags);
+        r.status_tag_list = splitTags(r.status_tags);
+      }
       const agg = q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM orders o ${w}`).get(...args);
       return { rows, total: agg.n, amount: agg.amount };
     },
@@ -633,6 +664,45 @@ export function createRepo(db, opts) {
     },
 
     settings: S,
+
+    // ================= tags =================
+    /** add/remove a free tag; kind = 'tags' | 'status_tags' */
+    changeTag(id, kind, tag, add, user = null) {
+      if (!['tags', 'status_tags'].includes(kind)) throw new UserError('Unknown tag type');
+      tag = String(tag || '').replace(/,/g, ' ').trim().slice(0, 40);
+      if (!tag) throw new UserError('Enter a tag');
+      const o = q(`SELECT id, ${kind} AS t FROM orders WHERE id = ?`).get(id);
+      if (!o) throw new UserError('Order not found');
+      if (kind === 'status_tags' && add && !S().statusTags.includes(tag)) throw new UserError(`“${tag}” is not in your status tag list (Settings)`);
+      const list = splitTags(o.t);
+      const has = list.some((x) => x.toLowerCase() === tag.toLowerCase());
+      if (add === has) return false;
+      const next = add ? [...list, tag] : list.filter((x) => x.toLowerCase() !== tag.toLowerCase());
+      q(`UPDATE orders SET ${kind} = ?, updated_at = datetime('now') WHERE id = ?`).run(next.join(',') || null, id);
+      addEvent(id, 'tag', `${kind === 'tags' ? 'Tag' : 'Status tag'} ${add ? 'added' : 'removed'}: ${tag}`, user?.name);
+      return true;
+    },
+    allTags() {
+      const set = new Set();
+      for (const r of q("SELECT tags FROM orders WHERE tags IS NOT NULL AND tags != '' ORDER BY id DESC LIMIT 2000").all()) splitTags(r.tags).forEach((t) => set.add(t));
+      return [...set].sort((a, b) => a.localeCompare(b));
+    },
+    markPrinted(ids, type, user = null) {
+      for (const id of ids) {
+        const o = q('SELECT printed_at FROM orders WHERE id = ?').get(id);
+        if (!o) continue;
+        if (!o.printed_at) q("UPDATE orders SET printed_at = datetime('now') WHERE id = ?").run(id);
+        addEvent(id, 'print', `${type === 'label' ? 'Shipping label' : 'Invoice'} printed`, user?.name);
+      }
+    },
+
+    // ================= SMS log =================
+    logSms({ order_id = null, phone, message, kind, ok, response, user_name = null }) {
+      q('INSERT INTO sms_log (order_id, phone, message, kind, ok, response, user_name) VALUES (?,?,?,?,?,?,?)')
+        .run(order_id, phone, message, kind, ok ? 1 : 0, String(response ?? '').slice(0, 500), user_name);
+    },
+    smsLog(limit = 50) { return q('SELECT l.*, o.invoice_no FROM sms_log l LEFT JOIN orders o ON o.id = l.order_id ORDER BY l.id DESC LIMIT ?').all(limit); },
+    orderSms(id) { return q('SELECT * FROM sms_log WHERE order_id = ? ORDER BY id DESC').all(id); },
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
@@ -824,4 +894,8 @@ const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOI
 
 export function shortageText(short) {
   return `not enough stock for ${short.map((x) => `${x.name} (have ${x.have}, need ${x.need})`).join(', ')}`;
+}
+
+export function splitTags(v) {
+  return String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 }

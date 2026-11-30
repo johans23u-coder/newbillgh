@@ -8,11 +8,14 @@ import { createRepo, UserError, normalizePhone, daysAgo, STATUSES } from './db.j
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
 import * as V from './views.js';
+import { SMS_PRESETS, DEFAULT_TEMPLATE, renderTemplate, orderVars, sendSms } from './sms.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
 const MIME = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const DEFAULT_SOURCES = 'Facebook,Instagram,Website,WhatsApp,Phone,Other';
+const DEFAULT_STATUS_TAGS = 'Employee Discount Order,Gift,Urgent,Exchange,Pre-order';
+const DEFAULT_PANEL_URL = 'https://steadfast.com.bd/user/consignment/{consignment_id}';
 
 export function createApp({ config, db, fetchImpl, log = console }) {
   V.setTz(config.tzOffsetHours);
@@ -37,6 +40,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       lowStock: num(st.low_stock, 5),
       sources: (st.order_sources || DEFAULT_SOURCES).split(',').map((x) => x.trim()).filter(Boolean),
       requirePacking: st.require_packing === '1',
+      statusTags: (st.status_tags ?? DEFAULT_STATUS_TAGS).split(',').map((x) => x.trim()).filter(Boolean),
+      publicUrl: (st.public_url || '').replace(/\/+$/, ''),
+      panelUrl: st.sf_panel_url || DEFAULT_PANEL_URL,
+      sms: {
+        provider: st.sms_provider || 'bulksmsbd',
+        method: st.sms_method || SMS_PRESETS.bulksmsbd.method,
+        url: st.sms_url ?? SMS_PRESETS.bulksmsbd.url,
+        body: st.sms_body || '',
+        contentType: st.sms_content_type || 'form',
+        apiKey: st.sms_api_key || '',
+        senderId: st.sms_sender_id || '',
+        phoneFormat: st.sms_phone_format || '880',
+        success: st.sms_success ?? SMS_PRESETS.bulksmsbd.success,
+        autoOnCreate: st.sms_auto_create === '1',
+        template: st.sms_template || DEFAULT_TEMPLATE,
+      },
     };
   };
   const repo = createRepo(db, { settings: S, tz });
@@ -54,6 +73,28 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   let courier = steadfastClient(sfConfig(), fetchImpl);
   const reloadCourier = () => { courier = steadfastClient(sfConfig(), fetchImpl); restartPolling(); };
+
+  // ---------------------------------------------------------------- SMS
+  const smsQueue = new Set(); // in-flight sends (tests wait on these)
+  const smsReady = () => { const m = S().sms; return Boolean(m.url) && (Boolean(m.apiKey) || !/\{api_key\}/.test(`${m.url}${m.body}`)); };
+  /** Send an SMS for an order and record it in the order history and SMS log. Never throws. */
+  async function sendOrderSms(orderId, { kind, message, user = null, trackingBase = '' }) {
+    const o = repo.getOrder(orderId);
+    if (!o) return { ok: false, response: 'Order not found' };
+    const st = S();
+    const text = message ?? renderTemplate(st.sms.template, orderVars(o, { shop: st.shop, trackingBase: st.publicUrl || trackingBase }));
+    const r = await sendSms(st.sms, o.customer_phone, text, fetchImpl);
+    repo.logSms({ order_id: o.id, phone: o.customer_phone, message: text, kind, ok: r.ok, response: r.response, user_name: user?.name });
+    repo.addEvent(o.id, 'sms', r.ok ? `SMS sent to ${o.customer_phone}${kind === 'order_created' ? ' (order confirmation)' : ''}` : `SMS failed: ${String(r.response).slice(0, 120)}`, user?.name);
+    return r;
+  }
+  /** Fire-and-forget auto SMS after an order is created (the order is never held up by the SMS). */
+  function autoSmsOnCreate(orderId, user, req) {
+    const st = S();
+    if (!st.sms.autoOnCreate || !smsReady()) return;
+    const p = sendOrderSms(orderId, { kind: 'order_created', user, trackingBase: baseUrl(req) }).catch((e) => log.error(e)).finally(() => smsQueue.delete(p));
+    smsQueue.add(p);
+  }
 
   // First admin from .env (if no users yet)
   if (repo.countUsers() === 0 && config.adminPassword) {
@@ -84,10 +125,10 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (flash) headers['Set-Cookie'] = cookie('flash', Buffer.from(JSON.stringify(flash)).toString('base64url'), 60);
     send(res, 303, '', headers);
   };
-  const page = (req, res, title, body, { status = 200, active = '' } = {}) => {
+  const page = (req, res, title, body, { status = 200, active = '', wide = false } = {}) => {
     const headers = { 'Cache-Control': 'no-store' };
     if (req.flash) headers['Set-Cookie'] = cookie('flash', '', 0);
-    send(res, status, V.layout({ title, body, shop: S().shop, user: req.user, flash: req.flash, active }), headers);
+    send(res, status, V.layout({ title, body, shop: S().shop, user: req.user, flash: req.flash, active, wide }), headers);
   };
   const barePage = (res, title, body, status = 200) => send(res, status, V.layout({ title, body, shop: S().shop, bare: true }), { 'Cache-Control': 'no-store' });
   const back = (req, fallback) => {
@@ -190,11 +231,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // ================================================================ orders
   on('GET', '/orders', (req, res) => {
     const sp = req.url_.searchParams;
-    const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '' };
+    const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '' };
     const pageSize = 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
-    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured }), { active: 'orders' });
+    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured,
+      statusTags: S().statusTags, allTags: repo.allTags(), panelUrl: S().panelUrl, smsReady: smsReady() }), { active: 'orders', wide: true });
   }, { perm: 'orders' });
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
@@ -229,7 +271,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     try {
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
-      redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}` });
+      autoSmsOnCreate(id, req.user, req);
+      const smsNote = S().sms.autoOnCreate && smsReady() ? ' · SMS sending to customer' : '';
+      redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}${smsNote}` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       formPage(req, res, { values, error: e.message, status: 400 });
@@ -255,6 +299,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const type = req.url_.searchParams.get('type') === 'label' ? 'label' : 'invoice';
     const orders = repo.getOrders(ids);
     if (!orders.length) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
+    repo.markPrinted(orders.map((o) => o.id), type, req.user);
     send(res, 200, V.printPage(orders, type, S().shop));
   }, { perm: 'orders' });
 
@@ -301,7 +346,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     const customer = repo.getCustomerByPhone(o.customer_phone);
-    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [] }), { active: 'orders' });
+    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [],
+      smsReady: smsReady(), smsLog: repo.orderSms(id), panelUrl: S().panelUrl, statusTags: S().statusTags,
+      smsDraft: renderTemplate(S().sms.template, orderVars(o, { shop: S().shop, trackingBase: S().publicUrl || baseUrl(req) })) }), { active: 'orders' });
   }, { perm: 'orders' });
 
   on('GET', '/orders/:id/edit', (req, res, { id }) => {
@@ -352,6 +399,25 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const msg = String((await formBody(req)).get('message') || '').trim().slice(0, 300);
     if (msg && repo.getOrder(id)) repo.addEvent(id, 'note', msg, req.user.name);
     redirect(res, `/orders/${id}`);
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/tags', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const to = back(req, `/orders/${id}`);
+    await attempt(res, to, () => {
+      repo.changeTag(id, b.get('kind') === 'status_tags' ? 'status_tags' : 'tags', b.get('tag'), b.get('action') !== 'remove', req.user);
+      redirect(res, to);
+    });
+  }, { perm: 'orders' });
+
+  on('POST', '/orders/:id/sms', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const to = back(req, `/orders/${id}`);
+    if (!repo.getOrder(id)) return redirect(res, to, { type: 'error', text: 'Order not found' });
+    if (!smsReady()) return redirect(res, to, { type: 'error', text: 'SMS is not set up yet (Settings → SMS)' });
+    const msg = (b.get('message') || '').trim();
+    const r = await sendOrderSms(id, { kind: msg ? 'manual' : 'order_created', message: msg || undefined, user: req.user, trackingBase: baseUrl(req) });
+    redirect(res, to, { type: r.ok ? 'ok' : 'error', text: r.ok ? 'SMS sent' : `SMS failed: ${String(r.response).slice(0, 150)}` });
   }, { perm: 'orders' });
 
   on('POST', '/orders/:id/send', async (req, res, { id }) => {
@@ -504,6 +570,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!g('shop_name')) return err('Shop name is required');
     if (!/^[A-Za-z0-9-]{1,6}$/.test(g('invoice_prefix'))) return err('Invoice prefix: 1–6 letters, numbers or dashes');
     if (g('shop_logo_url') && !/^https:\/\/\S+$/.test(g('shop_logo_url'))) return err('Logo URL must start with https://');
+    if (g('public_url') && !/^https?:\/\/[^\s/]+$/.test(g('public_url').replace(/\/+$/, ''))) return err('Public address must look like https://billing.etechs.net');
     for (const k of ['delivery_inside', 'delivery_outside', 'low_stock']) if (!/^\d+$/.test(g(k))) return err('Delivery charges and low-stock level must be whole numbers');
     repo.setSettings({
       shop_name: g('shop_name'), shop_phone: g('shop_phone'), shop_email: g('shop_email'), shop_address: g('shop_address'),
@@ -511,6 +578,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       delivery_inside: g('delivery_inside'), delivery_outside: g('delivery_outside'), low_stock: g('low_stock'),
       order_sources: g('order_sources').split(',').map((x) => x.trim()).filter(Boolean).join(','),
       require_packing: b.get('require_packing') === '1' ? '1' : '0',
+      status_tags: b.has('status_tags') ? g('status_tags').split(',').map((x) => x.trim()).filter(Boolean).join(',') : undefined,
+      public_url: b.has('public_url') ? g('public_url').replace(/\/+$/, '') : undefined,
     });
     redirect(res, '/settings', { type: 'ok', text: 'Settings saved' });
   }, { perm: 'admin' });
@@ -539,6 +608,46 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     } finally {
       unlink(file).catch(() => {});
     }
+  }, { perm: 'admin' });
+
+  // ----- SMS settings -----
+  const smsView = (req, res, extra = {}, status = 200) =>
+    page(req, res, 'SMS', V.smsSettingsPage({ s: S(), presets: SMS_PRESETS, log: repo.smsLog(50), baseUrl: baseUrl(req), ...extra }), { status, active: 'settings' });
+
+  on('GET', '/settings/sms', (req, res) => smsView(req, res), { perm: 'admin' });
+
+  on('POST', '/settings/sms', async (req, res) => {
+    const b = await formBody(req);
+    const g = (k) => String(b.get(k) ?? '').trim();
+    const url = g('sms_url');
+    if (url && !/^https?:\/\/\S+$/.test(url)) return smsView(req, res, { error: 'API URL must start with http:// or https://' }, 400);
+    if (!g('sms_template')) return smsView(req, res, { error: 'Write the message template' }, 400);
+    repo.setSettings({
+      sms_provider: SMS_PRESETS[g('sms_provider')] ? g('sms_provider') : 'custom',
+      sms_method: g('sms_method') === 'POST' ? 'POST' : 'GET',
+      sms_url: url,
+      sms_body: g('sms_body'),
+      sms_content_type: g('sms_content_type') === 'json' ? 'json' : 'form',
+      sms_api_key: g('sms_api_key') || undefined, // blank keeps the saved key
+      sms_sender_id: g('sms_sender_id'),
+      sms_phone_format: g('sms_phone_format') === '01' ? '01' : '880',
+      sms_success: g('sms_success'),
+      sms_auto_create: b.get('sms_auto_create') === '1' ? '1' : '0',
+      sms_template: g('sms_template').slice(0, 1000),
+    });
+    redirect(res, '/settings/sms', { type: 'ok', text: 'SMS settings saved' });
+  }, { perm: 'admin' });
+
+  on('POST', '/settings/sms/test', async (req, res) => {
+    const b = await formBody(req);
+    const phone = normalizePhone(b.get('phone'));
+    if (!phone) return smsView(req, res, { error: 'Enter a valid mobile number to test with' }, 400);
+    const st = S();
+    const sample = { customer_name: 'Test Customer', invoice_no: `${st.invoicePrefix}00000`, total: 1250, paid: 0, delivery_charge: st.deliveryInside, items: [{ name: 'Sample product', qty: 2 }] };
+    const text = renderTemplate(st.sms.template, orderVars(sample, { shop: st.shop, trackingBase: st.publicUrl || baseUrl(req) }));
+    const r = await sendSms(st.sms, phone, text, fetchImpl);
+    repo.logSms({ phone, message: text, kind: 'test', ok: r.ok, response: r.response, user_name: req.user.name });
+    smsView(req, res, { test: { ok: r.ok, status: r.status, response: r.response, phone, text } });
   }, { perm: 'admin' });
 
   const usersView = (req, res, extra = {}, status = 200) =>
@@ -601,6 +710,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       fromPage: { apiKey: !!st.sf_api_key, secretKey: !!st.sf_secret_key, webhookToken: !!st.sf_webhook_token },
       configured: courier.configured,
       webhookUrl: `${baseUrl(req)}/webhooks/steadfast`,
+      panelUrl: S().panelUrl,
       readyToShip: repo.ordersReadyToShip(),
       inFlight: repo.ordersWithCourier(),
       user: req.user,
@@ -624,6 +734,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       sf_webhook_token: b.get('regenerate_token') === '1' ? randomBytes(24).toString('hex') : (b.get('webhook_token') || '').trim() || undefined,
       sf_poll_minutes: poll === null ? undefined : poll,
       sf_base_url: b.has('base_url') ? base : undefined,
+      sf_panel_url: b.has('panel_url') ? (b.get('panel_url') || '').trim() : undefined,
     });
     reloadCourier();
     redirect(res, '/courier', { type: 'ok', text: b.get('regenerate_token') === '1' ? 'New webhook token generated — paste it into Steadfast' : 'Courier settings saved' });
@@ -723,6 +834,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         delivery_zone: body.delivery_zone, delivery_charge: body.delivery_charge, discount: body.discount, paid: body.paid,
         note: body.note, internal_note: body.internal_note, source: body.source || key.name, created_by: `API: ${key.name}`,
       });
+      autoSmsOnCreate(id, null, req);
       json(res, 201, { order: publicOrder(repo.getOrder(id)) });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -797,7 +909,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   function restartPolling() { clearInterval(pollTimer); pollTimer = null; if (started) startPolling(); }
 
-  return { server, repo, get courier() { return courier; }, settings: S, startPolling, stop: () => clearInterval(pollTimer) };
+  return { server, repo, get courier() { return courier; }, settings: S, smsQueue, startPolling, stop: () => clearInterval(pollTimer) };
 }
 
 // ---------------------------------------------------------------- utilities

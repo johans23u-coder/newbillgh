@@ -37,7 +37,7 @@ const ago = (d) => {
 const waLink = (phone) => `https://wa.me/88${esc(phone)}`;
 
 // ---------------------------------------------------------------- layout
-export function layout({ title, body, shop, user, flash, active = '', bare = false }) {
+export function layout({ title, body, shop, user, flash, active = '', bare = false, wide = false }) {
   const link = (href, text, key, perm) => (!perm || can(user, perm)
     ? `<a href="${href}" class="${active === key ? 'on' : ''}">${text}</a>` : '');
   return `<!doctype html>
@@ -65,7 +65,7 @@ ${user && !bare ? `<header class="top">
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
 </header>` : ''}
-<main class="${bare ? 'bare' : ''}">
+<main class="${bare ? 'bare' : ''}${wide ? ' wide' : ''}">
 ${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}</div>` : ''}
 ${body}
 </main>
@@ -161,21 +161,104 @@ ${rows.map((o) => `<tr>
 </tbody></table>`;
 }
 
-export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn }) {
+/** Steadfast merchant-panel link from the template in Courier settings. */
+export const panelLink = (tpl, o) => String(tpl || '').replace(/\{(consignment_id|tracking_code|invoice)\}/g, (_, k) =>
+  encodeURIComponent(k === 'invoice' ? o.invoice_no : o[k] || ''));
+const trackLink = (o) => `https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}`;
+const initials = (name) => esc(String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase());
+const STATUS_LABEL = { pending: 'Pending', confirmed: 'Confirmed', shipped: 'Shipped', in_transit: 'In transit', on_hold: 'On hold', delivered: 'Delivered', partial_delivered: 'Partial', returned: 'Returned', cancelled: 'Cancelled' };
+
+function rowMenu(o, { user, steadfastOn, smsReady }) {
+  const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
+  const post = (action, label, extra = '', cls = '', confirm = '') =>
+    `<form method="post" action="/orders/${o.id}/${action}">${extra}<button class="mi ${cls}" ${confirm ? `data-confirm="${esc(confirm)}"` : ''}>${label}</button></form>`;
+  const st = (status, label, cls = '', confirm = '') => post('status', label, `<input type="hidden" name="status" value="${status}">`, cls, confirm);
+  const items = [
+    `<a class="mi" href="/orders/${o.id}">📄 Order details</a>`,
+    open ? `<a class="mi" href="/orders/${o.id}/edit">✎ Edit</a>` : '',
+    `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=invoice" target="_blank">🖨 Print invoice</a>`,
+    `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=label" target="_blank">🏷 Print label</a>`,
+    ['confirmed', 'shipped'].includes(o.status) ? `<a class="mi" href="/packing?invoice=${encodeURIComponent(o.invoice_no)}">📦 Pack</a>` : '',
+    '<hr>',
+    o.status === 'pending' ? (o.short_stock ? '<span class="mi disabled" title="Not enough stock">✓ Confirm (no stock)</span>' : st('confirmed', '✓ Confirm')) : '',
+    open && o.status === 'confirmed' && steadfastOn && can(user, 'courier') ? post('send', '🚚 Send to Steadfast') : '',
+    o.status === 'confirmed' && !o.consignment_id ? st('pending', '↩ Send to pending') : '',
+    smsReady ? post('sms', '💬 Send order SMS') : '',
+    `<a class="mi" href="/orders/new?copy=${o.id}">⧉ Duplicate</a>`,
+    open ? '<hr>' + st('cancelled', '✕ Cancel', 'danger', 'Cancel this order? Stock goes back.') : '',
+  ].filter(Boolean).join('');
+  return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><div class="menu">${items}</div></details>`;
+}
+
+function tagCell(o, { allTags }) {
+  const chips = [];
+  if ((o.cust_orders || 0) > 1) chips.push('<span class="tag auto" title="This phone has ordered before">Repeat Customer</span>');
+  if (o.success_rate !== null && o.success_rate < 50 && (o.cust_returned || 0) >= 2) chips.push('<span class="tag risk" title="Many returns">Return risk</span>');
+  for (const t of o.tag_list) {
+    chips.push(`<form method="post" action="/orders/${o.id}/tags" class="tag"><a href="/orders${qs({ tag: t })}" title="Show orders with this tag">${esc(t)}</a><input type="hidden" name="tag" value="${esc(t)}"><input type="hidden" name="action" value="remove"><button aria-label="Remove tag ${esc(t)}" title="Remove">×</button></form>`);
+  }
+  return `<div class="tags">${chips.join('')}
+    <details class="tagadd"><summary title="Add tag" aria-label="Add tag">+</summary>
+      <form method="post" action="/orders/${o.id}/tags" class="pop"><input name="tag" list="all-tags" placeholder="Tag name" maxlength="40" required autocomplete="off"><button class="btn sm">Add</button></form>
+    </details></div>`;
+}
+
+function statusTagCell(o, { statusTags }) {
+  const chips = o.status_tag_list.map((t) => `<form method="post" action="/orders/${o.id}/tags" class="stag"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><input type="hidden" name="action" value="remove"><span>${esc(t)}</span><button aria-label="Remove" title="Remove">×</button></form>`);
+  const avail = statusTags.filter((t) => !o.status_tag_list.includes(t));
+  return `<div class="tags">${chips.join('')}${avail.length ? `<details class="tagadd"><summary title="Add status tag" aria-label="Add status tag">+</summary><div class="pop list">
+    ${avail.map((t) => `<form method="post" action="/orders/${o.id}/tags"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><button class="mi">${esc(t)}</button></form>`).join('')}</div></details>` : ''}</div>`;
+}
+
+function orderRow(o, ctx) {
+  const rate = o.success_rate;
+  const rateCls = rate === null ? 'new' : rate >= 80 ? 'good' : rate >= 50 ? 'mid' : 'bad';
+  return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}">
+  <td class="w1"><input type="checkbox" name="order_id" value="${o.id}" form="bulk" aria-label="Select ${esc(o.invoice_no)}"></td>
+  <td class="c-date"><span title="${fmtDate(o.created_at)}">${fmtDate(o.created_at)}</span><small class="muted">Updated ${ago(o.updated_at)}</small></td>
+  <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div></td>
+  <td class="c-cust">
+    <div class="cl"><span class="ic">👤</span><span class="cn">${esc(o.customer_name)}</span><button type="button" class="copy-btn" data-copy-text="${esc(o.customer_name)}" title="Copy name" aria-label="Copy name">⧉</button></div>
+    <div class="cl"><span class="ic">📞</span><a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a>
+      <span class="rate ${rateCls}" title="${rate === null ? 'No finished orders yet' : `${o.cust_delivered} delivered, ${o.cust_returned} returned`}">${rate === null ? 'new' : `${rate}%`}</span>
+      <button type="button" class="copy-btn" data-copy-text="${esc(o.customer_phone)}" title="Copy phone" aria-label="Copy phone">⧉</button>
+      <a class="wa" href="https://wa.me/88${esc(o.customer_phone)}" target="_blank" rel="noopener" title="WhatsApp" aria-label="WhatsApp">🟢</a></div>
+    <div class="cl addr"><span class="ic">📍</span><span title="${esc(o.customer_address)}">${esc(o.customer_address)}</span></div>
+  </td>
+  <td class="c-note">${o.internal_note ? `<div class="nt" title="Internal note">${esc(o.internal_note)}</div>` : ''}${o.note ? `<div class="nt courier" title="Note for courier">🚚 ${esc(o.note)}</div>` : ''}${!o.internal_note && !o.note ? '<span class="muted">—</span>' : ''}</td>
+  <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? ' <span class="badge packed">📦 packed</span>' : ''}</div>
+    ${o.items.map((i) => `<div class="pi">${i.image_url ? `<img src="${esc(i.image_url)}" alt="" loading="lazy">` : `<span class="ph">${initials(i.name)}</span>`}<div><div class="pn" title="${esc(i.name)}">${esc(i.name)}</div><small class="muted">${i.sku ? `${esc(i.sku)} · ` : ''}Qty: ${i.qty}</small></div></div>`).join('')}</td>
+  <td class="c-tags">${tagCell(o, ctx)}</td>
+  <td class="c-stags">${statusTagCell(o, ctx)}</td>
+  <td class="c-print">${o.printed_at ? `<span class="ok-text" title="Printed ${fmtDate(o.printed_at)}">✓</span>` : '<span class="muted" title="Not printed">—</span>'}</td>
+  <td class="c-total r"><b>${tk(o.total)}</b>${o.paid ? `<br><small class="muted">COD ${tk(o.total - o.paid)}</small>` : ''}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? `<br><small class="${o.cod_received ? 'ok-text' : 'muted'}">${o.cod_received ? 'COD received' : 'COD due'}</small>` : ''}</td>
+  <td class="c-up">${o.consignment_id ? `<div class="ok-text">✓ ${esc(o.consignment_id)}</div>
+      ${o.tracking_code ? `<a href="${trackLink(o)}" target="_blank" rel="noopener">Public Tracking</a><br>` : ''}
+      <a href="${esc(panelLink(ctx.panelUrl, o))}" target="_blank" rel="noopener">Panel Link</a>
+      ${o.courier_status ? `<br><small class="muted">${esc(label(o.courier_status))}</small>` : ''}`
+    : o.status === 'confirmed' && ctx.steadfastOn && can(ctx.user, 'courier') ? `<form method="post" action="/orders/${o.id}/send"><button class="btn ghost sm">Upload</button></form>` : '<span class="muted">—</span>'}</td>
+  <td class="c-user">${esc(o.created_by || '—')}</td>
+  <td class="c-src">${esc(o.source || '—')}</td>
+</tr>`;
+}
+
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
   const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['delivered', 'Delivered'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
   <div class="actions">${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
-<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, page: '' })}" class="${(f.status || '') === k ? 'on' : ''}">${t}</a>`).join('')}
+<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
   <a href="/orders${qs({ cod: 'to_pack' })}" class="${f.cod === 'to_pack' ? 'on' : ''}">To pack</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
   ${can(user, 'cod') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
-  <input name="q" placeholder="Search name, phone, invoice, tracking…" value="${esc(f.q)}" class="grow">
-  <select name="source"><option value="">All sources</option>${sources.map((s) => `<option ${s === f.source ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+  <input name="q" placeholder="Filter orders: name, phone, invoice, parcel ID…" value="${esc(f.q)}" class="grow">
+  <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+  <select name="source" aria-label="Source"><option value="">All sources</option>${sources.map((x) => `<option ${x === f.source ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
   <input type="date" name="from" value="${esc(f.from)}" aria-label="From date">
   <input type="date" name="to" value="${esc(f.to)}" aria-label="To date">
   <button class="btn ghost">Filter</button>${Object.values(f).some(Boolean) ? '<a href="/orders" class="clear">Clear</a>' : ''}
@@ -193,7 +276,11 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   </select>
   <button class="btn sm">Apply</button>
 </form>
-<div class="card flush">${ordersTable(rows, { select: true })}</div>
+<datalist id="all-tags">${allTags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+<div class="card flush otable-wrap">${rows.length ? `<table class="otable"><thead><tr>
+  <th class="w1"><input type="checkbox" data-check-all="order_id" aria-label="Select all"></th>
+  <th>Date</th><th>Invoice</th><th>Customer</th><th>Note</th><th>Products</th><th>Tags</th><th>Status tags</th><th>Print</th><th class="r">Total</th><th>Upload</th><th>User</th><th>Source</th>
+</tr></thead><tbody>${rows.map((o) => orderRow(o, ctx)).join('')}</tbody></table>` : '<p class="muted empty">No orders found.</p>'}</div>
 ${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${link(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${link(page + 1)}">Next →</a>` : ''}</p>` : ''}`;
 }
 
@@ -268,7 +355,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
 }
 
 // ---------------------------------------------------------------- order detail
-export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortages = [] }) {
+export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortages = [], smsReady = false, smsLog = [], panelUrl = '', smsDraft = '', statusTags = [] }) {
   const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
   const short = shortages.length > 0;
   const shortTitle = 'Not enough stock — add stock or edit the order first';
@@ -314,7 +401,7 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
     ${o.consignment_id ? `<p>Consignment <b>${esc(o.consignment_id)}</b><br>Tracking <b>${esc(o.tracking_code || '-')}</b><br>Steadfast: <b>${esc(label(o.courier_status || '-'))}</b>
     ${o.courier_charge !== null && o.courier_charge !== undefined ? `<br>Courier charge: ${tk(o.courier_charge)}` : ''}
     ${o.courier_message ? `<br><span class="muted">${esc(o.courier_message)}</span>` : ''}</p>
-    ${o.tracking_code ? `<p><a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">Track on Steadfast ↗</a></p>` : ''}` : '<p class="muted">Not sent to the courier yet.</p>'}
+    <p>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">Public Tracking ↗</a> · ` : ''}<a href="${esc(panelLink(panelUrl, o))}" target="_blank" rel="noopener">Panel Link ↗</a></p>` : '<p class="muted">Not sent to the courier yet.</p>'}
     ${codRow}
     ${o.packed_at ? `<p class="ok-text">📦 Packed${o.packed_by ? ` by ${esc(o.packed_by)}` : ''} <small class="muted">${fmtDate(o.packed_at)}</small></p>` : ['confirmed', 'shipped'].includes(o.status) ? '<p class="warn-text">Not packed yet</p>' : ''}
   </section>
@@ -333,6 +420,21 @@ ${o.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk
 ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" class="inline-form">
   <label>Advance paid <input type="number" name="paid" min="0" max="${o.total}" value="${o.paid}"></label><button class="btn ghost sm">Update</button></form>`}
 </section>
+<div class="grid2">
+<section class="card"><h2>Tags</h2>
+  <div class="otable-tags">${tagCell({ ...o, tag_list: splitTagStr(o.tags), cust_orders: stats?.orders, success_rate: stats?.returnRate !== undefined && (stats.delivered + stats.returned) ? 100 - stats.returnRate : null, cust_returned: stats?.returned }, {})}</div>
+  <h2 class="mt">Status tags</h2>
+  <div class="otable-tags">${statusTagCell({ ...o, status_tag_list: splitTagStr(o.status_tags) }, { statusTags })}</div>
+  <datalist id="all-tags"></datalist>
+</section>
+<section class="card"><h2>💬 SMS to customer</h2>
+  ${smsReady ? `<form method="post" action="/orders/${o.id}/sms" class="sms-form">
+    <textarea name="message" rows="3" maxlength="600" data-sms-count>${esc(smsDraft)}</textarea>
+    <div class="row"><small class="muted" data-sms-counter></small><button class="btn sm">Send SMS</button></div>
+  </form>` : `<p class="muted">SMS isn’t set up yet.${can(user, 'admin') ? ' <a href="/settings/sms">Set up SMS →</a>' : ''}</p>`}
+  ${smsLog.length ? `<ul class="events">${smsLog.map((m) => `<li><time>${fmtDate(m.created_at)}</time> ${m.ok ? '<span class="ok-text">✓ sent</span>' : '<span class="error-text">✕ failed</span>'} ${esc(m.message)}${m.ok ? '' : `<br><small class="muted">${esc(m.response)}</small>`}</li>`).join('')}</ul>` : ''}
+</section>
+</div>
 <div class="grid2">
 <section class="card"><h2>Change status</h2>
   <form method="post" action="/orders/${o.id}/status" class="inline-form">
@@ -414,7 +516,7 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <section class="card flush">
 <form class="filters pad" method="get"><input name="q" class="grow" placeholder="Search name, SKU, category" value="${esc(search)}"><button class="btn ghost">Search</button></form>
 <table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th><th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
-${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</td><td><small>${esc(p.sku || '')}</small></td>
+${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td class="prod-cell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="thumb" loading="lazy">` : `<span class="ph">${initials(p.name)}</span>`}<span>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</span></td><td><small>${esc(p.sku || '')}</small></td>
 <td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
 <td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= lowStock ? 'warn-text' : ''}"><b>${p.stock}</b></td>
 <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
@@ -430,6 +532,7 @@ ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
   <label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <label>Image URL <small class="muted">(optional, https://…)</small><input name="image_url" type="url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
 </form></section>` : ''}
@@ -518,7 +621,7 @@ ${r.staff.map((s) => `<tr><td>${esc(s.who)}</td><td class="r">${s.n}</td><td cla
 // ---------------------------------------------------------------- settings
 export function settingsPage({ s, apiKeys, newKey, error, baseUrl }) {
   return `<h1>Settings</h1>
-<nav class="tabs"><a href="/settings" class="on">General</a><a href="/users">Users</a><a href="/courier">Courier</a></nav>
+${settingsTabs('general')}
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <div class="grid2">
 <section class="card"><h2>Shop & invoices</h2>
@@ -535,7 +638,9 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <div class="grid2"><label>Delivery inside Dhaka (৳) <input name="delivery_inside" type="number" min="0" value="${esc(s.deliveryInside)}"></label>
   <label>Delivery outside Dhaka (৳) <input name="delivery_outside" type="number" min="0" value="${esc(s.deliveryOutside)}"></label></div>
   <label>Order sources <small class="muted">(comma separated)</small><input name="order_sources" value="${esc(s.sources.join(', '))}"></label>
+  <label>Status tags <small class="muted">(comma separated, shown in the orders list)</small><input name="status_tags" value="${esc(s.statusTags.join(', '))}"></label>
   <label class="check"><input type="checkbox" name="require_packing" value="1" ${s.requirePacking ? 'checked' : ''}> Orders must be scan-packed before they can be sent to Steadfast</label>
+  <label>Public address <small class="muted">(used in SMS tracking links)</small><input name="public_url" value="${esc(s.publicUrl)}" placeholder="https://billing.etechs.net"></label>
   <button class="btn">Save settings</button>
 </form></section>
 <div>
@@ -573,7 +678,7 @@ Content-Type: application/json
 export function usersPage({ users, edit, error, me }) {
   const e = edit || {};
   return `<h1>Users</h1>
-<nav class="tabs"><a href="/settings">General</a><a href="/users" class="on">Users</a><a href="/courier">Courier</a></nav>
+${settingsTabs('users')}
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <div class="grid2 wide-left">
 <section class="card flush"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Last login</th><th></th></tr></thead><tbody>
@@ -615,12 +720,12 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 // ---------------------------------------------------------------- courier
 const mask = (v) => (v ? `••••••••${esc(String(v).slice(-4))}` : '');
 
-export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip, inFlight, error, user }) {
+export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip, inFlight, error, user, panelUrl = '' }) {
   const admin = can(user, 'admin');
   const src = (onPage, val) => (onPage ? '<small class="muted">saved here</small>' : val ? '<small class="muted">from .env</small>' : '<small class="error-text">not set</small>');
   return `<div class="row"><h1>Courier</h1>
   <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? '● Steadfast connected' : 'Not connected'}</span></div>
-${admin ? '<nav class="tabs"><a href="/settings">General</a><a href="/users">Users</a><a href="/courier" class="on">Courier</a></nav>' : ''}
+${admin ? settingsTabs('courier') : ''}
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 
 <section class="card flush">
@@ -639,7 +744,7 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <form method="post" action="/courier/sync" class="inline"><button class="btn ghost sm" ${configured ? '' : 'disabled'}>↻ Sync statuses now</button></form></div>
   ${inFlight.length ? `<table><thead><tr><th>Invoice</th><th>Customer</th><th>Tracking</th><th>Status</th><th class="r">COD</th><th>Updated</th></tr></thead><tbody>
   ${inFlight.map((o) => `<tr><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a><br><small class="muted">${esc(o.consignment_id)}</small></td><td>${esc(o.customer_name)}</td>
-  <td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : '-'}</td>
+  <td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : '-'}<br><a href="${esc(panelLink(panelUrl, o))}" target="_blank" rel="noopener"><small>Panel Link</small></a></td>
   <td>${badge(o.status)}<br><small class="muted">${esc(label(o.courier_status || ''))}</small></td><td class="r">${tk(o.total - o.paid)}</td><td><small>${ago(o.updated_at)}</small></td></tr>`).join('')}
   </tbody></table>` : '<p class="muted pad">No parcels with the courier right now.</p>'}
 </section>
@@ -655,6 +760,8 @@ ${admin ? `<div class="grid2">
       <input name="secret_key" type="password" placeholder="${cfg.secretKey ? mask(cfg.secretKey) : 'Paste secret key'}" autocomplete="new-password"></label>
     <label>Auto-sync every (minutes, 0 = off)
       <input name="poll_minutes" type="number" min="0" max="1440" value="${esc(cfg.pollMinutes)}"></label>
+    <label>Panel link <small class="muted">(opens a parcel in your Steadfast merchant panel; use {consignment_id}, {tracking_code} or {invoice})</small>
+      <input name="panel_url" value="${esc(panelUrl)}"></label>
     <details><summary class="muted">Advanced</summary>
       <label>API base URL <input name="base_url" value="${esc(cfg.baseUrl)}"></label>
     </details>
@@ -778,4 +885,72 @@ export function barcodeSheet(products, copies, shop) {
 ${missing.length ? `<span class="warn-text">Skipped (no SKU): ${missing.map((p) => esc(p.name)).join(', ')}</span>` : ''}</div>
 <div class="stickers">${stickers || '<p class="center">No products with a SKU.</p>'}</div>
 <script src="/public/app.js" defer></script></body></html>`;
+}
+
+const splitTagStr = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+
+const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
+  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+
+// ---------------------------------------------------------------- SMS settings
+export function smsSettingsPage({ s, presets, log, error, test, baseUrl }) {
+  const m = s.sms;
+  const fields = { customer_name: 'Customer name', invoice: 'Invoice no.', total: 'Total', cod: 'Cash to collect', paid: 'Advance paid', delivery_charge: 'Delivery charge', items: 'Products', shop_name: 'Shop name', shop_phone: 'Shop phone', tracking_link: 'Tracking link' };
+  const sample = { customer_name: 'Rahim', invoice: `${s.invoicePrefix}00042`, total: 1250, cod: 1250, paid: 0, delivery_charge: s.deliveryInside, items: 'Garnish Box ×2', shop_name: s.shop.name, shop_phone: s.shop.phone, tracking_link: `${s.publicUrl || baseUrl}/track?invoice=${s.invoicePrefix}00042` };
+  return `<h1>Settings</h1>
+${settingsTabs('sms')}
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+${test ? `<div class="${test.ok ? 'flash ok' : 'flash error'}"><b>${test.ok ? '✓ Test SMS sent' : '✕ Test SMS failed'}</b> to ${esc(test.phone)}${test.status ? ` · HTTP ${test.status}` : ''}<br><small>Provider answered: <code>${esc(test.response)}</code></small></div>` : ''}
+<form method="post" action="/settings/sms" id="sms-form" data-presets='${esc(JSON.stringify(presets))}' data-sample='${esc(JSON.stringify(sample))}'>
+<div class="grid2">
+<section class="card">
+  <h2>Order message</h2>
+  <label class="switch"><input type="checkbox" name="sms_auto_create" value="1" ${m.autoOnCreate ? 'checked' : ''}><span class="knob"></span> <b>Send this SMS automatically when an order is created</b></label>
+  <label>Message template
+    <textarea name="sms_template" rows="5" maxlength="1000" required data-sms-count data-sms-preview>${esc(m.template)}</textarea></label>
+  <div class="row"><small class="muted" data-sms-counter></small></div>
+  <p class="muted">Click to insert:</p>
+  <div class="chips">${Object.entries(fields).map(([k, t]) => `<button type="button" class="chip" data-insert="{${k}}" title="${esc(t)}">{${k}}</button>`).join('')}</div>
+  <h3>Preview</h3>
+  <div class="sms-preview" id="sms-preview"></div>
+  <p class="muted">Bangla messages use 70 characters per SMS, English 160. Longer messages are sent as several SMS and cost more.</p>
+</section>
+<section class="card">
+  <h2>SMS provider (API)</h2>
+  <label>Provider
+    <select name="sms_provider" id="sms-provider">${Object.entries(presets).map(([k, p]) => `<option value="${k}" ${k === m.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+  <div class="grid2">
+    <label>API key / token <input name="sms_api_key" type="password" autocomplete="new-password" placeholder="${m.apiKey ? `saved ••••${esc(m.apiKey.slice(-4))} (leave blank to keep)` : 'Paste your API key'}"></label>
+    <label>Sender ID <small class="muted">(if your provider gave one)</small><input name="sms_sender_id" value="${esc(m.senderId)}"></label>
+  </div>
+  <label>API URL <small class="muted">placeholders: {api_key} {sender_id} {to} {message}</small>
+    <input name="sms_url" id="sms-url" value="${esc(m.url)}" placeholder="https://provider.example/api/send?key={api_key}&amp;to={to}&amp;msg={message}"></label>
+  <div class="grid2">
+    <label>Method <select name="sms_method" id="sms-method"><option ${m.method === 'GET' ? 'selected' : ''}>GET</option><option ${m.method === 'POST' ? 'selected' : ''}>POST</option></select></label>
+    <label>Phone format <select name="sms_phone_format" id="sms-phone"><option value="880" ${m.phoneFormat === '880' ? 'selected' : ''}>8801XXXXXXXXX</option><option value="01" ${m.phoneFormat === '01' ? 'selected' : ''}>01XXXXXXXXX</option></select></label>
+  </div>
+  <div class="post-only">
+    <label>POST body <small class="muted">same placeholders</small><textarea name="sms_body" id="sms-body" rows="2">${esc(m.body)}</textarea></label>
+    <label>Body type <select name="sms_content_type" id="sms-ctype"><option value="form" ${m.contentType === 'form' ? 'selected' : ''}>Form (key=value&amp;…)</option><option value="json" ${m.contentType === 'json' ? 'selected' : ''}>JSON</option></select></label>
+  </div>
+  <label>Success text <small class="muted">(the reply must contain this to count as sent; blank = any HTTP 200)</small><input name="sms_success" id="sms-success" value="${esc(m.success)}"></label>
+  <p class="muted">Presets are a starting point. Check the exact API address and parameters in your SMS provider’s dashboard.</p>
+</section>
+</div>
+<button class="btn">Save SMS settings</button>
+</form>
+
+<section class="card mt">
+  <h2>Send a test SMS</h2>
+  <p class="muted">Sends the template above (filled with sample order details) using the <b>saved</b> settings. Save first if you changed something.</p>
+  <form method="post" action="/settings/sms/test" class="inline-form"><label class="grow">Mobile number <input name="phone" placeholder="01XXXXXXXXX" inputmode="tel" required value="${esc(test?.phone || s.shop.phone || '')}"></label><button class="btn ghost">Send test</button></form>
+</section>
+
+<section class="card flush">
+  <h2 class="pad">SMS log <small class="muted">last 50</small></h2>
+  ${log.length ? `<table><thead><tr><th>Time</th><th>To</th><th>Order</th><th>Type</th><th>Message</th><th>Result</th></tr></thead><tbody>
+  ${log.map((l) => `<tr><td><small>${fmtDate(l.created_at)}</small></td><td>${esc(l.phone)}</td><td>${l.order_id ? `<a href="/orders/${l.order_id}">${esc(l.invoice_no || l.order_id)}</a>` : '—'}</td><td><small>${esc(label(l.kind))}</small></td>
+  <td><small>${esc(l.message)}</small></td><td>${l.ok ? '<span class="ok-text">✓ sent</span>' : `<span class="error-text" title="${esc(l.response)}">✕ failed</span><br><small class="muted">${esc(String(l.response).slice(0, 80))}</small>`}</td></tr>`).join('')}
+  </tbody></table>` : '<p class="muted pad">No SMS sent yet.</p>'}
+</section>`;
 }

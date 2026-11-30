@@ -14,6 +14,26 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 - Status tabs, search (name, phone, invoice, tracking), source and date filters
 - **Bulk actions:** confirm, send to Steadfast, print invoices, print shipping labels, mark COD received, cancel
 
+### Orders list (EcomDrive-style)
+One row per order with everything at a glance:
+- **Date** with "updated X ago" · **Invoice** with a ⋮ menu (details, edit, print invoice/label, pack, confirm, send to Steadfast, send to pending, SMS, duplicate, cancel). The menu opens upward near the bottom of the screen
+- **Customer:** name and phone with copy buttons, WhatsApp, address, and a **delivery success %** from their past orders (green / amber / red, "new" for first-timers)
+- **Note** (internal and courier notes) · **Products** with status, picture (optional image URL on the product), SKU and quantity
+- **Tags:** free tags with **+** to add and × to remove. **Repeat Customer** and **Return risk** are added automatically
+- **Status tags:** picked from your own list (Settings → General), e.g. *Employee Discount Order*
+- **Print** ✓ once an invoice or label is printed · **Total** with COD state
+- **Upload:** the Steadfast **parcel ID**, **Public Tracking** link and **Panel Link** (your merchant panel; the link pattern is editable on the Courier page). Confirmed orders show an **Upload** button
+- **User** who created the order · **Source**
+- Filter by tag, source, date and status; bulk actions as before
+
+### SMS to customers
+- **Settings → SMS:** write your own message with fields you click to insert: `{customer_name}` `{invoice}` `{total}` `{cod}` `{paid}` `{delivery_charge}` `{items}` `{shop_name}` `{shop_phone}` `{tracking_link}`. A live preview shows the character and SMS count (Bangla is 70 characters per SMS)
+- **On/off switch:** send this SMS automatically when an order is created (by staff or through the website API). The order is never held up or blocked by the SMS
+- **Any SMS provider:** presets for BulkSMSBD, Alpha SMS (sms.net.bd) and Greenweb, or a custom API (GET or POST, form or JSON, placeholders `{api_key}` `{sender_id}` `{to}` `{message}`, phone format 01… or 8801…, and a "success text" to recognise a sent message)
+- **Send test** to any number shows exactly what the provider answered
+- Send or re-send an SMS from any order (⋮ menu, or a free-text box on the order page)
+- Every SMS is logged with its result (Settings → SMS log and the order's history)
+
 ### Printing
 - A4 invoices with logo and custom footer, several invoices per print job (one per page)
 - Shipping labels, two per row, showing the COD amount in large print
@@ -78,7 +98,7 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 ### Tech
 - Node.js 22+, built-in SQLite, **zero npm dependencies**
 - Existing databases upgrade automatically on start
-- 20 automated tests covering every module
+- 23 automated tests covering every module
 
 ## Requirements
 
@@ -201,6 +221,7 @@ src/app.js         routes, permissions, webhook, API
 src/db.js          SQLite schema, migrations, data functions, reports
 src/auth.js        roles, password hashing
 src/barcode.js     Code 128 barcode generator (SVG)
+src/sms.js         SMS gateway client, templates, presets
 src/steadfast.js   Steadfast client, status mapping, poller
 src/views.js       HTML pages
 src/config.js      .env loading

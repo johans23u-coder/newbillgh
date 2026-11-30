@@ -310,3 +310,107 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
   const pre = new URLSearchParams(location.search).get('invoice');
   if (pre) loadOrder(pre);
 })();
+
+// ---------- orders list: row menus, tag pop-ups, copy buttons ----------
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.open) return;
+  if (d.matches('.rowmenu, .tagadd')) {
+    $$('details.rowmenu[open], details.tagadd[open]').forEach((o) => { if (o !== d) o.open = false; });
+    d.querySelector('.pop input')?.focus();
+  }
+}, true);
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('details.rowmenu, details.tagadd')) $$('details.rowmenu[open], details.tagadd[open]').forEach((o) => (o.open = false));
+  const c = e.target.closest('[data-copy-text]');
+  if (c) {
+    navigator.clipboard?.writeText(c.dataset.copyText).then(() => { const t = c.textContent; c.textContent = '✓'; setTimeout(() => (c.textContent = t), 1000); });
+  }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $$('details.rowmenu[open], details.tagadd[open]').forEach((o) => (o.open = false)); });
+
+// ---------- SMS: character / part counter, preview, presets ----------
+function smsParts(text) {
+  const unicode = /[^\x00-\x7F]/.test(text);
+  const len = [...text].length;
+  const [single, multi] = unicode ? [70, 67] : [160, 153];
+  return { len, unicode, parts: len === 0 ? 0 : len <= single ? 1 : Math.ceil(len / multi) };
+}
+(() => {
+  const form = document.getElementById('sms-form');
+  const sample = form ? JSON.parse(form.dataset.sample || '{}') : {};
+  const presets = form ? JSON.parse(form.dataset.presets || '{}') : {};
+  const preview = document.getElementById('sms-preview');
+  const fill = (t) => t.replace(/\{(\w+)\}/g, (m, k) => (sample[k] !== undefined ? sample[k] : m));
+
+  $$('[data-sms-count]').forEach((ta) => {
+    const counter = ta.closest('form').querySelector('[data-sms-counter]');
+    const update = () => {
+      const text = ta.hasAttribute('data-sms-preview') ? fill(ta.value) : ta.value;
+      const p = smsParts(text);
+      if (counter) counter.textContent = `${p.len} characters · ${p.parts} SMS${p.unicode ? ' (Bangla/Unicode)' : ''}`;
+      if (preview && ta.hasAttribute('data-sms-preview')) preview.textContent = text;
+    };
+    ta.addEventListener('input', update);
+    update();
+  });
+  if (!form) return;
+
+  // insert placeholder at cursor
+  const tpl = form.elements.sms_template;
+  $$('[data-insert]', form).forEach((b) => b.addEventListener('click', () => {
+    const v = b.dataset.insert; const s = tpl.selectionStart ?? tpl.value.length; const e = tpl.selectionEnd ?? s;
+    tpl.value = tpl.value.slice(0, s) + v + tpl.value.slice(e);
+    tpl.focus(); tpl.selectionStart = tpl.selectionEnd = s + v.length;
+    tpl.dispatchEvent(new Event('input'));
+  }));
+
+  // provider preset fills the API fields
+  const sel = document.getElementById('sms-provider');
+  const method = document.getElementById('sms-method');
+  const postOnly = $('.post-only', form);
+  const syncPost = () => { postOnly.hidden = method.value !== 'POST'; };
+  sel.addEventListener('change', () => {
+    const p = presets[sel.value];
+    if (!p || sel.value === 'custom') return;
+    form.elements.sms_url.value = p.url;
+    method.value = p.method;
+    form.elements.sms_body.value = p.body;
+    form.elements.sms_content_type.value = p.contentType;
+    form.elements.sms_phone_format.value = p.phoneFormat;
+    form.elements.sms_success.value = p.success;
+    syncPost();
+  });
+  method.addEventListener('change', syncPost);
+  syncPost();
+})();
+
+// Menus/pop-ups float above the scrolling table (fixed position) and flip up when there's no room below.
+(() => {
+  const place = (d) => {
+    const panel = d.querySelector(':scope > .menu, :scope > .pop');
+    const sum = d.querySelector(':scope > summary');
+    if (!panel || !sum) return;
+    panel.style.position = 'fixed';
+    panel.style.visibility = 'hidden';
+    panel.style.top = '0px'; panel.style.left = '0px';
+    const r = sum.getBoundingClientRect();
+    const pr = panel.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom;
+    const top = below >= pr.height + 8 || r.top < pr.height + 8 ? r.bottom + 4 : r.top - pr.height - 4;
+    const left = Math.min(Math.max(8, r.left), window.innerWidth - pr.width - 8);
+    panel.style.top = `${Math.max(8, top)}px`;
+    panel.style.left = `${left}px`;
+    panel.style.maxHeight = `${window.innerHeight - 16}px`;
+    panel.style.overflowY = 'auto';
+    panel.style.visibility = '';
+  };
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d instanceof HTMLDetailsElement && d.open && d.matches('.rowmenu, .tagadd')) place(d);
+  }, true);
+  const closeAll = () => $$('details.rowmenu[open], details.tagadd[open]').forEach((o) => (o.open = false));
+  window.addEventListener('resize', closeAll);
+  document.querySelector('.otable-wrap')?.addEventListener('scroll', closeAll, { passive: true });
+  window.addEventListener('scroll', () => $$('details.rowmenu[open], details.tagadd[open]').forEach(place), { passive: true });
+})();
