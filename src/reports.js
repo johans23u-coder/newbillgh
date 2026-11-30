@@ -5,7 +5,8 @@ import { detectDistrict, divisionOf, DIVISIONS } from './geo.js';
 
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
-const growth = (now, before) => (before ? Math.round(((now - before) / Math.abs(before)) * 100) : null);
+// % change is only meaningful when both values are on the same side of zero
+const growth = (now, before) => (!before || (now < 0) !== (before < 0) ? null : Math.round(((now - before) / Math.abs(before)) * 100));
 const SOLD = "('confirmed','shipped','in_transit','on_hold','pending_return','delivered','partial_delivered')";
 const DONE = "('delivered','partial_delivered')";
 

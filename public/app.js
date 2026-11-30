@@ -486,8 +486,8 @@ document.addEventListener('click', (e) => {
   if (!els.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const show = (el, v) => {
     const money = el.dataset.money === '1';
-    const s = Math.round(v).toLocaleString('en-IN');
-    el.textContent = `${money ? '৳' : ''}${s}${el.dataset.suffix || ''}`;
+    const r = Math.round(v);
+    el.textContent = `${r < 0 ? '−' : ''}${money ? '৳' : ''}${Math.abs(r).toLocaleString('en-IN')}${el.dataset.suffix || ''}`;
   };
   const run = (el) => {
     const end = Number(el.dataset.count) || 0;

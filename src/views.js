@@ -5,7 +5,7 @@ import { barcodeSvg } from './barcode.js';
 // ---------------------------------------------------------------- helpers
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-export const tk = (n) => `৳${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
+export const tk = (n) => { const v = Math.round(Number(n || 0)); return `${v < 0 ? '−' : ''}৳${Math.abs(v).toLocaleString('en-IN')}`; };
 const STATUS_NAMES = { partial_delivered: 'partial', pending_return: 'pending return' };
 const label = (s) => STATUS_NAMES[s] || String(s || '').replace(/_/g, ' ');
 const badge = (s) => `<span class="badge s-${esc(s)}">${esc(label(s))}</span>`;

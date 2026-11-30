@@ -96,12 +96,12 @@ export function install(ctx) {
 
   /** A minimal day timeline from 06:00 to 24:00 with animated session blocks. */
   function timeline(d) {
-    const startH = 6; const span = 18 * 60;
+    const startH = 0; const span = 24 * 60;
     const base = dayStartMin(d.day) + startH * 60;
-    return `<div class="timeline" title="06:00 – 24:00">${d.sessions.map((s, i) => {
+    return `<div class="timeline" title="00:00 – 24:00">${d.sessions.map((s, i) => {
       const l = Math.max(0, (s.start - base) / span * 100); const w = Math.max(0.6, (s.end - s.start + 1) / span * 100);
       return `<i style="left:${l.toFixed(2)}%;--w:${Math.min(100 - l, w).toFixed(2)}%;--i:${i}" title="${hm(s.start)}–${hm(s.end + 1)} · ${fmtMins(s.mins)} active · ${s.clicks} clicks"></i>`;
-    }).join('')}${[6, 9, 12, 15, 18, 21].map((h) => `<span style="left:${((h - startH) / 18 * 100).toFixed(1)}%">${String(h).padStart(2, '0')}</span>`).join('')}</div>`;
+    }).join('')}${[3, 6, 9, 12, 15, 18, 21].map((h) => `<span style="left:${((h - startH) / 24 * 100).toFixed(1)}%">${String(h).padStart(2, '0')}</span>`).join('')}</div>`;
   }
 
   on('GET', '/hrm', (req, res) => {
@@ -120,7 +120,7 @@ ${C.kpis([
   { label: 'Orders created', value: rows.reduce((t, r) => t + r.a.created, 0) },
   { label: 'Orders packed', value: rows.reduce((t, r) => t + r.a.packed, 0) },
 ])}
-<section class="card flush"><table class="hrm"><thead><tr><th>Staff</th><th>Status</th><th>Started</th><th>Last active</th><th class="r">Worked</th><th class="r">Active</th><th>Day (06–24)</th><th class="r">Created</th><th class="r">Confirmed</th><th class="r">Packed</th></tr></thead><tbody>
+<section class="card flush"><table class="hrm"><thead><tr><th>Staff</th><th>Status</th><th>Started</th><th>Last active</th><th class="r">Worked</th><th class="r">Active</th><th>Day (00–24)</th><th class="r">Created</th><th class="r">Confirmed</th><th class="r">Packed</th></tr></thead><tbody>
 ${rows.map(({ u, st, d: x, a }) => `<tr><td><b>${esc(u.name)}</b><br><small class="muted">${esc(u.role)}</small></td>
   <td><span class="presence ${st.key}">${esc(st.text)}</span></td>
   <td>${x ? `<b>${hm(x.start)}</b>` : '—'}</td><td>${x ? hm(x.end) : '—'}</td>

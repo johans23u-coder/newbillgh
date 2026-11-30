@@ -58,9 +58,9 @@ export function line(labels, series, { money = true, height = 200 } = {}) {
   if (!labels.length) return '<p class="muted">No data.</p>';
   const all = series.flatMap((s) => s.values.map(Number));
   const max = Math.max(1, ...all); const min = Math.min(0, ...all);
-  const W = 600; const H = height; const pad = 24;
+  const W = 1000; const H = height + 18; const pad = 24; const bottom = 18; // room for month labels
   const x = (i) => pad + (labels.length === 1 ? (W - 2 * pad) / 2 : (i * (W - 2 * pad)) / (labels.length - 1));
-  const y = (v) => H - pad - ((v - min) / (max - min || 1)) * (H - 2 * pad);
+  const y = (v) => H - bottom - pad / 2 - ((v - min) / (max - min || 1)) * (H - bottom - pad);
   const paths = series.map((s, si) => {
     const d = s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(Number(v)).toFixed(1)}`).join(' ');
     const c = s.color || PALETTE[si % PALETTE.length];
@@ -68,9 +68,9 @@ export function line(labels, series, { money = true, height = 200 } = {}) {
       ${s.values.map((v, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(Number(v)).toFixed(1)}" r="3" fill="${c}" class="pt"><title>${esc(labels[i])} · ${esc(s.name)}: ${money ? tk(v) : v}</title></circle>`).join('')}`;
   }).join('');
   const zero = min < 0 ? `<line x1="${pad}" x2="${W - pad}" y1="${y(0)}" y2="${y(0)}" class="zero"/>` : '';
-  return `<svg class="linechart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Trend chart">
-    <line x1="${pad}" x2="${W - pad}" y1="${H - pad}" y2="${H - pad}" class="axis-line"/>${zero}${paths}</svg>
-    <div class="line-labels">${labels.map((l) => `<span>${esc(l)}</span>`).join('')}</div>
+  return `<svg class="linechart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trend chart">
+    <line x1="${pad}" x2="${W - pad}" y1="${y(min)}" y2="${y(min)}" class="axis-line"/>${zero}${paths}
+    ${labels.map((l, i) => (labels.length > 16 && i % Math.ceil(labels.length / 12) ? '' : `<text x="${x(i).toFixed(1)}" y="${H - 4}" text-anchor="middle" class="xl">${esc(l)}</text>`)).join('')}</svg>
     <ul class="legend inline">${series.map((s, si) => `<li><i style="background:${s.color || PALETTE[si % PALETTE.length]}"></i>${esc(s.name)}</li>`).join('')}</ul>`;
 }
 
@@ -92,7 +92,7 @@ export function divisionMap(data, { money = false } = {}) {
   return `<div class="tilemap">${DIV_TILES.map(([name, cx, cy], i) => {
     const d = data[name] || { value: 0 };
     const a = d.value ? 0.12 + 0.88 * (d.value / max) : 0.04;
-    return `<div class="tile-div" style="grid-column:${cx + 1};grid-row:${cy + 1};--a:${a.toFixed(2)};--i:${i}" title="${esc(name)}: ${money ? tk(d.value) : d.value}">
+    return `<div class="tile-div ${a > 0.55 ? 'dark' : ''}" style="grid-column:${cx + 1};grid-row:${cy + 1};--a:${a.toFixed(2)};--i:${i}" title="${esc(name)}: ${money ? tk(d.value) : d.value}">
       <span>${esc(name)}</span><b>${money ? tk(d.value) : Number(d.value || 0).toLocaleString('en-IN')}</b>${d.sub ? `<small>${d.sub}</small>` : ''}</div>`;
   }).join('')}</div>`;
 }

@@ -514,3 +514,10 @@ table.pl tr.profit td b { color: var(--ok); } table.pl tr.loss td b { color: var
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+/* fixes from visual review (v3) */
+.tile strong .count { display: inline; font-size: inherit; color: inherit; font-weight: inherit; }
+.kpi .trend { position: static; display: inline-block; margin-top: 4px; }
+.linechart { height: auto; max-height: 270px; }
+.linechart .ln { vector-effect: none; stroke-width: 2.5; }
+.tile-div.dark { color: #fff; } .tile-div.dark small { opacity: .85; }
+.linechart .xl { font-size: 10px; fill: var(--muted); }
