@@ -397,3 +397,24 @@ details[open] > summary { border-color: var(--brand); color: var(--brand); }
 .return-alert { background: #fff4e5; border: 1px solid #f6d3a1; color: #6b4300; padding: 12px 14px; border-radius: 10px; margin: 0 0 14px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .s-pending_return { background: #ffe9d6; color: #9a4b00; }
 .st-dot.s-pending_return { color: #c26100; }
+
+/* ---------- parcel barcode, pick lists ---------- */
+.parcel-bc, .lab-parcel { display: flex; flex-direction: column; align-items: flex-end; margin: 6px 0 4px; }
+.lab-parcel { align-items: flex-start; }
+.parcel-bc .pid, .lab-parcel .pid { font-family: ui-monospace, monospace; font-size: 12px; margin-top: 2px; }
+.inv-bc { display: flex; justify-content: flex-end; margin: 4px 0; }
+.list-sheet { max-width: 1000px; }
+.list-head { display: flex; justify-content: space-between; border-bottom: 2px solid var(--ink); margin-bottom: 14px; }
+.list-head h1 { margin: 0; }
+table.pick td { vertical-align: top; }
+.big-num { font-size: 1.15rem; font-weight: 700; }
+.tick { display: inline-block; width: 16px; height: 16px; border: 1.5px solid #444; border-radius: 3px; }
+.order-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.order-chips span { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: .85rem; }
+.sign { margin-top: 30px; }
+.mini-stats { display: flex; gap: 24px; margin: 0 0 14px; }
+.mini-stats div { display: flex; flex-direction: column; }
+.mini-stats b { font-size: 1.4rem; }
+.mini-stats span { color: var(--muted); font-size: .8rem; }
+.printbar a.on { font-weight: 700; text-decoration: underline; }
+@media print { .list-sheet { break-after: auto; } }

@@ -88,3 +88,47 @@ describe('returns', () => {
     assert.deepEqual(moves, [['Stock count corrected', 7, 10, null], ['Damaged / lost', -2, 3, 'Broken in transit'], ['Opening stock', 5, 5, null]]);
   });
 });
+
+describe('pick list, needed stock, parcel barcode', () => {
+  test('pick list groups pending orders by product; selected orders via bulk', async () => {
+    const C = app.repo.saveProduct({ name: 'Cherry Jar', sku: 'CJ1', price: 300, cost: 150, stock: 1, active: 1 });
+    const o1 = await makeOrder(admin, [[C, 2], [B, 1]]);
+    const o2 = await makeOrder(admin, [[C, 1]]);
+    const html = await admin.text('/orders/picklist?status=pending');
+    assert.match(html, /Pick list/);
+    const row = html.match(/<tr class="row-short">.*?Cherry Jar.*?<\/tr>/s)?.[0];
+    assert.ok(row, 'Cherry Jar row flagged short (need 3, have 1)');
+    assert.match(row, /<td class="r big-num">3<\/td>/);
+    assert.ok(row.includes(app.repo.getOrder(o1).invoice_no) && row.includes(app.repo.getOrder(o2).invoice_no));
+    const f = new URLSearchParams({ action: 'print_picklist' }); f.append('order_id', o2);
+    const r = await admin.post('/orders/bulk', f);
+    assert.equal(r.headers.get('location'), `/orders/picklist?ids=${o2}`);
+    const sel = await admin.text(r.headers.get('location'));
+    assert.match(sel, /1 selected orders/);
+    assert.ok(!sel.includes('Beta Pack'), 'only selected order items');
+    // products needed
+    const need = await admin.text('/orders/needed');
+    assert.match(need, /Products needed/);
+    const crow = need.match(/<tr class="row-short">.*?Cherry Jar.*?<\/tr>/s)?.[0];
+    assert.match(crow, /<td class="r big-num error-text">2<\/td>/, 'short by 2');
+    assert.match(crow, /৳300/, 'estimated cost 2 × 150');
+    await admin.post(`/orders/${o1}/status`, { status: 'cancelled' });
+    await admin.post(`/orders/${o2}/status`, { status: 'cancelled' });
+  });
+
+  test('invoice shows a large parcel-ID barcode with the ID under it and a half-size invoice barcode', async () => {
+    const id = await makeOrder(admin, [[B, 1]], { send: true });
+    const o = app.repo.getOrder(id);
+    const inv = await admin.text(`/orders/print?ids=${id}`);
+    const parcel = inv.match(new RegExp(`<svg class="barcode bc-parcel"[^>]*height="(\\d+)"[^>]*aria-label="Barcode ${o.consignment_id}"`));
+    const invoice = inv.match(new RegExp(`<svg class="barcode bc-inv"[^>]*width="(\\d+)" height="(\\d+)"[^>]*aria-label="Barcode ${o.invoice_no}"`));
+    assert.ok(parcel && invoice, 'both barcodes present');
+    assert.equal(Number(invoice[2]) * 2, Number(parcel[1]), 'invoice barcode is half the parcel barcode height');
+    assert.match(inv, new RegExp(`Parcel ID <b>${o.consignment_id}</b>`));
+    const label = await admin.text(`/orders/print?ids=${id}&type=label`);
+    assert.match(label, new RegExp(`aria-label="Barcode ${o.consignment_id}"`));
+    // packing station finds the order by scanning the parcel barcode
+    const look = await admin.get(`/packing/lookup?code=${o.consignment_id}`);
+    assert.equal(look.status, 200);
+  });
+});

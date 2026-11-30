@@ -303,12 +303,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     send(res, 200, V.printPage(orders, type, S().shop));
   }, { perm: 'orders' });
 
+  on('GET', '/orders/picklist', (req, res) => {
+    const sp = req.url_.searchParams;
+    const ids = (sp.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 500);
+    const status = ['pending', 'confirmed'].includes(sp.get('status')) ? sp.get('status') : 'pending';
+    send(res, 200, V.pickListPage({ ...repo.pickList({ ids, status }), status, ids, shop: S().shop }));
+  }, { perm: 'orders' });
+
+  on('GET', '/orders/needed', (req, res) => send(res, 200, V.neededPage({ rows: repo.neededStock(), shop: S().shop })), { perm: 'orders' });
+
   on('POST', '/orders/bulk', async (req, res) => {
     const b = await formBody(req);
     const action = b.get('action');
     const ids = b.getAll('order_id').map(Number).filter(Boolean).slice(0, 200);
     const to = back(req, '/orders');
     if (!ids.length) return redirect(res, to, { type: 'error', text: 'Select at least one order' });
+    if (action === 'print_picklist') return redirect(res, `/orders/picklist?ids=${ids.join(',')}`);
     if (action === 'print_invoices' || action === 'print_labels') {
       return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
     }

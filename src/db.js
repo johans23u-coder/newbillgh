@@ -704,6 +704,34 @@ export function createRepo(db, opts) {
         .map((p) => ({ ...p, days_left: p.sold_30d > 0 ? Math.floor(p.stock / (p.sold_30d / 30)) : null, suggest: Math.max(0, p.level * 2 + p.pending_qty - p.stock) }));
     },
 
+    // ================= pick list & needed stock =================
+    /** Products to pick for the given orders (or all orders in a status), grouped by product. */
+    pickList({ ids = [], status = 'pending' } = {}) {
+      const orders = ids.length
+        ? ids.map((i) => q('SELECT id, invoice_no, customer_name, status FROM orders WHERE id = ?').get(i)).filter(Boolean)
+        : q('SELECT id, invoice_no, customer_name, status FROM orders WHERE status = ? ORDER BY id').all(status);
+      const map = new Map();
+      for (const o of orders) {
+        for (const i of q('SELECT i.*, p.sku, p.stock, p.image_url, p.category FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ?').all(o.id)) {
+          const key = i.product_id || `x${i.id}`;
+          const line = map.get(key) || { name: i.name, sku: i.sku, stock: i.stock ?? 0, image_url: i.image_url, category: i.category, qty: 0, orders: [] };
+          line.qty += i.qty;
+          line.orders.push(`${o.invoice_no}×${i.qty}`);
+          map.set(key, line);
+        }
+      }
+      const lines = [...map.values()].sort((a, b) => String(a.category || '').localeCompare(String(b.category || '')) || a.name.localeCompare(b.name));
+      return { orders, lines, units: lines.reduce((t, l) => t + l.qty, 0) };
+    },
+    /** What pending orders need, against current stock — the shopping list for confirming them. */
+    neededStock() {
+      return q(`SELECT p.id, p.name, p.sku, p.stock, p.cost, SUM(i.qty) AS needed, COUNT(DISTINCT o.id) AS orders,
+          GROUP_CONCAT(o.invoice_no, ', ') AS invoices
+        FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id
+        WHERE o.status = 'pending' GROUP BY p.id ORDER BY (SUM(i.qty) - p.stock) DESC, p.name`).all()
+        .map((r) => ({ ...r, short: Math.max(0, r.needed - Math.max(0, r.stock)) }));
+    },
+
     // ================= packing =================
     /** Find an order by scanned invoice number (or Steadfast tracking code / consignment id). */
     findOrderByScan(code) {
