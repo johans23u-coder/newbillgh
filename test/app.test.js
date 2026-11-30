@@ -12,6 +12,8 @@ import { pollAll, mapCourierStatus } from '../src/steadfast.js';
 
 const quiet = { log() {}, warn() {}, error() {} };
 const sent = [];
+const smsSent = [];
+let smsFail = false;
 let nextStatus = 'in_review';
 let mock;
 let mockBase;
@@ -22,6 +24,11 @@ before(async () => {
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
+      if (req.url.startsWith('/sms')) { // fake SMS gateway
+        const u = new URL(req.url, 'http://x');
+        smsSent.push({ method: req.method, to: u.searchParams.get('number'), key: u.searchParams.get('api_key'), sender: u.searchParams.get('senderid'), message: u.searchParams.get('message'), body });
+        return res.end(JSON.stringify(smsFail ? { response_code: 1007, error_message: 'Balance insufficient' } : { response_code: 202, success_message: 'SMS Submitted Successfully' }));
+      }
       if (req.headers['api-key'] !== 'k' || req.headers['secret-key'] !== 's') { res.statusCode = 401; return res.end(JSON.stringify({ status: 401, message: 'Unauthorized' })); }
       if (req.url === '/create_order') {
         const b = JSON.parse(body);
@@ -114,6 +121,26 @@ test('Code 128 barcode table and checksum follow the spec', async () => {
   assert.deepEqual(code128Values('AB'), [104, 33, 34, (104 + 33 + 68) % 103, 106]);
   assert.equal(barcodeSvg('bad\u0001'), '');
   assert.match(barcodeSvg('GH00001'), /^<svg/);
+});
+
+test('SMS helpers: template, parts, phone format, POST/JSON bodies', async () => {
+  const { renderTemplate, smsParts, formatPhone, sendSms } = await import('../src/sms.js');
+  assert.equal(renderTemplate('Hi {customer_name}, {invoice} {unknown}', { customer_name: 'Rahim', invoice: 'GH1' }), 'Hi Rahim, GH1 {unknown}');
+  assert.deepEqual(smsParts('a'.repeat(160)), { length: 160, unicode: false, parts: 1 });
+  assert.equal(smsParts('a'.repeat(161)).parts, 2);
+  assert.equal(smsParts('অ'.repeat(70)).parts, 1);
+  assert.equal(smsParts('অ'.repeat(71)).parts, 2);
+  assert.equal(formatPhone('01712345678', '880'), '8801712345678');
+  assert.equal(formatPhone('+8801712345678', '01'), '01712345678');
+  const calls = [];
+  const fake = async (url, init) => { calls.push({ url, init }); return new Response('{"error":0}', { status: 200 }); };
+  let r = await sendSms({ method: 'POST', url: 'https://sms.example/send', body: '{"to":"{to}","msg":"{message}","key":"{api_key}"}', contentType: 'json', apiKey: 'k"1', phoneFormat: '880', success: '"error":0' }, '01712345678', 'Hello "world"\nনতুন', fake);
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { to: '8801712345678', msg: 'Hello "world"\nনতুন', key: 'k"1' });
+  r = await sendSms({ method: 'POST', url: 'https://sms.example/send', body: 'to={to}&message={message}', contentType: 'form', phoneFormat: '01', success: 'nope' }, '01712345678', 'a&b=c', fake);
+  assert.equal(r.ok, false, 'success text must match');
+  assert.equal(calls[1].init.body, 'to=01712345678&message=a%26b%3Dc');
+  assert.equal((await sendSms({ url: '' }, '017', 'x', fake)).ok, false);
 });
 
 test('courier status mapping', () => {
@@ -580,6 +607,119 @@ describe('main app', () => {
     assert.equal((sheet.match(/aria-label="Barcode GB1"/g) || []).length, 3);
     assert.match(sheet, /Skipped \(no SKU\): Loose Basil/);
     assert.equal((await admin.get('/packing')).status, 200);
+  });
+
+  test('orders list: EcomDrive-style columns, tags, status tags, print tracking', async () => {
+    const html = await (await admin.get('/orders')).text();
+    for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'Total', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>${col}</th>`), col);
+    const shipped = app.repo.ordersWithCourier()[0] || app.repo.listOrders({ status: 'delivered' }).rows[0];
+    assert.ok(html.includes(`✓ ${shipped.consignment_id}`), 'parcel id shown');
+    assert.match(html, /Public Tracking<\/a>/);
+    assert.match(html, new RegExp(`href="https://steadfast.com.bd/user/consignment/${shipped.consignment_id}"[^>]*>Panel Link`));
+    assert.match(html, /Repeat Customer/);
+    assert.match(html, /class="rate (good|mid|bad|new)"/);
+    assert.match(html, /<td class="c-user">Admin<\/td>/);
+    assert.match(html, /details class="rowmenu"/);
+
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Tag Test', customer_phone: '01788888888', customer_address: 'Shyamoli, Dhaka 1207', internal_note: 'Gift wrap please' }, [[gb.id, 1]])));
+    await admin.post(`/orders/${id}/tags`, { tag: 'VIP' });
+    await admin.post(`/orders/${id}/tags`, { tag: 'vip' }); // duplicate ignored (case-insensitive)
+    await admin.post(`/orders/${id}/tags`, { tag: 'Eid offer' });
+    assert.equal(app.repo.getOrder(id).tags, 'VIP,Eid offer');
+    await admin.post(`/orders/${id}/tags`, { tag: 'VIP', action: 'remove' });
+    assert.equal(app.repo.getOrder(id).tags, 'Eid offer');
+    // status tags must come from the Settings list
+    await admin.post(`/orders/${id}/tags`, { kind: 'status_tags', tag: 'Made up' });
+    assert.equal(admin.flash().type, 'error');
+    await admin.post(`/orders/${id}/tags`, { kind: 'status_tags', tag: 'Employee Discount Order' });
+    assert.equal(app.repo.getOrder(id).status_tags, 'Employee Discount Order');
+    // filter by tag
+    const filtered = await (await admin.get('/orders?tag=Employee%20Discount%20Order')).text();
+    assert.ok(filtered.includes(app.repo.getOrder(id).invoice_no));
+    assert.ok(!filtered.includes('GH00001<'), 'other orders filtered out');
+    assert.match(filtered, /Gift wrap please/);
+    // printing marks the Print column
+    assert.equal(app.repo.getOrder(id).printed_at, null);
+    await admin.get(`/orders/print?ids=${id}&type=label`);
+    assert.ok(app.repo.getOrder(id).printed_at);
+    assert.ok(app.repo.getOrder(id).events.some((e) => e.message === 'Shipping label printed'));
+    // product image must be https
+    assert.equal((await admin.post('/products', { id: gb.id, name: gb.name, sku: 'GB1', price: 650, cost: 400, stock: app.repo.getProduct(gb.id).stock, active: '1', image_url: 'javascript:alert(1)' })).status, 400);
+    await admin.post('/products', { id: gb.id, name: 'Garnish Box', sku: 'GB1', price: 650, cost: 400, stock: app.repo.getProduct(gb.id).stock, active: '1', image_url: 'https://cdn.example.com/gb.jpg' });
+    assert.match(await (await admin.get('/orders')).text(), /<img src="https:\/\/cdn.example.com\/gb.jpg"/);
+  });
+
+  test('SMS: settings, test send, auto-send on order create (on/off), manual send, failures logged', async () => {
+    const smsSettings = (extra = {}) => ({ sms_provider: 'bulksmsbd', sms_method: 'GET', sms_url: `${mockBase}/sms?api_key={api_key}&type=text&number={to}&senderid={sender_id}&message={message}`,
+      sms_body: '', sms_content_type: 'form', sms_api_key: 'smskey', sms_sender_id: '8809617', sms_phone_format: '880', sms_success: '202',
+      sms_template: 'প্রিয় {customer_name}, অর্ডার {invoice} পেয়েছি। মোট {cod} টাকা। {shop_name}', ...extra });
+    // page renders with presets
+    assert.match(await (await admin.get('/settings/sms')).text(), /Alpha SMS \(sms.net.bd\)/);
+    // not set up yet: no SMS on create, manual send explains
+    let id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'No SMS', customer_phone: '01799999999', customer_address: 'Rampura, Dhaka 1219' }, [[gb.id, 1]])));
+    await admin.post(`/orders/${id}/sms`);
+    assert.match(admin.flash().text, /not set up/);
+    assert.equal(smsSent.length, 0);
+
+    assert.equal((await admin.post('/settings/sms', smsSettings({ sms_url: 'ftp://bad' }))).status, 400);
+    assert.equal((await admin.post('/settings/sms', smsSettings())).status, 303);
+    assert.equal(app.settings().sms.autoOnCreate, false, 'auto-send is off unless ticked');
+
+    // test send uses sample data
+    let r = await admin.post('/settings/sms/test', { phone: '01711112222' });
+    let html = await r.text();
+    assert.match(html, /Test SMS sent/);
+    assert.equal(smsSent.at(-1).to, '8801711112222');
+    assert.equal(smsSent.at(-1).key, 'smskey');
+    assert.equal(smsSent.at(-1).sender, '8809617');
+    assert.equal(smsSent.at(-1).message, 'প্রিয় Test Customer, অর্ডার GX00000 পেয়েছি। মোট 1250 টাকা। Garnish Hunt BD');
+
+    // auto OFF: creating an order sends nothing
+    const before = smsSent.length;
+    idFrom(await admin.post('/orders', orderForm({ customer_name: 'Auto Off', customer_phone: '01700000001', customer_address: 'Mirpur 2, Dhaka 1216' }, [[gb.id, 1]])));
+    await Promise.all([...app.smsQueue]);
+    assert.equal(smsSent.length, before);
+
+    // auto ON: blank key keeps the saved one
+    await admin.post('/settings/sms', smsSettings({ sms_api_key: '', sms_auto_create: '1' }));
+    assert.equal(app.settings().sms.apiKey, 'smskey');
+    id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'রহিম', customer_phone: '01700000002', customer_address: 'Mirpur 2, Dhaka 1216', paid: 100 }, [[gb.id, 1]])));
+    await Promise.all([...app.smsQueue]);
+    const o = app.repo.getOrder(id);
+    assert.equal(smsSent.at(-1).to, '8801700000002');
+    assert.equal(smsSent.at(-1).message, `প্রিয় রহিম, অর্ডার ${o.invoice_no} পেয়েছি। মোট ${o.cod} টাকা। Garnish Hunt BD`);
+    assert.ok(o.events.some((e) => /SMS sent to 01700000002 \(order confirmation\)/.test(e.message)));
+    assert.match(await (await admin.get(`/orders/${id}`)).text(), /✓ sent/);
+
+    // website API orders get the SMS too
+    const key = (await (await admin.post('/settings/api-keys', { name: 'Shop site' })).text()).match(/value="(ghk_[^"]+)"/)[1];
+    const n = smsSent.length;
+    await fetch(`${app.base}/api/v1/orders`, { method: 'POST', headers: { 'X-API-Key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ customer_name: 'Web SMS', customer_phone: '01700000003', customer_address: 'Gulshan 1, Dhaka 1212', items: [{ sku: 'GB1', qty: 1 }] }) });
+    await Promise.all([...app.smsQueue]);
+    assert.equal(smsSent.length, n + 1);
+
+    // manual custom message
+    await admin.post(`/orders/${id}/sms`, { message: 'Your parcel is on the way!' });
+    assert.equal(smsSent.at(-1).message, 'Your parcel is on the way!');
+    assert.equal(admin.flash().text, 'SMS sent');
+
+    // provider error: logged as failed, order still created
+    smsFail = true;
+    const id2 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Fail SMS', customer_phone: '01700000004', customer_address: 'Banasree, Dhaka 1219' }, [[gb.id, 1]])));
+    await Promise.all([...app.smsQueue]);
+    smsFail = false;
+    assert.ok(app.repo.getOrder(id2), 'order created even though SMS failed');
+    assert.ok(app.repo.getOrder(id2).events.some((e) => /SMS failed/.test(e.message)));
+    html = await (await admin.get('/settings/sms')).text();
+    assert.match(html, /Balance insufficient/);
+    assert.match(html, /✕ failed/);
+    // staff can send from an order but not open SMS settings
+    const staff = browser(app.base);
+    await admin.post('/users', { name: 'Rumi', username: 'rumi', password: 'staffpass2', role: 'staff' });
+    await staff.login('rumi', 'staffpass2');
+    assert.equal((await staff.get('/settings/sms')).status, 403);
+    await staff.post(`/orders/${id}/sms`, { message: 'Hi from staff' });
+    assert.equal(smsSent.at(-1).message, 'Hi from staff');
   });
 
   test('every page renders', async () => {
