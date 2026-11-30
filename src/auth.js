@@ -14,10 +14,30 @@ const PERMS = {
   staff: new Set(['orders', 'courier', 'customers']),
 };
 
+// Feature access an admin can tick per user. Unticked users (perms NULL) follow their role.
+export const FEATURES = [
+  ['orders', 'Orders', 'create, edit, confirm, packing, pick list'],
+  ['courier', 'Courier', 'send parcels, sync status, risk check'],
+  ['cod', 'COD money', 'mark COD received'],
+  ['customers', 'Customers', 'customer list and history'],
+  ['products', 'Inventory', 'products, stock, lots and ledger'],
+  ['purchases', 'Purchases', 'suppliers, purchases, expenses'],
+  ['reports', 'Reports', 'all reports and dashboards'],
+  ['export', 'Export', 'download CSV'],
+  ['hrm', 'HRM', 'staff working time'],
+];
+const FEATURE_KEYS = new Set(FEATURES.map((f) => f[0]));
+export const parsePerms = (s) => (s == null || s === '' ? null : String(s).split(',').filter((k) => FEATURE_KEYS.has(k)));
+export const rolePerms = (role) => (role === 'admin' ? FEATURES.map((f) => f[0]) : FEATURES.map((f) => f[0]).filter((k) => PERMS[role]?.has(k)));
+
 export function can(user, perm) {
   if (!user) return false;
   const p = PERMS[user.role];
-  return Boolean(p && (p.has('*') || p.has(perm)));
+  if (!p) return false;
+  if (p.has('*')) return true;
+  const custom = parsePerms(user.perms);
+  if (custom) return custom.includes(perm);
+  return p.has(perm);
 }
 
 export function hashPassword(pw) {

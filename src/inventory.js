@@ -183,6 +183,60 @@ ${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...
     send(res, 200, `﻿${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stock-ledger.csv"' });
   }, { perm: 'products' });
 
+  // ------------------------------------------------------------ lots & expiry (product log)
+  const today = () => new Date(Date.now() + Number(tz.match(/-?\d+/)[0]) * 3600e3).toISOString().slice(0, 10);
+  const daysTo = (d) => Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${today()}T00:00:00Z`)) / 86400e3);
+  const expBadge = (e, left) => {
+    if (!e) return '<span class="muted">—</span>';
+    const d = daysTo(e);
+    if (!left) return `<span class="muted">${esc(e)}</span>`;
+    return d < 0 ? `<span class="badge s-cancelled">Expired ${esc(e)}</span>` : d <= 30 ? `<span class="badge s-on_hold">${esc(e)} · ${d}d left</span>` : esc(e);
+  };
+  on('GET', '/inventory/lots', (req, res) => {
+    const sp = req.url_.searchParams;
+    const pid = Number(sp.get('product')) || null;
+    const lotId = Number(sp.get('lot')) || null;
+    const prods = repo.listProducts();
+    const supName = new Map((ctx.purchases?.suppliers({ includeInactive: true }) || []).map((s) => [s.id, s.name]));
+    const soon = q(`SELECT l.*, p.name FROM lots l JOIN products p ON p.id = l.product_id WHERE l.qty_left > 0 AND l.expiry IS NOT NULL AND l.expiry <= date(?, '+30 days') ORDER BY l.expiry`).all(today());
+    let body = `${inventoryTabs('lots')}
+<form class="filters" method="get"><select name="product" data-autosubmit><option value="">Choose a product to see its log…</option>${prods.map((p) => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</select><button class="btn ghost">Show</button>${pid ? '<a href="/inventory/lots">All lots</a>' : ''}</form>
+<p class="muted">Every purchase line is a lot. Orders take stock from the oldest lot first (first in, first out). Stock from before lots were used (opening stock, manual adjustments) counts as the oldest.</p>`;
+    if (!pid) {
+      const lots = q(`SELECT l.*, p.name, p.sku, (SELECT COALESCE(SUM(qty),0) FROM lot_allocations WHERE lot_id = l.id) AS sold FROM lots l JOIN products p ON p.id = l.product_id ORDER BY l.received_at DESC, l.id DESC LIMIT 300`).all();
+      body += `${soon.length ? `<section class="card warn-card"><h2>⚠ Expired or expiring within 30 days</h2><table><thead><tr><th>Product</th><th>Lot</th><th>Expiry</th><th class="r">Left</th></tr></thead><tbody>
+${soon.map((l) => `<tr><td><a href="/inventory/lots?product=${l.product_id}">${esc(l.name)}</a></td><td>${esc(l.lot_no || '—')}</td><td>${expBadge(l.expiry, l.qty_left)}</td><td class="r"><b>${l.qty_left}</b></td></tr>`).join('')}</tbody></table></section>` : ''}
+<div class="card flush">${lots.length ? `<table><thead><tr><th>Received</th><th>Product</th><th>Lot / batch</th><th>Expiry</th><th>Supplier</th><th>Purchase</th><th class="r">In</th><th class="r">Sold</th><th class="r">Left</th></tr></thead><tbody>
+${lots.map((l) => `<tr><td><small>${esc(String(l.received_at).slice(0, 10))}</small></td><td><a href="/inventory/lots?product=${l.product_id}">${esc(l.name)}</a></td><td><b>${esc(l.lot_no || '—')}</b></td><td>${expBadge(l.expiry, l.qty_left)}</td>
+<td>${l.supplier_id ? `<a href="/purchases/suppliers/${l.supplier_id}">${esc(supName.get(l.supplier_id) || '—')}</a>` : '—'}</td><td>${l.purchase_id ? `<a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a>` : '—'}</td>
+<td class="r">${l.qty_in}</td><td class="r">${l.sold}</td><td class="r"><b>${l.qty_left}</b></td></tr>`).join('')}</tbody></table>` : '<p class="muted empty">No lots yet. Lots are created when you save a purchase.</p>'}</div>`;
+    } else {
+      const p = repo.getProduct(pid);
+      if (!p) return redirect(res, '/inventory/lots');
+      const lots = repo.lotsForProduct(pid);
+      const trace = repo.lotTrace({ productId: pid, lotId });
+      const tracked = lots.reduce((a, l) => a + l.qty_left, 0);
+      const next = repo.nextLot(pid);
+      body += `${C.kpis([
+  { label: 'In stock', value: p.stock },
+  { label: 'In lots', value: tracked, sub: `${Math.max(0, p.stock - tracked)} without lot` },
+  { label: 'Next to sell (FIFO)', html: next ? `<b>${esc(next.lot_no || 'no lot no.')}</b>${next.expiry ? `<small class="kpi-sub">exp ${esc(next.expiry)}</small>` : ''}` : '<span class="muted">stock without lot</span>' },
+  { label: 'Customers received', value: new Set(trace.map((t) => t.customer_phone)).size },
+])}
+<div class="grid2 wide-left">
+<section class="card flush"><h2 class="pad">Product log · ${esc(p.name)}${lotId ? ` <small class="muted">lot filter on — <a href="/inventory/lots?product=${pid}">show all</a></small>` : ''}</h2>
+${trace.length ? `<table><thead><tr><th>Date</th><th>Customer</th><th>Order</th><th>Lot / batch</th><th>Expiry</th><th>Supplier</th><th class="r">Qty</th></tr></thead><tbody>
+${trace.map((t) => `<tr><td><small>${fmtDate(t.created_at)}</small></td><td><b>${esc(t.customer_name)}</b><br><small class="muted">${esc(t.customer_phone)}</small></td><td><a href="/orders/${t.order_id}">${esc(t.invoice_no)}</a><br><small class="muted">${esc(String(t.status).replace(/_/g, ' '))}</small></td>
+<td><a href="/inventory/lots?product=${pid}&lot=${t.lot_id}">${esc(t.lot_no || '—')}</a></td><td>${t.expiry ? esc(t.expiry) : '—'}</td><td>${t.supplier_id ? esc(supName.get(t.supplier_id) || '—') : '—'}</td><td class="r">${t.qty}</td></tr>`).join('')}</tbody></table>`
+  : '<p class="muted empty">No customer has received units from a lot of this product yet.</p>'}</section>
+<section class="card flush"><h2 class="pad">Lots (oldest first)</h2>${lots.length ? `<table><thead><tr><th>Lot</th><th>Expiry</th><th>Supplier</th><th class="r">In</th><th class="r">Left</th></tr></thead><tbody>
+${lots.map((l) => `<tr class="${l.qty_left ? '' : 'muted'}"><td><a href="/inventory/lots?product=${pid}&lot=${l.id}"><b>${esc(l.lot_no || '—')}</b></a><br><small class="muted">${esc(String(l.received_at).slice(0, 10))}${l.purchase_id ? ` · <a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a>` : ''}</small></td>
+<td>${expBadge(l.expiry, l.qty_left)}</td><td>${l.supplier_id ? `<a href="/purchases/suppliers/${l.supplier_id}">${esc(supName.get(l.supplier_id) || '—')}</a>` : '—'}</td><td class="r">${l.qty_in}</td><td class="r"><b>${l.qty_left}</b></td></tr>`).join('')}</tbody></table>` : '<p class="muted empty">No lots for this product yet.</p>'}</section>
+</div>`;
+    }
+    page(req, res, 'Lots & expiry', body, { active: 'products' });
+  }, { perm: 'products' });
+
   // ------------------------------------------------------------ low stock
   on('GET', '/inventory/low-stock', (req, res) => {
     const rows = repo.lowStockProducts();

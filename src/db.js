@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { hashPassword, sha256, newToken, ROLES } from './auth.js';
+import { hashPassword, sha256, newToken, ROLES, FEATURES } from './auth.js';
 
 export const STATUSES = [
   'pending',          // new order, not yet confirmed with the customer
@@ -118,6 +118,21 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_moves_product ON stock_moves(product_id, id);
+-- Lots / batches: every purchase line becomes a lot (lot no. + expiry + supplier).
+CREATE TABLE IF NOT EXISTS lots (
+  id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id), lot_no TEXT, expiry TEXT,
+  supplier_id INTEGER, purchase_id INTEGER, purchase_item_id INTEGER,
+  qty_in INTEGER NOT NULL, qty_left INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0,
+  received_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_lots_product ON lots(product_id, received_at, id);
+-- Which order line got how many units from which lot (first in, first out).
+CREATE TABLE IF NOT EXISTS lot_allocations (
+  id INTEGER PRIMARY KEY, lot_id INTEGER NOT NULL REFERENCES lots(id), order_id INTEGER NOT NULL, order_item_id INTEGER NOT NULL,
+  qty INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_alloc_item ON lot_allocations(order_item_id);
+CREATE INDEX IF NOT EXISTS idx_alloc_lot ON lot_allocations(lot_id);
 CREATE INDEX IF NOT EXISTS idx_moves_created ON stock_moves(created_at);
 
 CREATE TABLE IF NOT EXISTS sms_log (
@@ -163,6 +178,7 @@ const MIGRATIONS = [
   ['orders', 'status_tags', 'TEXT'],
   ['orders', 'printed_at', 'TEXT'],
   ['products', 'image_url', 'TEXT'],
+  ['users', 'perms', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
   ['orders', 'cod_collected', 'INTEGER'],
@@ -180,6 +196,15 @@ CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
 CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
 CREATE INDEX IF NOT EXISTS idx_events_order ON order_events(order_id);
 `;
+
+export const PRODUCT_SORTS = {
+  price_asc: 'price ASC, name', price_desc: 'price DESC, name',
+  stock_asc: 'stock ASC, name', stock_desc: 'stock DESC, name',
+  name_asc: 'name COLLATE NOCASE ASC', name_desc: 'name COLLATE NOCASE DESC',
+};
+
+// perms: array of feature keys → 'orders,courier' ('' = no features); undefined/null → role defaults
+const cleanPerms = (perms) => (Array.isArray(perms) ? perms.filter((k) => FEATURES.some((f) => f[0] === k)).join(',') : null);
 
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -323,10 +348,65 @@ export function createRepo(db, opts) {
   }
 
   /** Every stock change goes through here so the stock ledger is complete. */
+  // ---------------- lots (FIFO) ----------------
+  // Stock that came in without a lot (opening stock, older stock, manual + adjustments) is "untracked"
+  // and treated as the oldest stock. untracked = product.stock − SUM(lots.qty_left).
+  const lotsLeft = (productId) => q('SELECT COALESCE(SUM(qty_left),0) AS n FROM lots WHERE product_id = ?').get(productId).n;
+  const fifoLots = (productId) => q('SELECT * FROM lots WHERE product_id = ? AND qty_left > 0 ORDER BY received_at, id').all(productId);
+  /** Plan which lots `qty` units would come from (no writes). */
+  function planLots(productId, qty) {
+    const stock = q('SELECT stock FROM products WHERE id = ?').get(productId)?.stock ?? 0;
+    let need = qty - Math.min(qty, Math.max(0, stock - lotsLeft(productId)));
+    const plan = [];
+    for (const l of fifoLots(productId)) {
+      if (need <= 0) break;
+      const n = Math.min(need, l.qty_left);
+      plan.push({ lot: l, n }); need -= n;
+    }
+    return plan;
+  }
+  /** Take units for an order line from lots, first in first out. Call before the stock leaves. */
+  function allocateLots(orderId, itemId, productId, qty) {
+    for (const { lot, n } of planLots(productId, qty)) {
+      q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(n, lot.id);
+      q('INSERT INTO lot_allocations (lot_id, order_id, order_item_id, qty) VALUES (?,?,?,?)').run(lot.id, orderId, itemId, n);
+    }
+  }
+  /** Units of an order line coming back (cancel, edit, return): put them back into the lots they came from, newest lot first. */
+  function releaseLots(itemId, qty) {
+    let left = qty;
+    for (const a of q('SELECT * FROM lot_allocations WHERE order_item_id = ? ORDER BY lot_id DESC, id DESC').all(itemId)) {
+      if (left <= 0) break;
+      const n = Math.min(left, a.qty);
+      q('UPDATE lots SET qty_left = qty_left + ? WHERE id = ?').run(n, a.lot_id);
+      if (n === a.qty) q('DELETE FROM lot_allocations WHERE id = ?').run(a.id); else q('UPDATE lot_allocations SET qty = qty - ? WHERE id = ?').run(n, a.id);
+      left -= n;
+    }
+  }
+  /** After stock goes down outside an order (damage, count correction): lots can never hold more than the stock. */
+  function trimLots(productId) {
+    const stock = Math.max(0, q('SELECT stock FROM products WHERE id = ?').get(productId)?.stock ?? 0);
+    let excess = lotsLeft(productId) - stock;
+    for (const l of excess > 0 ? fifoLots(productId) : []) {
+      if (excess <= 0) break;
+      const n = Math.min(excess, l.qty_left);
+      q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(n, l.id); excess -= n;
+    }
+  }
+  /** Lots shown on invoice/courier for an order line: real allocations, or the FIFO plan while not yet confirmed. */
+  function itemLots(it, held) {
+    if (!it.product_id) return [];
+    const rows = q(`SELECT l.lot_no, l.expiry, SUM(a.qty) AS qty FROM lot_allocations a JOIN lots l ON l.id = a.lot_id
+      WHERE a.order_item_id = ? GROUP BY l.id ORDER BY l.received_at, l.id`).all(it.id);
+    if (rows.length || held) return rows.filter((r) => r.lot_no || r.expiry);
+    return planLots(it.product_id, it.qty).map(({ lot, n }) => ({ lot_no: lot.lot_no, expiry: lot.expiry, qty: n })).filter((r) => r.lot_no || r.expiry);
+  }
+
   function moveStock(productId, delta, reason, { refType = null, refId = null, note = null, user = null } = {}) {
     delta = toInt(delta);
     if (!productId || !delta) return;
     q('UPDATE products SET stock = stock + ? WHERE id = ?').run(delta, productId);
+    if (delta < 0 && refType !== 'order') trimLots(productId);
     const { stock } = q('SELECT stock FROM products WHERE id = ?').get(productId) || { stock: 0 };
     q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
       .run(productId, delta, stock, reason, refType, refId, note, user?.name || (typeof user === 'string' ? user : null));
@@ -337,6 +417,7 @@ export function createRepo(db, opts) {
     const inv = q('SELECT invoice_no FROM orders WHERE id = ?').get(orderId)?.invoice_no;
     for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(orderId)) {
       const units = it.qty - (it.returned_qty || 0);
+      if (it.product_id && units > 0) { if (sign < 0) allocateLots(orderId, it.id, it.product_id, units); else releaseLots(it.id, units); }
       if (it.product_id && units > 0) moveStock(it.product_id, sign * units, reason || (sign > 0 ? 'Order released' : 'Order confirmed'), { refType: 'order', refId: orderId, note: inv, user });
     }
   }
@@ -352,14 +433,14 @@ export function createRepo(db, opts) {
 
   const repo = {
     // ================= products =================
-    listProducts({ includeInactive = true, search = '' } = {}) {
+    listProducts({ includeInactive = true, search = '', sort = '' } = {}) {
       const where = [];
       const args = [];
       if (!includeInactive) where.push('active = 1');
       if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
       return q(`SELECT p.*, COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
           WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty
-        FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY active DESC, category, name`).all(...args);
+        FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${PRODUCT_SORTS[sort] || 'active DESC, category, name'}`).all(...args);
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
     getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
@@ -491,8 +572,10 @@ export function createRepo(db, opts) {
         const m = money(d, subtotal);
         if (held) restock(id, +1, 'Order edited (old items back)', user);
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
+        q('DELETE FROM lot_allocations WHERE order_id = ?').run(id); // all released above
         for (const { p, qty } of lines) {
-          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
+          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty).lastInsertRowid);
+          if (held) allocateLots(id, itemId, p.id, qty);
           if (held) moveStock(p.id, -qty, 'Order edited (new items out)', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
         q(`UPDATE orders SET customer_name=?, customer_phone=?, customer_address=?, note=?, internal_note=?, source=?, delivery_zone=?,
@@ -514,6 +597,7 @@ export function createRepo(db, opts) {
       const o = q('SELECT * FROM orders WHERE id = ?').get(id);
       if (!o) return null;
       o.items = q('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(id);
+      for (const it of o.items) it.lots = itemLots(it, o.stock_held);
       o.events = q('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').all(id);
       o.cod = o.total - o.paid;
       return o;
@@ -668,6 +752,7 @@ export function createRepo(db, opts) {
         if (!total) throw new UserError('Enter how many units came back');
         for (const { it, n } of lines) {
           q('UPDATE order_items SET returned_qty = returned_qty + ? WHERE id = ?').run(n, it.id);
+          releaseLots(it.id, n);
           if (it.product_id) moveStock(it.product_id, n, 'Return received', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
         const left = q('SELECT COALESCE(SUM(qty - returned_qty), 0) AS n FROM order_items WHERE order_id = ?').get(id).n;
@@ -832,6 +917,26 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    planLots,
+    /** Add a lot for stock that just came in (purchase line). */
+    addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
+      return Number(q('INSERT INTO lots (product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty_in, qty_left, cost, received_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, datetime(\'now\')))')
+        .run(product_id, String(lot_no || '').trim().slice(0, 60) || null, isDate(expiry) ? expiry : null, supplier_id || null, purchase_id || null, purchase_item_id || null, qty, qty, cost || 0, received_at || null).lastInsertRowid);
+    },
+    lotsForProduct(productId) {
+      return q(`SELECT l.*, (SELECT COALESCE(SUM(qty),0) FROM lot_allocations WHERE lot_id = l.id) AS sold FROM lots l WHERE product_id = ? ORDER BY received_at, id`).all(productId);
+    },
+    /** FIFO lot that the next sale of this product will come from (for the order search box). */
+    nextLot(productId) { const p = planLots(productId, 1)[0]; return p ? p.lot : null; },
+    /** Who received units from which lot. */
+    lotTrace({ productId, lotId } = {}) {
+      const where = []; const args = [];
+      if (productId) { where.push('l.product_id = ?'); args.push(productId); }
+      if (lotId) { where.push('l.id = ?'); args.push(lotId); }
+      return q(`SELECT a.qty, a.created_at, l.id AS lot_id, l.lot_no, l.expiry, l.supplier_id, l.purchase_id, l.product_id, o.id AS order_id, o.invoice_no, o.customer_name, o.customer_phone, o.status
+        FROM lot_allocations a JOIN lots l ON l.id = a.lot_id JOIN orders o ON o.id = a.order_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+        ORDER BY a.created_at DESC, a.id DESC LIMIT 1000`).all(...args);
+    },
 
     ordersToPoll() {
       return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
@@ -935,10 +1040,10 @@ export function createRepo(db, opts) {
 
     // ================= users =================
     countUsers() { return q('SELECT COUNT(*) AS n FROM users').get().n; },
-    listUsers() { return q('SELECT id, name, username, role, active, last_login_at, created_at FROM users ORDER BY active DESC, role, name').all(); },
+    listUsers() { return q('SELECT id, name, username, role, perms, active, last_login_at, created_at FROM users ORDER BY active DESC, role, name').all(); },
     getUser(id) { return q('SELECT * FROM users WHERE id = ?').get(id); },
     getUserByUsername(u) { return q('SELECT * FROM users WHERE username = ?').get(String(u || '').trim()); },
-    createUser({ name, username, password, role }) {
+    createUser({ name, username, password, role, perms }) {
       name = String(name || '').trim();
       username = String(username || '').trim().toLowerCase();
       if (!name) throw new UserError('Name is required');
@@ -946,13 +1051,13 @@ export function createRepo(db, opts) {
       if (!ROLES.includes(role)) throw new UserError('Choose a role');
       checkPassword(password);
       try {
-        return Number(q('INSERT INTO users (name, username, password_hash, role) VALUES (?,?,?,?)').run(name, username, hashPassword(password), role).lastInsertRowid);
+        return Number(q('INSERT INTO users (name, username, password_hash, role, perms) VALUES (?,?,?,?,?)').run(name, username, hashPassword(password), role, cleanPerms(perms)).lastInsertRowid);
       } catch (e) {
         if (String(e.message).includes('UNIQUE')) throw new UserError(`Username "${username}" is taken`);
         throw e;
       }
     },
-    updateUser(id, { name, role, active }) {
+    updateUser(id, { name, role, active, perms }) {
       const u = repo.getUser(id);
       if (!u) throw new UserError('User not found');
       if (!ROLES.includes(role)) throw new UserError('Choose a role');
@@ -962,6 +1067,7 @@ export function createRepo(db, opts) {
         if (!n) throw new UserError('You can’t remove the last active admin');
       }
       q('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(String(name || '').trim() || u.name, role, active ? 1 : 0, id);
+      if (perms !== undefined) q('UPDATE users SET perms = ? WHERE id = ?').run(cleanPerms(perms), id);
       if (!active) repo.deleteUserSessions(id);
     },
     setPassword(id, password) {
@@ -977,7 +1083,7 @@ export function createRepo(db, opts) {
     },
     sessionUser(token) {
       if (!token) return null;
-      return q(`SELECT u.id, u.name, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+      return q(`SELECT u.id, u.name, u.username, u.role, u.perms FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`).get(sha256(token), Date.now()) || null;
     },
     deleteSession(token) { if (token) q('DELETE FROM sessions WHERE token = ?').run(sha256(token)); },
