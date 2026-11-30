@@ -250,3 +250,54 @@ body.print { min-height: 100vh; }
 p.stock-alert { margin: 12px 0 0; }
 .badge.stock-short { background: var(--danger-soft); color: #8f2a1f; text-transform: none; }
 tr.row-short td { background: #fff5f3; }
+
+/* ---------- barcodes ---------- */
+svg.barcode { display: block; max-width: 100%; height: auto; }
+.inv-head .r svg.barcode { margin: 6px 0 4px auto; }
+.lab-inv { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.badge.packed { background: #e6f0ff; color: #24508f; text-transform: none; }
+.barcode-form { margin: 0 0 10px; align-items: center; }
+.barcode-form label { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+.barcode-form input { width: 70px; }
+
+/* ---------- packing station ---------- */
+.scan-input { font-size: 1.35rem; padding: 14px 16px; border-width: 2px; font-family: ui-monospace, Menlo, monospace; letter-spacing: .03em; }
+.scan-input:focus { outline: 4px solid #cfe7d8; }
+.scan-input.has-error { border-color: var(--danger); outline-color: #f6cfc8; }
+.scan-step.compact { padding: 10px 16px; }
+.scan-step.compact .scan-input { font-size: 1rem; padding: 8px 12px; }
+.scan-msg { margin: 10px 0 0; padding: 10px 14px; border-radius: 10px; font-weight: 600; }
+.scan-msg.bad { background: var(--danger-soft); color: #8f2a1f; }
+.pack-lines tr.pl-done td { background: var(--ok-soft); }
+.pack-lines tr.pl-done td:last-child { color: var(--ok); font-weight: 700; }
+.pack-lines tr.pl-part td { background: #fffaf0; }
+.progress { height: 10px; background: var(--line-2); border-radius: 99px; overflow: hidden; margin: 14px 0 6px; }
+.bar-fill { height: 100%; width: 0; background: #3f9a64; transition: width .2s; }
+.bar-fill.full { background: var(--brand); }
+.pack-status { margin: 12px 0; padding: 10px 14px; border-radius: 10px; background: var(--line-2); font-weight: 600; }
+.pack-status.ok { background: var(--ok-soft); color: var(--ok); }
+.pack-status.bad { background: var(--danger); color: #fff; }
+.scans { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow: auto; }
+.scans li { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; margin-bottom: 6px; border: 1px solid var(--line); }
+.scans li.ok { background: var(--ok-soft); border-color: #b9e2c7; }
+.scans li.bad { background: var(--danger-soft); border-color: #eeb3a9; color: #7d2318; animation: shake .3s; }
+.scans li.empty { color: var(--muted); justify-content: center; border-style: dashed; }
+.sc-icon { font-weight: 800; width: 18px; text-align: center; }
+.sc-text { flex: 1; min-width: 0; }
+.sc-del { background: #fff; border: 1px solid currentColor; color: inherit; border-radius: 8px; padding: 2px 9px; cursor: pointer; font: inherit; opacity: .8; }
+.scans li.ok .sc-del { color: var(--muted); border-color: var(--line); }
+.sc-del:hover { opacity: 1; }
+.btn.big { font-size: 1.1rem; padding: 12px 22px; }
+.pack-actions { margin: 14px 0 0; }
+.done-card { text-align: center; padding: 30px; }
+.done-icon { width: 64px; height: 64px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 2rem; display: grid; place-items: center; margin: 0 auto 10px; }
+.help ol { padding-left: 20px; }
+@keyframes shake { 0%, 100% { transform: none; } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+
+/* ---------- SKU sticker sheet ---------- */
+.stickers { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; max-width: 980px; margin: 20px auto; padding: 0 10px; }
+.sticker { background: #fff; border: 1px dashed #999; border-radius: 4px; padding: 8px 10px; break-inside: avoid; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.sticker svg.barcode { margin: 2px auto; }
+.st-name { font-size: 12px; font-weight: 600; text-align: center; line-height: 1.2; }
+.st-foot { display: flex; justify-content: space-between; width: 100%; font-size: 11px; font-family: ui-monospace, monospace; }
+@media print { .stickers { margin: 0; padding: 0; max-width: none; grid-template-columns: repeat(3, 1fr); gap: 3mm; } .sticker { border-color: #ccc; } }

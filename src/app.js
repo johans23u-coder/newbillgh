@@ -36,6 +36,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       deliveryOutside: num(st.delivery_outside, config.deliveryOutside),
       lowStock: num(st.low_stock, 5),
       sources: (st.order_sources || DEFAULT_SOURCES).split(',').map((x) => x.trim()).filter(Boolean),
+      requirePacking: st.require_packing === '1',
     };
   };
   const repo = createRepo(db, { settings: S, tz });
@@ -115,6 +116,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
 
   // ================================================================ public
+  on('GET', '/favicon.ico', (req, res) => send(res, 301, '', { Location: '/public/favicon.svg' }), { auth: false });
   on('GET', '/healthz', (req, res) => send(res, 200, 'ok', { 'Content-Type': 'text/plain' }), { auth: false });
 
   on('GET', '/setup', (req, res) => (repo.countUsers() ? redirect(res, '/login') : barePage(res, 'Setup', V.setupPage({}))), { auth: false });
@@ -371,6 +373,37 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
   }, { perm: 'courier' });
 
+  // ================================================================ packing station
+  const packingJson = (o) => ({
+    id: o.id, invoice_no: o.invoice_no, status: o.status, customer_name: o.customer_name, customer_phone: o.customer_phone,
+    customer_address: o.customer_address, note: o.note, cod: o.cod, tracking_code: o.tracking_code,
+    packed_at: o.packed_at ? V.fmtDate(o.packed_at) : null, packed_by: o.packed_by,
+    lines: repo.packingList(o),
+  });
+
+  on('GET', '/packing', (req, res) => page(req, res, 'Packing', V.packingPage({ requirePacking: S().requirePacking }), { active: 'packing' }), { perm: 'orders' });
+
+  on('GET', '/packing/lookup', (req, res) => {
+    const code = (req.url_.searchParams.get('code') || '').trim();
+    const o = repo.findOrderByScan(code);
+    if (!o) return json(res, 404, { error: `No order found for “${code}”` });
+    const problem = repo.packingProblem(o);
+    if (problem) return json(res, 409, { error: problem, order: { id: o.id, invoice_no: o.invoice_no, status: o.status } });
+    json(res, 200, { order: packingJson(o) });
+  }, { perm: 'orders' });
+
+  on('POST', '/packing/:id', async (req, res, { id }) => {
+    let body;
+    try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    try {
+      const o = repo.markPacked(id, body.scans, req.user);
+      json(res, 200, { ok: true, order: packingJson(o) });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      json(res, 422, { error: e.message });
+    }
+  }, { perm: 'orders' });
+
   // ================================================================ customers
   on('GET', '/customers', (req, res) => {
     const sp = req.url_.searchParams;
@@ -428,6 +461,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
   }, { perm: 'products' });
 
+  on('GET', '/products/barcodes', (req, res) => {
+    const sp = req.url_.searchParams;
+    const ids = (sp.get('ids') || '').split(',').map(Number).filter(Boolean);
+    const copies = Math.min(200, Math.max(1, Number(sp.get('copies')) || 1));
+    const products = ids.length ? ids.map((i) => repo.getProduct(i)).filter(Boolean) : repo.listProducts({ includeInactive: false });
+    send(res, 200, V.barcodeSheet(products, copies, S().shop));
+  }, { perm: 'orders' });
+
   on('POST', '/products/:id/stock', async (req, res, { id }) => {
     const delta = Math.round(Number((await formBody(req)).get('delta')));
     await attempt(res, '/products', () => {
@@ -469,6 +510,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       shop_logo_url: g('shop_logo_url'), invoice_footer: g('invoice_footer'), invoice_prefix: g('invoice_prefix').toUpperCase(),
       delivery_inside: g('delivery_inside'), delivery_outside: g('delivery_outside'), low_stock: g('low_stock'),
       order_sources: g('order_sources').split(',').map((x) => x.trim()).filter(Boolean).join(','),
+      require_packing: b.get('require_packing') === '1' ? '1' : '0',
     });
     redirect(res, '/settings', { type: 'ok', text: 'Settings saved' });
   }, { perm: 'admin' });

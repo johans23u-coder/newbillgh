@@ -99,6 +99,23 @@ test('phone normalisation', () => {
   assert.equal(normalizePhone('01212345678'), null);
 });
 
+test('Code 128 barcode table and checksum follow the spec', async () => {
+  const { PATTERNS, code128Values, barcodeSvg } = await import('../src/barcode.js');
+  assert.equal(new Set(PATTERNS).size, 107);
+  PATTERNS.slice(0, 106).forEach((p) => {
+    const d = [...p].map(Number);
+    assert.equal(d.reduce((a, b) => a + b), 11);
+    assert.equal((d[0] + d[2] + d[4]) % 2, 0, `bars even in ${p}`);
+  });
+  const bin = (p) => [...p].map((w, i) => (i % 2 ? '0' : '1').repeat(+w)).join('');
+  assert.equal(bin(PATTERNS[104]), '11010010000'); // Start B
+  assert.equal(bin(PATTERNS[106]), '1100011101011'); // Stop
+  assert.equal(bin(PATTERNS[33]), '10100011000'); // "A"
+  assert.deepEqual(code128Values('AB'), [104, 33, 34, (104 + 33 + 68) % 103, 106]);
+  assert.equal(barcodeSvg('bad\u0001'), '');
+  assert.match(barcodeSvg('GH00001'), /^<svg/);
+});
+
 test('courier status mapping', () => {
   assert.equal(mapCourierStatus('delivered'), 'delivered');
   assert.equal(mapCourierStatus('cancelled'), 'returned');
@@ -476,6 +493,93 @@ describe('main app', () => {
     assert.equal((await hook('hooktoken')).status, 401);
     assert.equal((await hook(tok)).status, 200);
     assert.match(await (await admin.get('/')).text(), /on hold at the courier/);
+  });
+
+  test('packing station: scan invoice, verify SKUs, wrong items block the pack', async () => {
+    await admin.post(`/products/${gb.id}/stock`, { delta: '10' });
+    await admin.post(`/products/${hp.id}/stock`, { delta: '10' });
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Packer Test', customer_phone: '01766666666', customer_address: 'Lalmatia Block D, Dhaka' }, [[gb.id, 2], [hp.id, 1]])));
+    const inv = app.repo.getOrder(id).invoice_no;
+    const look = (code) => admin.get(`/packing/lookup?code=${encodeURIComponent(code)}`);
+    const pack = (scans) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans }) });
+
+    // pending orders can't be packed
+    let r = await look(inv);
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /still pending — confirm it first/);
+    assert.equal((await look('NOPE123')).status, 404);
+
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    r = await look(inv.toLowerCase());
+    assert.equal(r.status, 200, 'invoice scan is case-insensitive');
+    const { order } = await r.json();
+    assert.deepEqual(order.lines.map((l) => [l.sku, l.qty]).sort(), [['GB1', 2], ['HP1', 1]]);
+
+    // the server re-checks: wrong product, missing item, extra item are all refused
+    r = await pack(['GB1', 'GB1', 'RS1']);
+    assert.equal(r.status, 422);
+    assert.match((await r.json()).error, /Herb Pack: scanned 0 of 1.*RS1 ×1 is not in this order/);
+    r = await pack(['GB1', 'HP1']);
+    assert.match((await r.json()).error, /Garnish Box: scanned 1 of 2/);
+    r = await pack(['GB1', 'GB1', 'HP1', 'HP1']);
+    assert.match((await r.json()).error, /Herb Pack: scanned 2 of 1/);
+    assert.equal(app.repo.getOrder(id).packed_at, null, 'nothing recorded on a failed pack');
+
+    // exact match (any order, any case) packs it
+    r = await pack(['hp1', 'GB1', ' gb1 ']);
+    assert.equal(r.status, 200);
+    let o = app.repo.getOrder(id);
+    assert.ok(o.packed_at);
+    assert.equal(o.packed_by, 'Admin');
+    assert.ok(o.events.some((e) => /Packed — 3 items scanned and verified/.test(e.message)));
+    assert.match(await (await admin.get(`/orders/${id}`)).text(), /📦 Packed by Admin/);
+    assert.match(await (await admin.get('/orders')).text(), /📦 packed/);
+    assert.ok(!(await (await admin.get('/orders?cod=to_pack')).text()).includes(inv), 'leaves the To-pack list');
+
+    // re-scan is allowed and flagged as re-pack; looking it up by tracking code also works after sending
+    r = await look(inv);
+    assert.ok((await r.json()).order.packed_at);
+
+    // going back to pending clears the pack
+    await admin.post(`/orders/${id}/status`, { status: 'pending' });
+    assert.equal(app.repo.getOrder(id).packed_at, null);
+
+    // products without a SKU can't be scan-packed
+    const noSku = app.repo.saveProduct({ name: 'Loose Basil', price: 50, stock: 10, active: 1 });
+    const id2 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Packer Two', customer_phone: '01777777777', customer_address: 'Mohakhali DOHS, Dhaka' }, [[noSku, 1]])));
+    await admin.post(`/orders/${id2}/status`, { status: 'confirmed' });
+    r = await look(app.repo.getOrder(id2).invoice_no);
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /Loose Basil has no SKU/);
+    await admin.post(`/orders/${id2}/status`, { status: 'cancelled' });
+
+    // optional rule: must be packed before sending to Steadfast
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    const st = app.settings();
+    await admin.post('/settings', { shop_name: st.shop.name, shop_phone: st.shop.phone, shop_email: '', shop_address: st.shop.address, shop_logo_url: '', invoice_footer: st.shop.footer,
+      invoice_prefix: st.invoicePrefix, delivery_inside: String(st.deliveryInside), delivery_outside: String(st.deliveryOutside), low_stock: String(st.lowStock), order_sources: st.sources.join(','), require_packing: '1' });
+    assert.equal(app.settings().requirePacking, true);
+    const n = sent.length;
+    await admin.post(`/orders/${id}/send`);
+    assert.equal(sent.length, n, 'unpacked order not sent');
+    assert.match(admin.flash().text, /isn't packed yet/);
+    await pack(['GB1', 'GB1', 'HP1']);
+    await admin.post(`/orders/${id}/send`);
+    assert.equal(sent.length, n + 1, 'packed order is sent');
+    // after sending it is still packable by tracking code (status shipped)
+    o = app.repo.getOrder(id);
+    assert.equal((await look(o.tracking_code)).status, 200);
+    await admin.post('/settings', { shop_name: st.shop.name, shop_phone: st.shop.phone, shop_email: '', shop_address: st.shop.address, shop_logo_url: '', invoice_footer: st.shop.footer,
+      invoice_prefix: st.invoicePrefix, delivery_inside: String(st.deliveryInside), delivery_outside: String(st.deliveryOutside), low_stock: String(st.lowStock), order_sources: st.sources.join(',') });
+    assert.equal(app.settings().requirePacking, false);
+
+    // barcodes: invoice, label and SKU sticker sheet
+    assert.match(await (await admin.get(`/orders/print?ids=${id}`)).text(), new RegExp(`<svg class="barcode"[^>]*aria-label="Barcode ${o.invoice_no}"`));
+    assert.match(await (await admin.get(`/orders/print?ids=${id}&type=label`)).text(), new RegExp(`aria-label="Barcode ${o.invoice_no}"`));
+    const sheet = await (await admin.get(`/products/barcodes?ids=${gb.id},${noSku}&copies=3`)).text();
+    assert.equal((sheet.match(/aria-label="Barcode GB1"/g) || []).length, 3);
+    assert.match(sheet, /Skipped \(no SKU\): Loose Basil/);
+    assert.equal((await admin.get('/packing')).status, 200);
   });
 
   test('every page renders', async () => {

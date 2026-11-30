@@ -18,6 +18,20 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 - A4 invoices with logo and custom footer, several invoices per print job (one per page)
 - Shipping labels, two per row, showing the COD amount in large print
 
+### Packing station (barcode scanner)
+- **Invoices and shipping labels print with a barcode** of the invoice number (Code 128, readable by any standard scanner)
+- **Products → Print all SKU barcodes** prints sticker sheets (name, SKU barcode, price), with a "Barcode" link per product for its stock quantity
+- **Packing page:** scan the invoice or label (or the Steadfast tracking code) and the order's products appear. Scan each product's SKU as it goes into the box:
+  - correct items turn **green** and count up, with a progress bar
+  - a product **not in the order**, or **one too many**, turns **red** and **Confirm pack stays locked**. Staff remove the red line (✕, or Backspace) and scan the right product
+  - when every item is scanned exactly, press **Enter** or **Confirm pack**. The server re-checks every scan before recording "packed by <name>" with the time
+- Beeps for good and wrong scans, so staff don't have to watch the screen. The cursor always returns to the scan box
+- Only confirmed (or already-sent) orders can be packed. Pending orders must be confirmed first. Products without a SKU are flagged
+- Packed status shows in the orders list (📦), the order page, the Courier page and the dashboard ("To pack"). Editing an order or moving it back to pending clears its pack
+- Optional setting: **orders must be scan-packed before they can be sent to Steadfast**
+
+**Scanner setup:** any USB or Bluetooth scanner that works as a keyboard and sends Enter after each scan (the factory default on almost all of them). Plug it in, open **Packing**, and scan. No drivers needed.
+
 ### Courier (Steadfast)
 - Connect from the **Courier** page: API keys, connection test, webhook URL and token with copy buttons
 - Send one order or many at once. Statuses update automatically through the webhook, with polling as a backup
@@ -64,7 +78,7 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 ### Tech
 - Node.js 22+, built-in SQLite, **zero npm dependencies**
 - Existing databases upgrade automatically on start
-- 18 automated tests covering every module
+- 20 automated tests covering every module
 
 ## Requirements
 
@@ -137,9 +151,11 @@ sudo systemctl start garnish-billing
 
 1. New orders come in (staff enter them, or the website sends them through the API) and arrive as **pending**
 2. Call the customer, then **Mark confirmed**. The dashboard flags pending orders older than 24 hours
-3. **Courier → Send selected to Steadfast**, then **Orders → Print shipping labels**
-4. Steadfast updates the status automatically: in transit → delivered / returned
-5. When Steadfast pays out, go to **Orders → COD due**, select the orders and **Mark COD received**
+3. **Orders → Print invoices / shipping labels** (they carry the barcode)
+4. **Packing:** scan each invoice, then scan the products into the box and confirm
+5. **Courier → Send selected to Steadfast**
+6. Steadfast updates the status automatically: in transit → delivered / returned
+7. When Steadfast pays out, go to **Orders → COD due**, select the orders and **Mark COD received**
 
 ## Website API
 
@@ -184,6 +200,7 @@ src/server.js      entry point
 src/app.js         routes, permissions, webhook, API
 src/db.js          SQLite schema, migrations, data functions, reports
 src/auth.js        roles, password hashing
+src/barcode.js     Code 128 barcode generator (SVG)
 src/steadfast.js   Steadfast client, status mapping, poller
 src/views.js       HTML pages
 src/config.js      .env loading

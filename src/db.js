@@ -129,7 +129,12 @@ const MIGRATIONS = [
   ['order_events', 'user_name', 'TEXT'],
   ['sessions', 'user_id', 'INTEGER'],
   ['orders', 'stock_held', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'packed_at', 'TEXT'],
+  ['orders', 'packed_by', 'TEXT'],
 ];
+
+// Orders that can go through the packing station.
+export const PACKABLE_STATUSES = ['confirmed', 'shipped'];
 
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
@@ -441,6 +446,10 @@ export function createRepo(db, opts) {
         upsertCustomer(phone, customer_name, customer_address);
         const changes = o.total !== m.total ? ` — total ৳${o.total} → ৳${m.total}` : '';
         addEvent(id, 'edited', `Order edited${changes}`, user?.name);
+        if (o.packed_at) {
+          q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
+          addEvent(id, 'packing', 'Packing reset — the order was edited, scan it again', user?.name);
+        }
         return id;
       });
     },
@@ -476,6 +485,7 @@ export function createRepo(db, opts) {
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
       else if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
       if (source) { where.push('o.source = ?'); args.push(source); }
+      if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
       if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
       if (search) {
@@ -519,6 +529,9 @@ export function createRepo(db, opts) {
           q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
         }
         q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+        if (o.packed_at && ['pending', 'cancelled', 'returned'].includes(status)) {
+          q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
+        }
         addEvent(id, 'status', `${o.status} → ${status}${source !== 'admin' ? ` (${source})` : ''}${message ? ` — ${message}` : ''}`, user?.name);
         return true;
       });
@@ -562,6 +575,65 @@ export function createRepo(db, opts) {
 
     addEvent,
 
+    // ================= packing =================
+    /** Find an order by scanned invoice number (or Steadfast tracking code / consignment id). */
+    findOrderByScan(code) {
+      const c = String(code || '').trim();
+      if (!c) return null;
+      const r = q('SELECT id FROM orders WHERE invoice_no = ? COLLATE NOCASE OR tracking_code = ? COLLATE NOCASE OR consignment_id = ? ORDER BY id DESC LIMIT 1').get(c, c, c);
+      return r ? repo.getOrder(r.id) : null;
+    },
+
+    /** What the packer must scan: one line per product, keyed by SKU (upper-case). */
+    packingList(o) {
+      const lines = new Map();
+      for (const i of o.items) {
+        const p = i.product_id ? repo.getProduct(i.product_id) : null;
+        const sku = p?.sku ? p.sku.trim().toUpperCase() : null;
+        const key = sku || `#${i.product_id || i.id}`;
+        const prev = lines.get(key);
+        lines.set(key, { sku, name: i.name, qty: (prev?.qty || 0) + i.qty });
+      }
+      return [...lines.values()];
+    },
+
+    /** Why this order can't be packed now, or null. */
+    packingProblem(o) {
+      if (o.status === 'pending') return `${o.invoice_no} is still pending — confirm it first (stock is taken on confirm)`;
+      if (o.status === 'cancelled') return `${o.invoice_no} was cancelled — don't pack it`;
+      if (!PACKABLE_STATUSES.includes(o.status)) return `${o.invoice_no} is already ${o.status.replace(/_/g, ' ')} — it has left the warehouse`;
+      const noSku = repo.packingList(o).filter((l) => !l.sku);
+      if (noSku.length) return `Can't scan-pack: ${noSku.map((l) => l.name).join(', ')} ${noSku.length > 1 ? 'have' : 'has'} no SKU. Add one on the Products page.`;
+      return null;
+    },
+
+    /** Record a pack after re-checking every scanned SKU against the order. */
+    markPacked(id, scans, user = null) {
+      const o = repo.getOrder(id);
+      if (!o) throw new UserError('Order not found');
+      const problem = repo.packingProblem(o);
+      if (problem) throw new UserError(problem);
+      const got = new Map();
+      for (const raw of Array.isArray(scans) ? scans : []) {
+        const sku = String(raw || '').trim().toUpperCase();
+        if (sku) got.set(sku, (got.get(sku) || 0) + 1);
+      }
+      const errors = [];
+      for (const l of repo.packingList(o)) {
+        const n = got.get(l.sku) || 0;
+        if (n !== l.qty) errors.push(`${l.name}: scanned ${n} of ${l.qty}`);
+        got.delete(l.sku);
+      }
+      for (const [sku, n] of got) errors.push(`${sku} ×${n} is not in this order`);
+      if (errors.length) throw new UserError(`Pack not confirmed — ${errors.join('; ')}`);
+      const count = repo.packingList(o).reduce((t, l) => t + l.qty, 0);
+      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
+      return repo.getOrder(id);
+    },
+
+    settings: S,
+
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
 
@@ -585,12 +657,13 @@ export function createRepo(db, opts) {
       const month = q("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders WHERE strftime('%Y-%m', created_at, ?) = strftime('%Y-%m', 'now', ?) AND status != 'cancelled'").get(tz, tz);
       const codWithCourier = q("SELECT COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('shipped','in_transit','on_hold')").get().amt;
       const codDue = q("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('delivered','partial_delivered') AND cod_received = 0 AND total > paid").get();
+      const toPack = q("SELECT COUNT(*) AS n FROM orders WHERE status IN ('confirmed','shipped') AND packed_at IS NULL").get().n;
       const shortCount = q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${SHORT_SQL}`).get().n;
       const staleCount = q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND created_at < datetime('now', '-1 day')").get().n;
       const lowStock = q('SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock LIMIT 10').all(S().lowStock);
       const recent = q('SELECT * FROM orders ORDER BY id DESC LIMIT 8').all();
       const r30 = repo.report({ from: daysAgo(29, tz), to: daysAgo(0, tz) });
-      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
+      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, toPack, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
     },
 
     dailySeries(from, to) {

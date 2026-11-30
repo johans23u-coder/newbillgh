@@ -89,6 +89,7 @@ export async function sendOrder(repo, client, orderId, user = null) {
   if (o.consignment_id) throw new Error(`Already sent (consignment ${o.consignment_id})`);
   if (['cancelled', 'returned', 'delivered'].includes(o.status)) throw new Error(`Cannot send a ${o.status} order`);
   if (!client.configured) throw new Error('Steadfast is not connected — add the API keys on the Courier page');
+  if (repo.settings?.().requirePacking && !o.packed_at) throw new Error(`${o.invoice_no} isn't packed yet — scan it at the Packing station first`);
   const short = repo.stockShortages(orderId);
   if (short.length) throw new Error(`${o.invoice_no}: ${shortageText(short)}. Add stock before sending.`);
   const c = await client.createOrder(o);
