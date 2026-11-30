@@ -1,161 +1,314 @@
-import { STATUSES } from './db.js';
+import { STATUSES, OPEN_STATUSES } from './db.js';
+import { can, ROLES, ROLE_INFO } from './auth.js';
 
+// ---------------------------------------------------------------- helpers
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-export const tk = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
-
+export const tk = (n) => `৳${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
 const label = (s) => String(s || '').replace(/_/g, ' ');
 const badge = (s) => `<span class="badge s-${esc(s)}">${esc(label(s))}</span>`;
-const fmtDate = (d) => (d ? esc(String(d).replace('T', ' ').slice(0, 16)) : '');
+const pct = (n) => (n === null || n === undefined ? '—' : `${n}%`);
+const qs = (obj) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined && v !== null && v !== '') p.set(k, v);
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
 
-export function layout({ title, body, shop, authed = true, flash }) {
+let TZ_HOURS = 6;
+export function setTz(h) { TZ_HOURS = Number(h) || 0; }
+/** DB stores UTC 'YYYY-MM-DD HH:MM:SS' → local 'YYYY-MM-DD HH:MM' */
+export function fmtDate(d, withTime = true) {
+  if (!d) return '';
+  const t = new Date(`${String(d).replace(' ', 'T')}Z`);
+  if (Number.isNaN(t.getTime())) return esc(d);
+  const s = new Date(t.getTime() + TZ_HOURS * 3600e3).toISOString().replace('T', ' ');
+  return esc(withTime ? s.slice(0, 16) : s.slice(0, 10));
+}
+const ago = (d) => {
+  if (!d) return '';
+  const mins = Math.round((Date.now() - new Date(`${String(d).replace(' ', 'T')}Z`).getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
+  return `${Math.round(mins / 1440)}d ago`;
+};
+const waLink = (phone) => `https://wa.me/88${esc(phone)}`;
+
+// ---------------------------------------------------------------- layout
+export function layout({ title, body, shop, user, flash, active = '', bare = false }) {
+  const link = (href, text, key, perm) => (!perm || can(user, perm)
+    ? `<a href="${href}" class="${active === key ? 'on' : ''}">${text}</a>` : '');
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · ${esc(shop.name)} Billing</title>
+<meta name="robots" content="noindex">
+<title>${esc(title)} · ${esc(shop.name)}</title>
 <link rel="stylesheet" href="/public/style.css">
 </head><body>
-${authed ? `<header class="top">
-  <a class="brand" href="/">${esc(shop.name)} <small>Billing</small></a>
-  <nav>
-    <a href="/">Dashboard</a><a href="/orders">Orders</a><a href="/orders/new" class="btn sm">+ New order</a><a href="/products">Products</a><a href="/courier">Courier</a>
+${user && !bare ? `<header class="top">
+  <a class="brand" href="/">${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="">` : ''}${esc(shop.name)}</a>
+  <button class="menu-toggle" type="button" aria-label="Menu" data-toggle="nav">☰</button>
+  <nav id="nav">
+    ${link('/', 'Dashboard', 'dash')}
+    ${link('/orders', 'Orders', 'orders', 'orders')}
+    ${link('/customers', 'Customers', 'customers', 'customers')}
+    ${link('/products', 'Products', 'products', 'products')}
+    ${link('/courier', 'Courier', 'courier', 'courier')}
+    ${link('/reports', 'Reports', 'reports', 'reports')}
+    ${link('/settings', 'Settings', 'settings', 'admin')}
+    <a href="/orders/new" class="btn sm new">+ New order</a>
+    <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
 </header>` : ''}
-<main>
-${flash ? `<div class="flash ${esc(flash.type)}">${esc(flash.text)}</div>` : ''}
+<main class="${bare ? 'bare' : ''}">
+${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}</div>` : ''}
 ${body}
 </main>
 <script src="/public/app.js" defer></script>
 </body></html>`;
 }
 
-export function loginPage({ error }) {
-  return `<div class="card login">
-  <h1>Sign in</h1>
+export function loginPage({ error, shop }) {
+  return `<div class="card auth">
+  <h1>${esc(shop.name)}</h1><p class="muted">Sign in to manage orders</p>
   ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <form method="post" action="/login">
     <label>Username <input name="username" autocomplete="username" required autofocus></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="btn">Sign in</button>
+    <button class="btn block">Sign in</button>
   </form>
 </div>`;
 }
 
-export function dashboardPage(d, steadfastOn) {
-  const tile = (t, v, href) => `<a class="tile" href="${href}"><span>${esc(t)}</span><strong>${v}</strong></a>`;
+export function setupPage({ error }) {
+  return `<div class="card auth">
+  <h1>Welcome 👋</h1><p class="muted">Create the first admin account. You can add staff later.</p>
+  ${error ? `<p class="error">${esc(error)}</p>` : ''}
+  <form method="post" action="/setup">
+    <label>Your name <input name="name" required autofocus></label>
+    <label>Username <input name="username" required autocomplete="username"></label>
+    <label>Password <small class="muted">(8+ characters)</small><input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+    <button class="btn block">Create admin</button>
+  </form>
+</div>`;
+}
+
+// ---------------------------------------------------------------- dashboard
+function barChart(series, { valueKey = 'amt' } = {}) {
+  if (!series.length) return '';
+  const max = Math.max(1, ...series.map((x) => x[valueKey]));
+  const showDay = series.length <= 31;
+  return `<div class="bars" role="img" aria-label="Daily sales chart">${series.map((x) => `<div class="bar-col" title="${esc(x.d)}: ${x.n} orders · ${tk(x.amt)}">
+    <div class="bar" style="height:${((x[valueKey] / max) * 100).toFixed(1)}%"></div>${showDay ? `<span>${x.d.slice(8)}</span>` : ''}</div>`).join('')}</div>
+  <p class="muted chart-max">Highest day ${tk(max)} · total ${tk(series.reduce((t, x) => t + x.amt, 0))} · ${series.reduce((t, x) => t + x.n, 0)} orders</p>`;
+}
+
+export function dashboardPage(d, { steadfastOn, user }) {
+  const tile = (t, v, href, sub = '', cls = '') => `<a class="tile ${cls}" href="${href}"><span>${esc(t)}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</a>`;
+  const withCourier = d.byStatus.shipped + d.byStatus.in_transit + d.byStatus.on_hold;
+  const alerts = [];
+  if (!steadfastOn && can(user, 'admin')) alerts.push('Steadfast isn’t connected — <a href="/courier">connect it on the Courier page</a>.');
+  if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
+  if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
+  if (d.codDue.n && can(user, 'cod')) alerts.push(`${tk(d.codDue.amt)} COD from <b>${d.codDue.n}</b> delivered orders not yet marked received — <a href="/orders?cod=due">reconcile</a>.`);
   return `<h1>Dashboard</h1>
-${steadfastOn ? '' : '<p class="warn">Steadfast isn\'t connected yet — orders can\'t be sent to the courier. <a href="/courier">Set it up in Courier</a>.</p>'}
+${alerts.map((a) => `<p class="warn">${a}</p>`).join('')}
 <div class="tiles">
-  ${tile("Today's orders", `${d.today.n} · ${tk(d.today.amt)}`, '/orders')}
-  ${tile('Pending', d.byStatus.pending, '/orders?status=pending')}
-  ${tile('Confirmed (to ship)', d.byStatus.confirmed, '/orders?status=confirmed')}
-  ${tile('With courier', d.byStatus.shipped + d.byStatus.in_transit + d.byStatus.on_hold, '/orders?status=in_transit')}
-  ${tile('COD to collect', tk(d.codPending), '/orders?status=in_transit')}
-  ${tile('Delivered value', tk(d.deliveredAmount), '/orders?status=delivered')}
-  ${tile('Returned', d.byStatus.returned, '/orders?status=returned')}
+  ${tile("Today", tk(d.today.amt), '/orders', `${d.today.n} orders`)}
+  ${tile('This month', tk(d.month.amt), can(user, 'reports') ? '/reports' : '/orders', `${d.month.n} orders`)}
+  ${tile('Pending', d.byStatus.pending, '/orders?status=pending', 'to confirm', d.byStatus.pending ? 'hot' : '')}
+  ${tile('Ready to ship', d.byStatus.confirmed, '/courier', 'confirmed')}
+  ${tile('With courier', withCourier, '/orders?status=with_courier', `${tk(d.codWithCourier)} COD`)}
+  ${tile('Delivery success', pct(d.r30.successRate), can(user, 'reports') ? '/reports' : '/orders', 'last 30 days')}
 </div>
-<div class="grid2">
-  <section class="card"><h2>Recent orders</h2>${ordersTable(d.recent)}</section>
+<div class="grid2 wide-left">
+  <section class="card"><div class="row"><h2>Sales — last 14 days</h2>${can(user, 'reports') ? '<a href="/reports">Full report →</a>' : ''}</div>${barChart(d.series)}</section>
+  <section class="card"><h2>Orders by status</h2>
+    <ul class="statuslist">${STATUSES.map((s) => `<li><a href="/orders?status=${s}">${badge(s)}</a><b>${d.byStatus[s]}</b></li>`).join('')}</ul>
+  </section>
+</div>
+<div class="grid2 wide-left">
+  <section class="card"><div class="row"><h2>Recent orders</h2><a href="/orders">All orders →</a></div>${ordersTable(d.recent, { compact: true })}</section>
   <section class="card"><h2>Low stock</h2>
-  ${d.lowStock.length ? `<table><tr><th>Product</th><th>Stock</th></tr>${d.lowStock.map((p) => `<tr><td>${esc(p.name)}</td><td class="${p.stock <= 0 ? 'error' : ''}">${p.stock}</td></tr>`).join('')}</table>` : '<p class="muted">All good.</p>'}
+  ${d.lowStock.length ? `<table>${d.lowStock.map((p) => `<tr><td>${esc(p.name)}</td><td class="r ${p.stock <= 0 ? 'error-text' : ''}"><b>${p.stock}</b></td></tr>`).join('')}</table>
+  ${can(user, 'products') ? '<p><a href="/products">Update stock →</a></p>' : ''}` : '<p class="muted">All products are well stocked.</p>'}
   </section>
 </div>`;
 }
 
-function ordersTable(rows) {
-  if (!rows.length) return '<p class="muted">No orders yet.</p>';
-  return `<table class="orders"><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Phone</th><th class="r">Total</th><th class="r">COD</th><th>Status</th><th>Courier</th></tr></thead><tbody>
+// ---------------------------------------------------------------- orders list
+function ordersTable(rows, { compact = false, select = false } = {}) {
+  if (!rows.length) return '<p class="muted empty">No orders found.</p>';
+  return `<table class="orders"><thead><tr>
+  ${select ? '<th class="w1"><input type="checkbox" data-check-all="order_id" aria-label="Select all"></th>' : ''}
+  <th>Invoice</th><th>Date</th><th>Customer</th>${compact ? '' : '<th>Items</th><th>Source</th>'}<th class="r">Total</th>${compact ? '' : '<th class="r">COD</th>'}<th>Status</th></tr></thead><tbody>
 ${rows.map((o) => `<tr>
-  <td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td><td>${fmtDate(o.created_at)}</td>
-  <td>${esc(o.customer_name)}</td><td>${esc(o.customer_phone)}</td>
-  <td class="r">${tk(o.total)}</td><td class="r">${tk(o.total - o.paid)}</td>
-  <td>${badge(o.status)}</td><td>${o.consignment_id ? `<small>${esc(o.courier_status || '')}</small>` : ''}</td></tr>`).join('')}
+  ${select ? `<td><input type="checkbox" name="order_id" value="${o.id}" form="bulk"></td>` : ''}
+  <td><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a></td>
+  <td title="${fmtDate(o.created_at)}"><small>${compact ? ago(o.created_at) : fmtDate(o.created_at)}</small></td>
+  <td>${esc(o.customer_name)}<br><small class="muted">${esc(o.customer_phone)}</small></td>
+  ${compact ? '' : `<td><small>${esc(o.items_text || '')}</small></td><td><small>${esc(o.source || '')}</small></td>`}
+  <td class="r">${tk(o.total)}</td>
+  ${compact ? '' : `<td class="r">${tk(o.total - o.paid)}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? (o.cod_received ? ' <span title="COD received" class="ok-text">✓</span>' : ' <span title="COD not yet received" class="muted">…</span>') : ''}</td>`}
+  <td>${badge(o.status)}${o.courier_status && !compact ? `<br><small class="muted">${esc(label(o.courier_status))}</small>` : ''}</td></tr>`).join('')}
 </tbody></table>`;
 }
 
-export function ordersPage({ rows, total, status, search, page, pageSize }) {
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  const qs = (p) => `?${new URLSearchParams({ ...(status && { status }), ...(search && { q: search }), page: p })}`;
-  return `<div class="row"><h1>Orders <small class="muted">${total}</small></h1>
-  <a class="btn ghost" href="/orders/export.csv">Export CSV</a></div>
+  const link = (p) => `/orders${qs({ ...f, page: p })}`;
+  const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['delivered', 'Delivered'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
+  <div class="actions">${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
+<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, page: '' })}" class="${(f.status || '') === k ? 'on' : ''}">${t}</a>`).join('')}
+  ${can(user, 'cod') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
 <form class="filters" method="get">
-  <input name="q" placeholder="Search name, phone, invoice, consignment" value="${esc(search)}">
-  <select name="status"><option value="">All statuses</option>${STATUSES.map((s) => `<option value="${s}" ${s === status ? 'selected' : ''}>${label(s)}</option>`).join('')}</select>
-  <button class="btn">Filter</button>
+  ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
+  ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
+  <input name="q" placeholder="Search name, phone, invoice, tracking…" value="${esc(f.q)}" class="grow">
+  <select name="source"><option value="">All sources</option>${sources.map((s) => `<option ${s === f.source ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+  <input type="date" name="from" value="${esc(f.from)}" aria-label="From date">
+  <input type="date" name="to" value="${esc(f.to)}" aria-label="To date">
+  <button class="btn ghost">Filter</button>${Object.values(f).some(Boolean) ? '<a href="/orders" class="clear">Clear</a>' : ''}
 </form>
-<div class="card">${ordersTable(rows)}</div>
-${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${qs(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${qs(page + 1)}">Next →</a>` : ''}</p>` : ''}`;
+<form id="bulk" method="post" action="/orders/bulk" class="bulkbar" data-bulk>
+  <span class="muted" data-selected-count>0 selected</span>
+  <select name="action" required>
+    <option value="">Bulk action…</option>
+    <option value="confirm">Mark confirmed</option>
+    ${steadfastOn ? '<option value="send">Send to Steadfast</option>' : ''}
+    <option value="print_invoices">Print invoices</option>
+    <option value="print_labels">Print shipping labels</option>
+    ${can(user, 'cod') ? '<option value="cod_received">Mark COD received</option>' : ''}
+    <option value="cancel">Cancel orders</option>
+  </select>
+  <button class="btn sm">Apply</button>
+</form>
+<div class="card flush">${ordersTable(rows, { select: true })}</div>
+${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${link(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${link(page + 1)}">Next →</a>` : ''}</p>` : ''}`;
 }
 
-export function newOrderPage({ products, values = {}, error, defaultDelivery }) {
-  const v = (k, d = '') => esc(values[k] ?? d);
-  const opts = products.filter((p) => p.active).map((p) =>
-    `<option value="${p.id}" data-price="${p.price}" data-stock="${p.stock}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} — ${tk(p.price)} · stock ${p.stock}</option>`).join('');
-  return `<h1>New order</h1>
+// ---------------------------------------------------------------- order form
+export function orderFormPage({ mode, order, products, values = {}, error, settings, sources }) {
+  const edit = mode === 'edit';
+  const src = edit && !Object.keys(values).length ? order : values;
+  const v = (k, d = '') => esc(src[k] ?? d);
+  const zone = src.delivery_zone || 'inside';
+  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty })) : values.items || [];
+  const opts = products.filter((p) => p.active || items.some((i) => Number(i.product_id) === p.id)).map((p) =>
+    `<option value="${p.id}" data-price="${p.price}" data-stock="${p.stock}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} — ${tk(p.price)} · ${p.stock} left</option>`).join('');
+  const allSources = [...new Set([...settings.sources, ...sources])];
+  return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 ${products.length ? '' : '<p class="warn">Add products first on the <a href="/products">Products</a> page.</p>'}
-<form method="post" action="/orders" class="card order-form" id="order-form">
-  <div class="grid2">
-    <label>Customer name <input name="customer_name" value="${v('customer_name')}" required></label>
-    <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="tel"></label>
-  </div>
-  <label>Delivery address <textarea name="customer_address" rows="2" required>${v('customer_address')}</textarea></label>
-  <h2>Items</h2>
-  <table class="items" id="items"><thead><tr><th>Product</th><th style="width:90px">Qty</th><th class="r" style="width:120px">Line total</th><th></th></tr></thead>
-  <tbody></tbody></table>
-  <template id="item-row"><tr>
-    <td><select name="product_id" required><option value="">Choose…</option>${opts}</select></td>
-    <td><input name="qty" type="number" min="1" value="1" required></td>
-    <td class="r line">৳0</td><td><button type="button" class="link remove">✕</button></td>
-  </tr></template>
-  <button type="button" class="btn ghost sm" id="add-item">+ Add item</button>
-  <div class="totals">
-    <label>Delivery charge <input name="delivery_charge" type="number" min="0" value="${v('delivery_charge', defaultDelivery)}"></label>
-    <label>Discount <input name="discount" type="number" min="0" value="${v('discount', 0)}"></label>
-    <label>Advance paid <input name="paid" type="number" min="0" value="${v('paid', 0)}"></label>
-    <div class="sum">Subtotal <b id="subtotal">৳0</b> · Total <b id="total">৳0</b> · COD <b id="cod">৳0</b></div>
-  </div>
-  <label>Note (shown to courier) <input name="note" value="${v('note')}" maxlength="200"></label>
-  <button class="btn">Create order</button>
+<form method="post" action="${edit ? `/orders/${order.id}/edit` : '/orders'}" class="order-form" id="order-form"
+  data-items='${esc(JSON.stringify(items))}' data-inside="${settings.deliveryInside}" data-outside="${settings.deliveryOutside}">
+<div class="grid2 wide-left">
+<div>
+  <section class="card">
+    <h2>Customer</h2>
+    <div class="grid2">
+      <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="tel" autocomplete="off" data-lookup ${edit ? '' : 'autofocus'}></label>
+      <label>Customer name <input name="customer_name" value="${v('customer_name')}" required></label>
+    </div>
+    <div id="customer-info" class="customer-info" hidden></div>
+    <label>Delivery address <textarea name="customer_address" rows="2" required placeholder="House, road, area, thana, district">${v('customer_address')}</textarea></label>
+    <label class="check" id="allow-blocked" hidden><input type="checkbox" name="allow_blocked" value="1"> Create anyway (customer is blocked)</label>
+  </section>
+  <section class="card">
+    <h2>Items</h2>
+    <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
+    <template id="item-row"><tr>
+      <td><select name="product_id" required><option value="">Choose a product…</option>${opts}</select></td>
+      <td><input name="qty" type="number" min="1" value="1" required></td>
+      <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
+    </tr></template>
+    <button type="button" class="btn ghost sm" id="add-item">+ Add item</button>
+  </section>
+</div>
+<div>
+  <section class="card sticky">
+    <h2>Payment & delivery</h2>
+    <label>Delivery area
+      <select name="delivery_zone" id="zone">
+        <option value="inside" ${zone === 'inside' ? 'selected' : ''}>Inside Dhaka — ${tk(settings.deliveryInside)}</option>
+        <option value="outside" ${zone === 'outside' ? 'selected' : ''}>Outside Dhaka — ${tk(settings.deliveryOutside)}</option>
+      </select></label>
+    <div class="grid2">
+      <label>Delivery charge <input name="delivery_charge" type="number" min="0" value="${v('delivery_charge', zone === 'outside' ? settings.deliveryOutside : settings.deliveryInside)}"></label>
+      <label>Discount <input name="discount" type="number" min="0" value="${v('discount', 0)}"></label>
+    </div>
+    <label>Advance paid (bKash/Nagad) <input name="paid" type="number" min="0" value="${v('paid', 0)}"></label>
+    <dl class="summary">
+      <dt>Subtotal</dt><dd id="subtotal">৳0</dd>
+      <dt>Total</dt><dd id="total">৳0</dd>
+      <dt>Cash to collect</dt><dd id="cod" class="big">৳0</dd>
+    </dl>
+    <label>Order source
+      <select name="source"><option value="">—</option>${allSources.map((s) => `<option ${s === (src.source || '') ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    <label>Note for courier <input name="note" value="${v('note')}" maxlength="200" placeholder="e.g. Call before delivery"></label>
+    <label>Internal note <small class="muted">(staff only)</small><textarea name="internal_note" rows="2">${v('internal_note')}</textarea></label>
+    <button class="btn block">${edit ? 'Save changes' : 'Create order'}</button>
+  </section>
+</div>
+</div>
 </form>`;
 }
 
-export function orderPage(o, { steadfastOn }) {
-  const nextBtns = [];
-  if (o.status === 'pending') nextBtns.push(statusBtn(o.id, 'confirmed', 'Mark confirmed'));
-  if (!o.consignment_id && ['pending', 'confirmed'].includes(o.status)) {
-    nextBtns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${steadfastOn ? '' : 'disabled title="Set up Steadfast on the Courier page"'}>Send to Steadfast</button></form>`);
+// ---------------------------------------------------------------- order detail
+export function orderPage(o, { steadfastOn, stats, customer, user, shop }) {
+  const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
+  const btns = [];
+  if (o.status === 'pending') btns.push(statusBtn(o.id, 'confirmed', '✓ Mark confirmed', ''));
+  if (open && can(user, 'courier')) {
+    btns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${steadfastOn ? '' : 'disabled title="Connect Steadfast on the Courier page"'}>Send to Steadfast</button></form>`);
   }
-  if (o.consignment_id) nextBtns.push(`<form method="post" action="/orders/${o.id}/refresh" class="inline"><button class="btn ghost">Refresh courier status</button></form>`);
-  if (['pending', 'confirmed'].includes(o.status)) nextBtns.push(statusBtn(o.id, 'cancelled', 'Cancel order', 'danger'));
+  if (open) btns.push(`<a class="btn ghost" href="/orders/${o.id}/edit">Edit</a>`);
+  if (o.consignment_id && ['shipped', 'in_transit', 'on_hold'].includes(o.status)) btns.push(`<form method="post" action="/orders/${o.id}/refresh" class="inline"><button class="btn ghost">↻ Refresh courier status</button></form>`);
+  btns.push(`<a class="btn ghost" href="/orders/print${qs({ ids: o.id, type: 'invoice' })}" target="_blank">Print invoice</a>`);
+  btns.push(`<a class="btn ghost" href="/orders/print${qs({ ids: o.id, type: 'label' })}" target="_blank">Print label</a>`);
+  btns.push(`<a class="btn ghost" href="/orders/new${qs({ copy: o.id })}">Duplicate</a>`);
+  if (open) btns.push(statusBtn(o.id, 'cancelled', 'Cancel order', 'danger', 'Cancel this order? Stock goes back.'));
 
-  return `<div class="row"><h1>${esc(o.invoice_no)} ${badge(o.status)}</h1>
-  <a class="btn ghost" href="/orders/${o.id}/invoice" target="_blank">Print invoice</a></div>
-<div class="actions">${nextBtns.join('')}</div>
-<div class="grid2">
+  const codRow = ['delivered', 'partial_delivered'].includes(o.status) && o.cod > 0
+    ? `<p>${o.cod_received ? `<span class="ok-text">✓ COD received</span> <small class="muted">${fmtDate(o.cod_received_at)}</small>` : '<span class="warn-text">COD not yet received from courier</span>'}
+       ${can(user, 'cod') ? `<form method="post" action="/orders/${o.id}/cod" class="inline"><input type="hidden" name="received" value="${o.cod_received ? '0' : '1'}"><button class="btn ghost sm">${o.cod_received ? 'Undo' : 'Mark received'}</button></form>` : ''}</p>` : '';
+
+  return `<div class="row"><h1>${esc(o.invoice_no)} ${badge(o.status)}</h1><small class="muted">Created ${fmtDate(o.created_at)}${o.created_by ? ` by ${esc(o.created_by)}` : ''}${o.source ? ` · ${esc(o.source)}` : ''}</small></div>
+<div class="actions">${btns.join('')}</div>
+${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
+<div class="grid3">
   <section class="card"><h2>Customer</h2>
-    <p><b>${esc(o.customer_name)}</b><br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</p>
-    ${o.note ? `<p class="muted">Note: ${esc(o.note)}</p>` : ''}
-    <p class="muted">Created ${fmtDate(o.created_at)}</p>
+    <p><b>${customer ? `<a href="/customers/${customer.id}">${esc(o.customer_name)}</a>` : esc(o.customer_name)}</b><br>
+    <a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a> · <a href="${waLink(o.customer_phone)}" target="_blank" rel="noopener">WhatsApp</a><br>
+    ${esc(o.customer_address)}</p>
+    ${o.note ? `<p class="muted">Courier note: ${esc(o.note)}</p>` : ''}
+  </section>
+  <section class="card"><h2>Customer history</h2>
+    ${stats ? `<p><b>${stats.orders}</b> orders · <b>${stats.delivered}</b> delivered · <b class="${stats.returned ? 'error-text' : ''}">${stats.returned}</b> returned</p>
+    <p>${riskBadge(stats)} ${customer?.blocked ? '<span class="badge s-cancelled">Blocked</span>' : ''}</p>
+    ${customer?.note ? `<p class="muted">${esc(customer.note)}</p>` : ''}` : ''}
   </section>
   <section class="card"><h2>Courier</h2>
-    ${o.consignment_id ? `<p>Consignment <b>${esc(o.consignment_id)}</b><br>Tracking <b>${esc(o.tracking_code || '-')}</b><br>Steadfast status: <b>${esc(label(o.courier_status || '-'))}</b>
+    ${o.consignment_id ? `<p>Consignment <b>${esc(o.consignment_id)}</b><br>Tracking <b>${esc(o.tracking_code || '-')}</b><br>Steadfast: <b>${esc(label(o.courier_status || '-'))}</b>
+    ${o.courier_charge !== null && o.courier_charge !== undefined ? `<br>Courier charge: ${tk(o.courier_charge)}` : ''}
     ${o.courier_message ? `<br><span class="muted">${esc(o.courier_message)}</span>` : ''}</p>
-    ${o.tracking_code ? `<p><a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">Track on Steadfast ↗</a></p>` : ''}` : '<p class="muted">Not sent to courier yet.</p>'}
+    ${o.tracking_code ? `<p><a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">Track on Steadfast ↗</a></p>` : ''}` : '<p class="muted">Not sent to the courier yet.</p>'}
+    ${codRow}
   </section>
 </div>
 <section class="card"><h2>Items</h2>
-<table><thead><tr><th>Product</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Total</th></tr></thead><tbody>
+<table><thead><tr><th>Product</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
 ${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`).join('')}
 </tbody><tfoot>
 <tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(o.subtotal)}</td></tr>
-<tr><td colspan="3" class="r">Delivery</td><td class="r">${tk(o.delivery_charge)}</td></tr>
+<tr><td colspan="3" class="r">Delivery${o.delivery_zone ? ` (${o.delivery_zone} Dhaka)` : ''}</td><td class="r">${tk(o.delivery_charge)}</td></tr>
 ${o.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk(o.discount)}</td></tr>` : ''}
 <tr><td colspan="3" class="r"><b>Total</b></td><td class="r"><b>${tk(o.total)}</b></td></tr>
 <tr><td colspan="3" class="r">Advance paid</td><td class="r">${tk(o.paid)}</td></tr>
-<tr><td colspan="3" class="r"><b>Cash on delivery</b></td><td class="r"><b>${tk(o.cod)}</b></td></tr>
+<tr class="due"><td colspan="3" class="r"><b>Cash on delivery</b></td><td class="r"><b>${tk(o.cod)}</b></td></tr>
 </tfoot></table>
 ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" class="inline-form">
   <label>Advance paid <input type="number" name="paid" min="0" max="${o.total}" value="${o.paid}"></label><button class="btn ghost sm">Update</button></form>`}
@@ -166,24 +319,30 @@ ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" 
     <select name="status">${STATUSES.map((s) => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${label(s)}</option>`).join('')}</select>
     <button class="btn ghost sm">Save</button>
   </form>
-  <p class="muted">Steadfast updates this automatically once the parcel is with the courier.</p>
+  <p class="muted">Once the parcel is with Steadfast, its status updates automatically.</p>
+  <form method="post" action="/orders/${o.id}/note" class="inline-form">
+    <label class="grow">Add a note to history <input name="message" maxlength="300" required></label><button class="btn ghost sm">Add</button>
+  </form>
 </section>
 <section class="card"><h2>History</h2>
-  <ul class="events">${o.events.map((e) => `<li><time>${fmtDate(e.created_at)}</time> ${esc(e.message)}</li>`).join('')}</ul>
+  <ul class="events">${o.events.map((e) => `<li class="ev-${esc(e.kind)}"><time title="${fmtDate(e.created_at)}">${fmtDate(e.created_at)}</time> ${esc(e.message)}${e.user_name ? ` <small class="muted">— ${esc(e.user_name)}</small>` : ''}</li>`).join('')}</ul>
 </section>
-</div>`;
+</div>
+<p class="muted">Customer tracking link: <code>/track?invoice=${esc(o.invoice_no)}</code> (the customer enters their phone number)</p>`;
 }
 
-const statusBtn = (id, status, text, cls = 'ghost') =>
-  `<form method="post" action="/orders/${id}/status" class="inline"><input type="hidden" name="status" value="${status}"><button class="btn ${cls}">${text}</button></form>`;
+const riskBadge = (st) => st.orders <= 1 && !st.returned ? '<span class="badge">New customer</span>'
+  : `<span class="badge risk-${st.risk}">${st.risk === 'high' ? '⚠ High return risk' : st.risk === 'medium' ? 'Some returns' : '✓ Reliable'} · ${st.returnRate}% returns</span>`;
 
-export function invoicePage(o, shop) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invoice ${esc(o.invoice_no)}</title>
-<link rel="stylesheet" href="/public/style.css"></head><body class="invoice">
-<div class="sheet">
+const statusBtn = (id, status, text, cls = 'ghost', confirm = '') =>
+  `<form method="post" action="/orders/${id}/status" class="inline"><input type="hidden" name="status" value="${status}"><button class="btn ${cls}" ${confirm ? `data-confirm="${esc(confirm)}"` : ''}>${text}</button></form>`;
+
+// ---------------------------------------------------------------- printing
+function invoiceSheet(o, shop) {
+  return `<div class="sheet">
   <div class="inv-head">
-    <div><h1>${esc(shop.name)}</h1><p>${esc(shop.address)}<br>${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p></div>
-    <div class="r"><h2>INVOICE</h2><p><b>${esc(o.invoice_no)}</b><br>${fmtDate(o.created_at).slice(0, 10)}</p></div>
+    <div>${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="" class="logo">` : ''}<h1>${esc(shop.name)}</h1><p>${esc(shop.address)}<br>${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p></div>
+    <div class="r"><h2>INVOICE</h2><p><b>${esc(o.invoice_no)}</b><br>${fmtDate(o.created_at, false)}</p></div>
   </div>
   <div class="inv-to"><b>Bill to</b><br>${esc(o.customer_name)}<br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
   <table><thead><tr><th>#</th><th>Item</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
@@ -197,45 +356,274 @@ export function invoicePage(o, shop) {
   <tr class="due"><td colspan="4" class="r"><b>Amount to collect (COD)</b></td><td class="r"><b>${tk(o.cod)}</b></td></tr>
   </tfoot></table>
   ${o.consignment_id ? `<p class="muted">Steadfast consignment ${esc(o.consignment_id)} · Tracking ${esc(o.tracking_code || '-')}</p>` : ''}
-  <p class="thanks">Thank you for shopping with ${esc(shop.name)}!</p>
-  <button class="btn noprint" onclick="window.print()">Print</button>
-</div></body></html>`;
+  <p class="thanks">${esc(shop.footer || `Thank you for shopping with ${shop.name}!`)}</p>
+</div>`;
 }
 
-export function productsPage({ products, edit, error }) {
+function labelCard(o, shop) {
+  return `<div class="label">
+  <div class="lab-head"><b>${esc(shop.name)}</b><span>${esc(shop.phone)}</span></div>
+  <div class="lab-inv">${esc(o.invoice_no)}${o.tracking_code ? ` · <b>${esc(o.tracking_code)}</b>` : ''}</div>
+  <div class="lab-to"><small>TO</small><br><b>${esc(o.customer_name)}</b><br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
+  <div class="lab-items">${o.items.map((i) => `${esc(i.name)} ×${i.qty}`).join(', ')}</div>
+  <div class="lab-cod">COD <b>${tk(o.cod)}</b></div>
+  ${o.note ? `<div class="lab-note">${esc(o.note)}</div>` : ''}
+</div>`;
+}
+
+export function printPage(orders, type, shop) {
+  const body = type === 'label'
+    ? `<div class="labels">${orders.map((o) => labelCard(o, shop)).join('')}</div>`
+    : orders.map((o) => invoiceSheet(o, shop)).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${type === 'label' ? 'Labels' : 'Invoices'} (${orders.length})</title>
+<link rel="stylesheet" href="/public/style.css"></head><body class="print ${type === 'label' ? 'print-labels' : 'print-invoices'}">
+<div class="noprint printbar"><b>${orders.length} ${type === 'label' ? 'label' : 'invoice'}${orders.length === 1 ? '' : 's'}</b> <button class="btn" data-print>Print</button></div>
+${body}</body></html>`;
+}
+
+// ---------------------------------------------------------------- products
+export function productsPage({ products, edit, error, categories, search, user, lowStock }) {
   const e = edit || {};
-  return `<h1>Products</h1>
+  const editable = can(user, 'products');
+  const value = products.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0);
+  return `<div class="row"><h1>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h1></div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <div class="grid2 wide-left">
-<section class="card">
-<table><thead><tr><th>Name</th><th>SKU</th><th class="r">Price</th><th class="r">Stock</th><th></th></tr></thead><tbody>
-${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}${p.active ? '' : ' (hidden)'}</td><td>${esc(p.sku || '')}</td>
-<td class="r">${tk(p.price)}</td><td class="r ${p.stock <= 0 ? 'error' : ''}">${p.stock}</td><td><a href="/products?edit=${p.id}">Edit</a></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No products yet.</td></tr>'}
+<section class="card flush">
+<form class="filters pad" method="get"><input name="q" class="grow" placeholder="Search name, SKU, category" value="${esc(search)}"><button class="btn ghost">Search</button></form>
+<table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
+${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</td><td><small>${esc(p.sku || '')}</small></td>
+<td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
+<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= lowStock ? 'warn-text' : ''}"><b>${p.stock}</b></td>
+${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a></td>` : ''}</tr>`).join('') || '<tr><td colspan="7" class="muted empty">No products yet.</td></tr>'}
 </tbody></table></section>
-<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
+${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
 <form method="post" action="/products">
-  ${e.id ? `<input type="hidden" name="id" value="${e.id}">` : ''}
+  ${e.id ? `<input type="hidden" name="id" value="${esc(e.id)}">` : ''}
   <label>Name <input name="name" value="${esc(e.name)}" required></label>
-  <label>SKU <input name="sku" value="${esc(e.sku)}"></label>
-  <div class="grid2"><label>Price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
-  <label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label></div>
-  <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !e.active ? '' : 'checked'}> Available for new orders</label>
+  <div class="grid2"><label>SKU <input name="sku" value="${esc(e.sku)}" placeholder="GH-001"></label>
+  <label>Category <input name="category" value="${esc(e.category)}" list="cats"></label></div>
+  <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+  <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
+  <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
+  <label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
-</form></section></div>`;
+</form></section>` : ''}
+</div>`;
 }
 
+// ---------------------------------------------------------------- customers
+export function customersPage({ rows, total, search, filter, page, pageSize }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const tabs = [['', 'All'], ['repeat', 'Repeat buyers'], ['returners', 'Have returns'], ['blocked', 'Blocked']];
+  return `<h1>Customers <small class="muted">${total}</small></h1>
+<nav class="tabs">${tabs.map(([k, t]) => `<a href="/customers${qs({ q: search, filter: k })}" class="${(filter || '') === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
+<form class="filters" method="get">${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}<input name="q" class="grow" placeholder="Search name, phone, address" value="${esc(search)}"><button class="btn ghost">Search</button></form>
+<div class="card flush">${rows.length ? `<table><thead><tr><th>Customer</th><th>Address</th><th class="r">Orders</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th>Last order</th></tr></thead><tbody>
+${rows.map((c) => `<tr><td><a href="/customers/${c.id}"><b>${esc(c.name)}</b></a>${c.blocked ? ' <span class="badge s-cancelled">blocked</span>' : ''}<br><small class="muted">${esc(c.phone)}</small></td>
+<td><small>${esc(c.address || '')}</small></td><td class="r">${c.orders}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : ''}">${c.returned}</td><td class="r">${tk(c.spent)}</td><td><small>${ago(c.last_order_at)}</small></td></tr>`).join('')}
+</tbody></table>` : '<p class="muted empty">No customers found.</p>'}</div>
+${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="/customers${qs({ q: search, filter, page: page - 1 })}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="/customers${qs({ q: search, filter, page: page + 1 })}">Next →</a>` : ''}</p>` : ''}`;
+}
+
+export function customerPage({ c, stats, orders }) {
+  return `<div class="row"><h1>${esc(c.name)} ${c.blocked ? '<span class="badge s-cancelled">Blocked</span>' : ''}</h1>
+  <div class="actions"><a class="btn" href="/orders/new${qs({ phone: c.phone })}">+ New order</a></div></div>
+<div class="tiles">
+  <div class="tile"><span>Orders</span><strong>${stats.orders}</strong></div>
+  <div class="tile"><span>Delivered</span><strong>${stats.delivered}</strong></div>
+  <div class="tile"><span>Returned</span><strong class="${stats.returned ? 'error-text' : ''}">${stats.returned}</strong><small>${stats.returnRate}% return rate</small></div>
+  <div class="tile"><span>Total spent</span><strong>${tk(stats.spent)}</strong></div>
+</div>
+<div class="grid2 wide-left">
+  <section class="card flush"><h2 class="pad">Orders</h2>${ordersTable(orders)}</section>
+  <section class="card"><h2>Profile</h2>
+    <p><a href="tel:${esc(c.phone)}">${esc(c.phone)}</a> · <a href="${waLink(c.phone)}" target="_blank" rel="noopener">WhatsApp</a></p>
+    <p>${riskBadge(stats)}</p>
+    <form method="post" action="/customers/${c.id}">
+      <label>Name <input name="name" value="${esc(c.name)}" required></label>
+      <label>Address <textarea name="address" rows="2">${esc(c.address)}</textarea></label>
+      <label>Note <textarea name="note" rows="3" placeholder="e.g. prefers evening delivery">${esc(c.note)}</textarea></label>
+      <label class="check"><input type="checkbox" name="blocked" value="1" ${c.blocked ? 'checked' : ''}> Block this customer (new orders need an override)</label>
+      <button class="btn">Save</button>
+    </form>
+    <p class="muted">Customer since ${fmtDate(c.created_at, false)}</p>
+  </section>
+</div>`;
+}
+
+// ---------------------------------------------------------------- reports
+export function reportsPage({ r, series, from, to }) {
+  const presets = [['Today', 0], ['7 days', 6], ['30 days', 29], ['90 days', 89]];
+  const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  return `<div class="row"><h1>Reports</h1><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
+<form class="filters" method="get">
+  ${presets.map(([t, n]) => `<button class="btn ghost sm" name="preset" value="${n}">${t}</button>`).join('')}
+  <input type="date" name="from" value="${esc(from)}" aria-label="From"><span class="muted">to</span><input type="date" name="to" value="${esc(to)}" aria-label="To">
+  <button class="btn sm">Apply</button>
+</form>
+<div class="tiles">
+  ${metric('Orders placed', r.placed, `${tk(r.gross)} gross`)}
+  ${metric('Average order', tk(r.aov))}
+  ${metric('Delivered', r.delivered, tk(r.deliveredAmount))}
+  ${metric('Returned', r.returned, `${r.cancelled} cancelled`)}
+  ${metric('Delivery success', pct(r.successRate), 'delivered ÷ (delivered + returned)')}
+  ${metric('With courier now', r.withCourier)}
+  ${metric('COD received', tk(r.codReceived))}
+  ${metric('Gross profit', tk(r.grossProfit), 'delivered orders, after product cost, discounts & courier fees')}
+</div>
+<section class="card"><h2>Daily sales</h2>${barChart(series)}</section>
+<div class="grid2">
+<section class="card flush"><h2 class="pad">Top products</h2>${r.products.length ? `<table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Revenue</th><th class="r">Margin</th></tr></thead><tbody>
+${r.products.map((p) => `<tr><td>${esc(p.name)}</td><td class="r">${p.qty}</td><td class="r">${tk(p.revenue)}</td><td class="r">${tk(p.margin)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted pad">No sales in this period.</p>'}</section>
+<section class="card flush"><h2 class="pad">By source</h2>${r.sources.length ? `<table><thead><tr><th>Source</th><th class="r">Orders</th><th class="r">Value</th><th class="r">Success</th></tr></thead><tbody>
+${r.sources.map((s) => `<tr><td>${esc(s.source)}</td><td class="r">${s.n}</td><td class="r">${tk(s.amount)}</td><td class="r">${s.delivered + s.returned ? `${Math.round((s.delivered / (s.delivered + s.returned)) * 100)}%` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="muted pad">No orders in this period.</p>'}
+<h2 class="pad">By staff</h2>${r.staff.length ? `<table><thead><tr><th>Created by</th><th class="r">Orders</th><th class="r">Value</th></tr></thead><tbody>
+${r.staff.map((s) => `<tr><td>${esc(s.who)}</td><td class="r">${s.n}</td><td class="r">${tk(s.amount)}</td></tr>`).join('')}</tbody></table>` : ''}</section>
+</div>
+<section class="card"><h2>Profit breakdown <small class="muted">delivered orders</small></h2>
+<table class="narrow"><tr><td>Product sales</td><td class="r">${tk(r.productRevenue)}</td></tr>
+<tr><td>− Product cost</td><td class="r">${tk(r.cogs)}</td></tr>
+<tr><td>− Discounts</td><td class="r">${tk(r.discounts)}</td></tr>
+<tr><td>+ Delivery charged to customers</td><td class="r">${tk(r.deliveryCollected)}</td></tr>
+<tr><td>− Steadfast delivery fees</td><td class="r">${tk(r.courierCost)}</td></tr>
+<tr class="due"><td><b>Gross profit</b></td><td class="r"><b>${tk(r.grossProfit)}</b></td></tr></table>
+<p class="muted">Set cost prices on products for accurate profit. Steadfast fees come in through the webhook.</p></section>`;
+}
+
+// ---------------------------------------------------------------- settings
+export function settingsPage({ s, apiKeys, newKey, error, baseUrl }) {
+  return `<h1>Settings</h1>
+<nav class="tabs"><a href="/settings" class="on">General</a><a href="/users">Users</a><a href="/courier">Courier</a></nav>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+<div class="grid2">
+<section class="card"><h2>Shop & invoices</h2>
+<form method="post" action="/settings">
+  <label>Shop name <input name="shop_name" value="${esc(s.shop.name)}" required></label>
+  <div class="grid2"><label>Phone <input name="shop_phone" value="${esc(s.shop.phone)}"></label>
+  <label>Email <input name="shop_email" type="email" value="${esc(s.shop.email)}"></label></div>
+  <label>Address <input name="shop_address" value="${esc(s.shop.address)}"></label>
+  <label>Logo URL <small class="muted">(optional, https://…png)</small><input name="shop_logo_url" type="url" value="${esc(s.shop.logoUrl)}"></label>
+  <label>Invoice footer <input name="invoice_footer" value="${esc(s.shop.footer)}" placeholder="Thank you for shopping with us!"></label>
+  <h2>Orders</h2>
+  <div class="grid2"><label>Invoice prefix <input name="invoice_prefix" value="${esc(s.invoicePrefix)}" maxlength="6" pattern="[A-Za-z0-9-]+" required></label>
+  <label>Low-stock warning at <input name="low_stock" type="number" min="0" value="${esc(s.lowStock)}"></label></div>
+  <div class="grid2"><label>Delivery inside Dhaka (৳) <input name="delivery_inside" type="number" min="0" value="${esc(s.deliveryInside)}"></label>
+  <label>Delivery outside Dhaka (৳) <input name="delivery_outside" type="number" min="0" value="${esc(s.deliveryOutside)}"></label></div>
+  <label>Order sources <small class="muted">(comma separated)</small><input name="order_sources" value="${esc(s.sources.join(', '))}"></label>
+  <button class="btn">Save settings</button>
+</form></section>
+<div>
+<section class="card"><h2>Website API</h2>
+  <p class="muted">Let the Garnish Hunt website or app send orders straight in. Each key is shown only once.</p>
+  ${newKey ? `<div class="newkey"><b>New key — copy it now:</b><span class="copy"><input readonly id="newkey" value="${esc(newKey)}"><button type="button" class="btn ghost sm" data-copy="newkey">Copy</button></span></div>` : ''}
+  ${apiKeys.length ? `<table><thead><tr><th>Name</th><th>Key</th><th>Last used</th><th></th></tr></thead><tbody>
+  ${apiKeys.map((k) => `<tr><td>${esc(k.name)}</td><td><code>ghk_…${esc(k.key_hint)}</code></td><td><small>${k.last_used_at ? ago(k.last_used_at) : 'never'}</small></td>
+  <td><form method="post" action="/settings/api-keys/${k.id}/delete" class="inline"><button class="link danger-text" data-confirm="Revoke this key? Anything using it stops working.">Revoke</button></form></td></tr>`).join('')}</tbody></table>` : ''}
+  <form method="post" action="/settings/api-keys" class="inline-form"><label class="grow">Key name <input name="name" placeholder="Website" required></label><button class="btn ghost sm">Create key</button></form>
+  <details><summary>How to use it</summary>
+<pre>POST ${esc(baseUrl)}/api/v1/orders
+X-API-Key: ghk_…
+Content-Type: application/json
+
+{"customer_name":"Rahim","customer_phone":"01712345678",
+ "customer_address":"House 5, Road 2, Mirpur 10, Dhaka",
+ "delivery_zone":"inside",
+ "items":[{"sku":"GH-001","qty":2}],
+ "paid":0, "note":"Call first", "source":"Website"}</pre>
+<p>Also: <code>GET /api/v1/products</code>, <code>GET /api/v1/orders/{invoice}</code></p>
+  </details>
+</section>
+<section class="card"><h2>Backup</h2>
+  <p class="muted">Download a complete copy of the database (orders, customers, products, settings). Keep it somewhere safe.</p>
+  <a class="btn ghost" href="/settings/backup">Download backup</a>
+</section>
+<section class="card"><h2>Customer tracking page</h2>
+  <p class="muted">Share this link with customers. They enter their invoice number and phone to see where their parcel is.</p>
+  <span class="copy"><input readonly id="tracklink" value="${esc(baseUrl)}/track"><button type="button" class="btn ghost sm" data-copy="tracklink">Copy</button></span>
+</section>
+</div></div>`;
+}
+
+export function usersPage({ users, edit, error, me }) {
+  const e = edit || {};
+  return `<h1>Users</h1>
+<nav class="tabs"><a href="/settings">General</a><a href="/users" class="on">Users</a><a href="/courier">Courier</a></nav>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+<div class="grid2 wide-left">
+<section class="card flush"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Last login</th><th></th></tr></thead><tbody>
+${users.map((u) => `<tr class="${u.active ? '' : 'muted'}"><td>${esc(u.name)}${u.id === me.id ? ' <small>(you)</small>' : ''}${u.active ? '' : ' <small>(disabled)</small>'}</td><td>${esc(u.username)}</td>
+<td>${badge(u.role)}</td><td><small>${u.last_login_at ? ago(u.last_login_at) : 'never'}</small></td><td><a href="/users${qs({ edit: u.id })}">Edit</a></td></tr>`).join('')}
+</tbody></table></section>
+<section class="card">${e.id ? `<h2>Edit ${esc(e.name)}</h2>
+<form method="post" action="/users/${e.id}">
+  <label>Name <input name="name" value="${esc(e.name)}" required></label>
+  <label>Role <select name="role">${ROLES.map((r) => `<option value="${r}" ${r === e.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+  <label class="check"><input type="checkbox" name="active" value="1" ${e.active ? 'checked' : ''}> Account enabled</label>
+  <label>New password <small class="muted">(leave blank to keep)</small><input name="password" type="password" minlength="8" autocomplete="new-password"></label>
+  <button class="btn">Save</button> <a href="/users">Cancel</a>
+</form>` : `<h2>Add a user</h2>
+<form method="post" action="/users">
+  <label>Name <input name="name" required></label>
+  <label>Username <input name="username" required autocomplete="off"></label>
+  <label>Password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+  <label>Role <select name="role">${ROLES.map((r) => `<option value="${r}" ${r === 'staff' ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+  <button class="btn">Add user</button>
+</form>`}
+<h3>Roles</h3><dl class="roles">${ROLES.map((r) => `<dt>${r}</dt><dd>${ROLE_INFO[r]}</dd>`).join('')}</dl>
+</section></div>`;
+}
+
+export function accountPage({ user, error }) {
+  return `<h1>My account</h1>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+<section class="card narrow-card"><p><b>${esc(user.name)}</b> · ${esc(user.username)} · ${badge(user.role)}</p>
+<h2>Change password</h2>
+<form method="post" action="/account/password">
+  <label>Current password <input name="current" type="password" required autocomplete="current-password"></label>
+  <label>New password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+  <button class="btn">Change password</button>
+</form>
+<p class="muted">Changing your password signs you out on other devices.</p></section>`;
+}
+
+// ---------------------------------------------------------------- courier
 const mask = (v) => (v ? `••••••••${esc(String(v).slice(-4))}` : '');
 
-export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip, inFlight, error }) {
+export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip, inFlight, error, user }) {
+  const admin = can(user, 'admin');
   const src = (onPage, val) => (onPage ? '<small class="muted">saved here</small>' : val ? '<small class="muted">from .env</small>' : '<small class="error-text">not set</small>');
-  return `<div class="row"><h1>Courier management</h1>
-  <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? 'Steadfast connected' : 'Not connected'}</span></div>
+  return `<div class="row"><h1>Courier</h1>
+  <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? '● Steadfast connected' : 'Not connected'}</span></div>
+${admin ? '<nav class="tabs"><a href="/settings">General</a><a href="/users">Users</a><a href="/courier" class="on">Courier</a></nav>' : ''}
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 
-<div class="grid2">
+<section class="card flush">
+  <div class="row pad"><h2>Ready to ship <small class="muted">${readyToShip.length} confirmed, not sent</small></h2></div>
+  ${readyToShip.length ? `<form method="post" action="/courier/send">
+  <table><thead><tr><th class="w1"><input type="checkbox" data-check-all="order_id" checked aria-label="Select all"></th><th>Invoice</th><th>Customer</th><th>Address</th><th class="r">COD</th></tr></thead><tbody>
+  ${readyToShip.map((o) => `<tr><td><input type="checkbox" name="order_id" value="${o.id}" checked></td><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td>
+  <td>${esc(o.customer_name)}<br><small class="muted">${esc(o.customer_phone)}</small></td><td><small>${esc(o.customer_address)}</small></td><td class="r">${tk(o.total - o.paid)}</td></tr>`).join('')}
+  </tbody></table>
+  <div class="pad"><button class="btn" ${configured ? '' : 'disabled title="Connect Steadfast first"'}>Send selected to Steadfast</button></div>
+  </form>` : '<p class="muted pad">Nothing waiting. Confirmed orders appear here.</p>'}
+</section>
+
+<section class="card flush">
+  <div class="row pad"><h2>With courier <small class="muted">${inFlight.length} parcels · ${tk(inFlight.reduce((s, o) => s + o.total - o.paid, 0))} COD</small></h2>
+  <form method="post" action="/courier/sync" class="inline"><button class="btn ghost sm" ${configured ? '' : 'disabled'}>↻ Sync statuses now</button></form></div>
+  ${inFlight.length ? `<table><thead><tr><th>Invoice</th><th>Customer</th><th>Tracking</th><th>Status</th><th class="r">COD</th><th>Updated</th></tr></thead><tbody>
+  ${inFlight.map((o) => `<tr><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a><br><small class="muted">${esc(o.consignment_id)}</small></td><td>${esc(o.customer_name)}</td>
+  <td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : '-'}</td>
+  <td>${badge(o.status)}<br><small class="muted">${esc(label(o.courier_status || ''))}</small></td><td class="r">${tk(o.total - o.paid)}</td><td><small>${ago(o.updated_at)}</small></td></tr>`).join('')}
+  </tbody></table>` : '<p class="muted pad">No parcels with the courier right now.</p>'}
+</section>
+
+${admin ? `<div class="grid2">
 <section class="card">
   <h2>Steadfast API</h2>
-  <p class="muted">Get these in the Steadfast merchant panel → <b>API</b>. Leave a key field blank to keep the saved value.</p>
+  <p class="muted">From the Steadfast merchant panel → <b>API</b>. Leave a key blank to keep the saved one.</p>
   <form method="post" action="/courier/settings" autocomplete="off">
     <label>API Key ${src(fromPage.apiKey, cfg.apiKey)}
       <input name="api_key" placeholder="${cfg.apiKey ? mask(cfg.apiKey) : 'Paste API key'}" autocomplete="off"></label>
@@ -246,17 +634,16 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
     <details><summary class="muted">Advanced</summary>
       <label>API base URL <input name="base_url" value="${esc(cfg.baseUrl)}"></label>
     </details>
-    <button class="btn">Save settings</button>
+    <button class="btn">Save</button>
   </form>
-  <div class="actions" style="margin-top:12px">
+  <div class="actions mt">
     <form method="post" action="/courier/test" class="inline"><button class="btn ghost">Test connection</button></form>
-    ${fromPage.apiKey || fromPage.secretKey ? '<form method="post" action="/courier/clear" class="inline"><button class="btn danger">Remove saved keys</button></form>' : ''}
+    ${fromPage.apiKey || fromPage.secretKey ? '<form method="post" action="/courier/clear" class="inline"><button class="btn danger" data-confirm="Remove the saved Steadfast keys?">Remove saved keys</button></form>' : ''}
   </div>
 </section>
-
 <section class="card">
   <h2>Automatic status updates (webhook)</h2>
-  <p class="muted">Paste these two values into Steadfast's webhook settings so delivery updates arrive instantly.</p>
+  <p class="muted">Paste these into Steadfast’s webhook settings so delivery updates arrive instantly.</p>
   <label>Callback URL
     <span class="copy"><input readonly value="${esc(webhookUrl)}" id="wh-url"><button type="button" class="btn ghost sm" data-copy="wh-url">Copy</button></span></label>
   <label>Auth token (Bearer) ${src(fromPage.webhookToken, cfg.webhookToken)}
@@ -265,32 +652,40 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
     <input type="hidden" name="regenerate_token" value="1">
     <button class="btn ghost sm" ${cfg.webhookToken ? 'data-confirm="Generate a new token? You must paste the new one into Steadfast again."' : ''}>${cfg.webhookToken ? 'Generate new token' : 'Generate token'}</button>
   </form>
-  ${webhookUrl.startsWith('https://') ? '' : '<p class="warn">Steadfast needs an <b>https://</b> address — set up the domain + certificate first (see README).</p>'}
+  ${webhookUrl.startsWith('https://') ? '' : '<p class="warn">Steadfast needs an <b>https://</b> address. Set up the domain and certificate first (see README).</p>'}
 </section>
-</div>
-
-<section class="card">
-  <div class="row"><h2>Ready to ship <small class="muted">${readyToShip.length} confirmed, not sent</small></h2></div>
-  ${readyToShip.length ? `<form method="post" action="/courier/send">
-  <table><thead><tr><th><input type="checkbox" data-check-all="order_id" checked aria-label="Select all"></th><th>Invoice</th><th>Customer</th><th>Phone</th><th>Address</th><th class="r">COD</th></tr></thead><tbody>
-  ${readyToShip.map((o) => `<tr><td><input type="checkbox" name="order_id" value="${o.id}" checked></td><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td>
-  <td>${esc(o.customer_name)}</td><td>${esc(o.customer_phone)}</td><td><small>${esc(o.customer_address)}</small></td><td class="r">${tk(o.total - o.paid)}</td></tr>`).join('')}
-  </tbody></table>
-  <button class="btn" style="margin-top:10px" ${configured ? '' : 'disabled title="Connect Steadfast first"'}>Send selected to Steadfast</button>
-  </form>` : '<p class="muted">Nothing waiting. Mark orders as <b>confirmed</b> and they appear here.</p>'}
-</section>
-
-<section class="card">
-  <div class="row"><h2>With courier <small class="muted">${inFlight.length} parcels</small></h2>
-  <form method="post" action="/courier/sync" class="inline"><button class="btn ghost sm" ${configured ? '' : 'disabled'}>Sync statuses now</button></form></div>
-  ${inFlight.length ? `<table><thead><tr><th>Invoice</th><th>Customer</th><th>Consignment</th><th>Tracking</th><th>Steadfast status</th><th class="r">COD</th><th>Updated</th></tr></thead><tbody>
-  ${inFlight.map((o) => `<tr><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td><td>${esc(o.customer_name)}</td><td>${esc(o.consignment_id)}</td>
-  <td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : '-'}</td>
-  <td>${badge(o.status)} <small>${esc(label(o.courier_status || ''))}</small></td><td class="r">${tk(o.total - o.paid)}</td><td><small>${fmtDate(o.updated_at)}</small></td></tr>`).join('')}
-  </tbody></table>` : '<p class="muted">No parcels with the courier right now.</p>'}
-</section>`;
+</div>` : ''}`;
 }
 
-export function notFoundPage() {
-  return '<h1>Not found</h1><p><a href="/">Back to dashboard</a></p>';
+// ---------------------------------------------------------------- public tracking
+const TRACK_STEPS = [['pending', 'Order placed'], ['confirmed', 'Confirmed'], ['shipped', 'Handed to courier'], ['in_transit', 'On the way'], ['delivered', 'Delivered']];
+export function trackPage({ order, error, invoice, phone, shop }) {
+  let result = '';
+  if (order) {
+    const idx = { pending: 0, confirmed: 1, shipped: 2, in_transit: 3, on_hold: 3, delivered: 4, partial_delivered: 4 }[order.status];
+    const ended = ['cancelled', 'returned'].includes(order.status);
+    const timeline = order.events.filter((e) => e.kind === 'created' || e.kind === 'status' || (e.kind === 'courier' && /—/.test(e.message) && !/^Sent to/.test(e.message)));
+    result = `<section class="card"><div class="row"><h2>${esc(order.invoice_no)}</h2>${badge(order.status)}</div>
+    ${ended ? `<p class="warn">This order was ${esc(order.status)}. ${shop.phone ? `Please call us at ${esc(shop.phone)} if you have questions.` : 'Please contact us if you have questions.'}</p>`
+      : `<ol class="steps">${TRACK_STEPS.map(([, t], i) => `<li class="${i <= idx ? 'done' : ''}">${t}</li>`).join('')}</ol>`}
+    ${order.status === 'on_hold' ? '<p class="warn">The courier has put this parcel on hold. They or we will contact you shortly.</p>' : ''}
+    <p>Amount to pay on delivery: <b>${tk(order.cod)}</b></p>
+    ${order.tracking_code ? `<p>Courier: Steadfast · Tracking <b>${esc(order.tracking_code)}</b> · <a href="https://steadfast.com.bd/t/${encodeURIComponent(order.tracking_code)}" target="_blank" rel="noopener">Live tracking ↗</a></p>` : ''}
+    ${timeline.length ? `<ul class="events">${timeline.map((e) => `<li><time>${fmtDate(e.created_at)}</time> ${esc(e.kind === 'created' ? 'Order placed' : e.kind === 'status' ? `Status: ${label(e.message.split('→').pop().split('(')[0].trim())}` : e.message.split('—').pop().trim())}</li>`).join('')}</ul>` : ''}
+    </section>`;
+  }
+  return `<div class="track">
+  <div class="track-head">${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="">` : ''}<h1>${esc(shop.name)}</h1><p class="muted">Track your order</p></div>
+  <form method="get" action="/track" class="card">
+    ${error ? `<p class="error">${esc(error)}</p>` : ''}
+    <label>Invoice number <input name="invoice" value="${esc(invoice)}" placeholder="${esc(shop.invoicePrefix || 'GH')}00001" required></label>
+    <label>Your phone number <input name="phone" value="${esc(phone)}" placeholder="01XXXXXXXXX" inputmode="tel" required></label>
+    <button class="btn block">Track</button>
+  </form>
+  ${result}
+  ${shop.phone ? `<p class="muted center">Need help? Call <a href="tel:${esc(shop.phone)}">${esc(shop.phone)}</a></p>` : ''}
+</div>`;
 }
+
+export const notFoundPage = () => '<div class="card empty-state"><h1>Not found</h1><p><a href="/">Back to the dashboard</a></p></div>';
+export const forbiddenPage = () => '<div class="card empty-state"><h1>No access</h1><p>Your role doesn’t allow this page. Ask an admin.</p><p><a href="/">Back to the dashboard</a></p></div>';

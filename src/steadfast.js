@@ -73,22 +73,22 @@ export function mapCourierStatus(s) {
 }
 
 /** Apply a courier status to an order: record it, and move the order status if it maps. */
-export function applyCourierStatus(repo, orderId, courierStatus, message) {
-  repo.setCourierStatus(orderId, courierStatus, message);
+export function applyCourierStatus(repo, orderId, courierStatus, message, charge) {
+  repo.setCourierStatus(orderId, courierStatus, message, charge);
   const mapped = mapCourierStatus(courierStatus);
   if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast' });
 }
 
 /** Push one order to Steadfast. */
-export async function sendOrder(repo, client, orderId) {
+export async function sendOrder(repo, client, orderId, user = null) {
   const o = repo.getOrder(orderId);
   if (!o) throw new Error('Order not found');
   if (o.consignment_id) throw new Error(`Already sent (consignment ${o.consignment_id})`);
   if (['cancelled', 'returned', 'delivered'].includes(o.status)) throw new Error(`Cannot send a ${o.status} order`);
-  if (!client.configured) throw new Error('Steadfast API keys are not set in .env');
+  if (!client.configured) throw new Error('Steadfast is not connected — add the API keys on the Courier page');
   const c = await client.createOrder(o);
-  repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status });
-  repo.setStatus(orderId, 'shipped', { source: 'steadfast' });
+  repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status }, user);
+  repo.setStatus(orderId, 'shipped', { source: 'steadfast', user });
   return c;
 }
 

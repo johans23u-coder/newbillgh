@@ -1,54 +1,90 @@
 # Garnish Hunt Billing
 
-Self-hosted order management and billing for **Garnish Hunt**, built by [etechs](https://etechs.net). Works like EcomDrive, but runs on your own server and talks straight to **Steadfast Courier**.
+Self-hosted order management, billing and courier operations for **Garnish Hunt**, built by [etechs](https://etechs.net).
+It's an EcomDrive-style back office that runs on your own server and connects directly to **Steadfast Courier**.
 
 ## Features
 
-- **Orders**: customer, BD mobile validation (01XXXXXXXXX, +880 accepted), multiple items, delivery charge, discount, advance payment, auto COD amount
-- **Invoices**: numbered (`GH00001`…), printable in A4 from the browser
-- **Products & stock**: stock comes off when an order is placed and goes back on cancel or return
-- **Steadfast**:
-  - one-click "Send to Steadfast" (creates the consignment, saves the consignment ID and tracking code)
-  - automatic status updates through the **webhook**, plus a **poll** every 30 min as a backup
-  - Steadfast statuses map onto order statuses (`delivered`, `partial_delivered`, `cancelled → returned`, `hold → on_hold`, everything in progress → `in_transit`)
-- **Dashboard**: today's orders, pending / to ship / with courier, COD still to collect, delivered value, low stock
-- **Search & filter** by name, phone, invoice or consignment, plus **CSV export** that opens in Excel
-- **Courier management page**: Steadfast keys, connection test, webhook URL and token, bulk send, sync now
-- Full history log per order
-- Admin login (rate-limited), session cookies, cross-site request protection
+### Orders
+- Fast order entry: type the phone number and returning customers fill in automatically, with their order history and return rate shown
+- Inside/outside Dhaka delivery pricing, discounts, advance payment (bKash/Nagad), live COD total
+- Order sources (Facebook, Instagram, Website, WhatsApp…), courier note, internal staff note
+- Edit orders until they're handed to the courier, with stock adjusted automatically
+- Duplicate an order, add notes to its history, full audit trail showing who did what
+- Status tabs, search (name, phone, invoice, tracking), source and date filters
+- **Bulk actions:** confirm, send to Steadfast, print invoices, print shipping labels, mark COD received, cancel
 
-**No npm dependencies.** It uses Node's built-in SQLite and HTTP, so there's nothing to `npm install`.
+### Printing
+- A4 invoices with logo and custom footer, several invoices per print job (one per page)
+- Shipping labels, two per row, showing the COD amount in large print
+
+### Courier (Steadfast)
+- Connect from the **Courier** page: API keys, connection test, webhook URL and token with copy buttons
+- Send one order or many at once. Statuses update automatically through the webhook, with polling as a backup
+- Steadfast's delivery fee is recorded per parcel for accurate profit
+- **COD reconciliation:** see delivered orders whose cash hasn't arrived from Steadfast yet and mark them received
+
+### Customers
+- A profile for every phone number: orders, delivered, returned, total spent, return-risk badge
+- Notes, plus **blocking** of fake or repeat-refusal customers (new orders need an explicit override)
+- Filters for repeat buyers, customers with returns, and blocked customers
+
+### Products & stock
+- SKU, category, selling price, cost price, margin %, stock value
+- Quick stock adjust (+10 / −2), low-stock warnings on the dashboard
+
+### Reports
+- Date presets or a custom range: orders, gross sales, average order value, delivered, returned, **delivery success rate**
+- Daily sales chart, top products with margin, performance by source and by staff
+- **Gross profit:** product sales − cost − discounts + delivery charged − Steadfast fees
+- CSV export that opens in Excel, protected against formula injection
+
+### Team & security
+- Staff accounts with roles: **admin** (everything), **manager** (orders, products, reports, COD), **staff** (orders and courier only)
+- Hashed passwords (scrypt), login rate limiting, sessions you can revoke, cross-site request protection
+- Disabling a user signs them out instantly. The last admin can't be removed
+
+### For customers
+- Public **order tracking page** (`/track`): the customer enters their invoice number and phone number to see a progress timeline and the Steadfast tracking link. Internal details stay hidden
+
+### Integrations
+- **Website/app API** with API keys: create orders by SKU, list products, check order status
+- Database **backup download** from Settings
+
+### Tech
+- Node.js 22+, built-in SQLite, **zero npm dependencies**
+- Existing databases upgrade automatically on start
+- 17 automated tests covering every module
 
 ## Requirements
 
-- Node.js **22.5 or newer** (`node --version`)
+Node.js **22.5 or newer** (`node --version`).
 
 ## Run locally
 
 ```bash
-cp .env.example .env      # then set ADMIN_PASSWORD
-npm start                 # http://127.0.0.1:3000
-npm test                  # runs the test suite against a mock Steadfast
+cp .env.example .env
+npm start            # http://127.0.0.1:3000 → create your admin on the setup screen
+npm test
 ```
 
 ## Deploy on the Contabo VPS
 
 ```bash
-# 1. Node 22
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs
+# 1. Node 22, nginx, certbot
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs nginx certbot python3-certbot-nginx
 
 # 2. App
 sudo useradd -r -s /usr/sbin/nologin garnish
 sudo git clone https://github.com/johans23u-coder/newbillgh /opt/garnish-billing
 cd /opt/garnish-billing
-sudo cp .env.example .env && sudo nano .env       # set password, shop details, Steadfast keys, COOKIE_SECURE=1
-sudo mkdir -p data && sudo chown -R garnish:garnish /opt/garnish-billing
-sudo chmod 600 .env
+sudo cp .env.example .env && sudo nano .env     # set COOKIE_SECURE=1 (shop details can be set later in Settings)
+sudo mkdir -p data && sudo chown -R garnish:garnish /opt/garnish-billing && sudo chmod 600 .env
 
 # 3. Service
 sudo cp deploy/garnish-billing.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now garnish-billing
-sudo journalctl -u garnish-billing -f              # logs
 
 # 4. nginx + HTTPS
 sudo cp deploy/nginx.conf /etc/nginx/sites-available/garnish-billing   # edit server_name
@@ -57,42 +93,76 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d billing.yourdomain.com
 ```
 
-**Update later:** `cd /opt/garnish-billing && sudo -u garnish git pull && sudo systemctl restart garnish-billing`
+Then open `https://billing.yourdomain.com` **straight away** and create the admin account on the setup screen. Alternatively, set `ADMIN_PASSWORD` in `.env` before starting.
 
-**Backup:** copy `data/billing.db` (for example, a nightly cron job with `sqlite3 data/billing.db ".backup backup-$(date +%F).db"`).
+**Update:** `cd /opt/garnish-billing && sudo -u garnish git pull && sudo systemctl restart garnish-billing`. The database upgrades itself.
 
-## Steadfast setup (Courier page)
+**Logs:** `sudo journalctl -u garnish-billing -f`
 
-Everything is done from **Courier** in the top menu. You don't need to edit `.env` for this.
+**Backups:** Settings → *Download backup*, or a nightly cron job: `sqlite3 /opt/garnish-billing/data/billing.db ".backup /root/backups/billing-$(date +%F).db"`
 
-1. Steadfast merchant panel → **API** → copy the **API Key** and **Secret Key**.
-2. In the app's **Courier** page, paste both and click **Save settings**, then **Test connection**. You should see *Connected to Steadfast ✓* with your balance.
-3. Click **Generate token**. Copy the **Callback URL** and **Auth token** shown there into Steadfast's webhook settings. The callback URL must be `https://`, so set up the domain and certificate first.
-4. Pick the auto-sync interval (default 30 min). This is the backup if a webhook is missed.
+## First-time setup checklist
 
-The Courier page also lets you:
-- **Send selected to Steadfast**: send every confirmed, unsent order in one click
-- **Sync statuses now**: check all parcels with the courier immediately
-- see every parcel with the courier: consignment, tracking link, Steadfast status, COD
+1. **Settings → General:** shop name, phone, address, logo, invoice footer, delivery charges, order sources
+2. **Settings → Users:** add your team with the right roles
+3. **Products:** add products with SKU, price, cost and stock
+4. **Courier:** paste the Steadfast API key and secret key, click **Test connection**, then **Generate token** and copy the callback URL and token into Steadfast's webhook settings
+5. Create a test order and send it to Steadfast to check it end to end
 
-Keys saved on the page override any `STEADFAST_*` values in `.env`. **Remove saved keys** falls back to `.env`. Keys are stored in `data/billing.db`, so keep that file private and backed up.
+## Daily workflow
 
-> Built against Steadfast's v1 API (`portal.packzy.com/api/v1`: `create_order`, `status_by_cid`, webhook `delivery_status` / `tracking_update`). Before going live, send one real test parcel and confirm it shows up correctly in the Steadfast panel.
+1. New orders come in (staff enter them, or the website sends them through the API) and arrive as **pending**
+2. Call the customer, then **Mark confirmed**. The dashboard flags pending orders older than 24 hours
+3. **Courier → Send selected to Steadfast**, then **Orders → Print shipping labels**
+4. Steadfast updates the status automatically: in transit → delivered / returned
+5. When Steadfast pays out, go to **Orders → COD due**, select the orders and **Mark COD received**
 
-## Order flow
+## Website API
 
-`pending` → (call the customer) → `confirmed` → **Send to Steadfast** → `shipped` → `in_transit` → `delivered` / `partial_delivered` / `returned`
-Cancel any time before shipping and the stock goes back automatically.
+Create a key in **Settings → Website API**. Send it as `X-API-Key: ghk_…` (or `Authorization: Bearer ghk_…`).
+
+```http
+POST /api/v1/orders
+Content-Type: application/json
+
+{
+  "customer_name": "Rahim",
+  "customer_phone": "01712345678",
+  "customer_address": "House 5, Road 2, Mirpur 10, Dhaka",
+  "delivery_zone": "inside",          // or "outside"; sets the delivery charge from Settings
+  "items": [{ "sku": "GH-001", "qty": 2 }],
+  "paid": 0,                          // advance paid, optional
+  "discount": 0,                      // optional
+  "note": "Call first",               // shown to the courier, optional
+  "source": "Website"                 // optional, defaults to the key name
+}
+```
+
+Response `201`: `{ "order": { "invoice_no": "GH00042", "total": 1360, "cod_amount": 1360, "status": "pending", … } }`
+Validation problems (stock, phone, unknown SKU, blocked customer) return `422 { "error": "…" }`.
+
+- `GET /api/v1/products` lists active products with SKU, price and stock
+- `GET /api/v1/orders/{invoice_no}` returns status, totals and tracking code
+
+Limit: 120 requests per minute per key.
+
+## Steadfast notes
+
+Built against Steadfast's v1 API (`portal.packzy.com/api/v1`: `create_order`, `status_by_cid`, `get_balance`, webhook `delivery_status` / `tracking_update`).
+Status mapping: `delivered` → delivered, `partial_delivered` → partial delivered, `cancelled` → returned (stock goes back), `hold` → on hold, everything else in progress → in transit.
+Before going live, send one real test parcel and confirm it appears correctly in the Steadfast panel.
 
 ## Project layout
 
 ```
 src/server.js      entry point
-src/app.js         HTTP routes, auth, webhook
-src/db.js          SQLite schema + data functions
-src/steadfast.js   Steadfast API client, status mapping, poller
+src/app.js         routes, permissions, webhook, API
+src/db.js          SQLite schema, migrations, data functions, reports
+src/auth.js        roles, password hashing
+src/steadfast.js   Steadfast client, status mapping, poller
 src/views.js       HTML pages
-public/            CSS + order-form script
+src/config.js      .env loading
+public/            CSS and browser script
 test/              node:test suite (mock Steadfast)
-deploy/            systemd + nginx configs
+deploy/            systemd and nginx configs
 ```
