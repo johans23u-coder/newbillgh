@@ -43,6 +43,9 @@ export function install(ctx) {
   const { on, db, repo, page, send, redirect, formBody, attempt, back, UserError, tz } = ctx;
   db.exec(SCHEMA);
   const q = (sql) => db.prepare(sql);
+  for (const [col, ddl] of [['lot_no', 'TEXT'], ['expiry', 'TEXT']]) {
+    if (!q('PRAGMA table_info(purchase_items)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE purchase_items ADD COLUMN ${col} ${ddl}`);
+  }
   const today = () => new Date(Date.now() + Number(tz.match(/-?\d+/)[0]) * 3600e3).toISOString().slice(0, 10);
   const monthStart = () => `${today().slice(0, 8)}01`;
 
@@ -71,6 +74,7 @@ export function install(ctx) {
         let supplierId = Number(d.supplier_id) || null;
         if (!supplierId && String(d.new_supplier || '').trim()) supplierId = P.saveSupplier({ name: d.new_supplier, phone: d.new_supplier_phone });
         if (!supplierId || !P.supplier(supplierId)) throw new UserError('Choose a supplier (or type a new supplier name)');
+        if (!P.supplier(supplierId).active) throw new UserError(`${P.supplier(supplierId).name} is inactive — activate the supplier first`);
         const date = isDate(d.date) ? d.date : today();
         const lines = [];
         for (const it of d.items || []) {
@@ -80,7 +84,9 @@ export function install(ctx) {
           if (!p) throw new UserError('Choose a product on every line');
           if (qty <= 0) throw new UserError(`${p.name}: quantity must be at least 1`);
           if (cost < 0) throw new UserError(`${p.name}: cost can't be negative`);
-          lines.push({ p, qty, cost });
+          const expiry = String(it.expiry || '').trim();
+          if (expiry && !isDate(expiry)) throw new UserError(`${p.name}: expiry date is not valid`);
+          lines.push({ p, qty, cost, lot_no: String(it.lot_no || '').trim().slice(0, 60), expiry });
         }
         if (!lines.length) throw new UserError('Add at least one product');
         const subtotal = lines.reduce((t, l) => t + l.qty * l.cost, 0);
@@ -93,14 +99,16 @@ export function install(ctx) {
         const ref = `PO-${String(id).padStart(4, '0')}`;
         // landed cost: spread shipping minus discount over the units by value
         const factor = subtotal ? (subtotal - discount + shipping) / subtotal : 1;
-        for (const { p, qty, cost } of lines) {
-          q('INSERT INTO purchase_items (purchase_id, product_id, name, qty, cost) VALUES (?,?,?,?,?)').run(id, p.id, p.name, qty, cost);
+        const at = `${date} ${new Date().toISOString().slice(11, 19)}`;
+        for (const { p, qty, cost, lot_no, expiry } of lines) {
+          const itemId = Number(q('INSERT INTO purchase_items (purchase_id, product_id, name, qty, cost, lot_no, expiry) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, qty, cost, lot_no || null, expiry || null).lastInsertRowid);
           const fresh = repo.getProduct(p.id);
           const landed = Math.round(cost * factor);
           const oldUnits = Math.max(0, fresh.stock);
           const avg = oldUnits + qty ? Math.round((oldUnits * (fresh.cost || landed) + qty * landed) / (oldUnits + qty)) : landed;
           q('UPDATE products SET cost = ? WHERE id = ?').run(avg, p.id);
-          repo.moveStock(p.id, qty, 'Purchase received', { refType: 'purchase', refId: id, note: ref, user });
+          repo.moveStock(p.id, qty, 'Purchase received', { refType: 'purchase', refId: id, note: lot_no ? `${ref} · Lot ${lot_no}` : ref, user });
+          repo.addLot({ product_id: p.id, lot_no, expiry, supplier_id: supplierId, purchase_id: id, purchase_item_id: itemId, qty, cost: landed, received_at: at });
         }
         if (paid) P.addPayment({ supplier_id: supplierId, purchase_id: id, amount: paid, method: d.method, date, note: `Paid with ${ref}` }, user);
         return id;
@@ -115,6 +123,9 @@ export function install(ctx) {
           const prod = it.product_id && repo.getProduct(it.product_id);
           if (prod && prod.stock < it.qty) throw new UserError(`Can't delete: only ${prod.stock} × ${prod.name} left in stock (purchase added ${it.qty})`);
         }
+        const used = q('SELECT COUNT(*) AS n FROM lot_allocations a JOIN lots l ON l.id = a.lot_id WHERE l.purchase_id = ?').get(id).n;
+        if (used) throw new UserError(`Can't delete: units from this purchase's lots are already in customer orders`);
+        q('DELETE FROM lots WHERE purchase_id = ?').run(id);
         for (const it of q('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id)) {
           if (it.product_id) repo.moveStock(it.product_id, -it.qty, 'Purchase deleted', { refType: 'purchase', refId: id, note: ref, user });
         }
@@ -183,6 +194,8 @@ export function install(ctx) {
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
   const balanceCell = (b) => (b > 0 ? `<b class="error-text">${tk(b)} due</b>` : b < 0 ? `<b class="ok-text">${tk(-b)} credit</b>` : '<span class="muted">settled</span>');
   const payState = (p) => (p.paid >= p.total ? '<span class="badge s-delivered">paid</span>' : p.paid > 0 ? '<span class="badge s-on_hold">partly paid</span>' : '<span class="badge s-cancelled">unpaid</span>');
+  const activeToggle = (s) => `<form method="post" action="/purchases/suppliers/${s.id}/active" class="inline toggle-form"><input type="hidden" name="active" value="${s.active ? '0' : '1'}">
+    <button class="switch ${s.active ? 'on' : ''}" title="${s.active ? 'Click to deactivate' : 'Click to activate'}" aria-label="${s.active ? 'Deactivate' : 'Activate'} ${esc(s.name)}"><i></i><span>${s.active ? 'Active' : 'Inactive'}</span></button></form>`;
   const methodOpts = (sel) => METHODS.map((m) => `<option ${m === sel ? 'selected' : ''}>${m}</option>`).join('');
   const purchaseTable = (rows) => (rows.length ? `<table><thead><tr><th>Ref</th><th>Date</th><th>Supplier</th><th class="r">Items</th><th class="r">Total</th><th class="r">Paid</th><th>Status</th></tr></thead><tbody>
     ${rows.map((p) => `<tr><td><a href="/purchases/${p.id}"><b>PO-${String(p.id).padStart(4, '0')}</b></a>${p.ref_no ? `<br><small class="muted">${esc(p.ref_no)}</small>` : ''}</td><td>${esc(p.date)}</td>
@@ -238,11 +251,13 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <label>Supplier invoice / memo no. <input name="ref_no" value="${esc(v.ref_no)}"></label>
 </section>
 <section class="card"><h2>Products received</h2>
-  <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
-  <template id="p-row"><tr><td><select name="product_id"><option value="">Choose…</option>${opts}</select></td><td><input type="number" name="qty" min="1" value="1"></td>
+  <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no.</th><th class="w-exp">Expiry</th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
+  <template id="p-row"><tr><td><select name="product_id"><option value="">Choose…</option>${opts}</select></td>
+    <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off"></td><td><input type="date" name="expiry"></td>
+    <td><input type="number" name="qty" min="1" value="1"></td>
     <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <button type="button" class="btn ghost sm" id="p-add">+ Add product</button>
-  <p class="muted">Stock goes up as soon as you save. Product cost updates to the weighted average, including shipping and discount.</p>
+  <p class="muted">Stock goes up as soon as you save. Product cost updates to the weighted average, including shipping and discount. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
 </section></div>
 <div><section class="card sticky"><h2>Payment</h2>
   <div class="grid2"><label>Discount <input type="number" name="discount" min="0" value="${esc(v.discount ?? 0)}"></label><label>Shipping / carriage <input type="number" name="shipping" min="0" value="${esc(v.shipping ?? 0)}"></label></div>
@@ -257,8 +272,8 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   on('POST', '/purchases', async (req, res) => {
     const b = await formBody(req);
     const values = Object.fromEntries(b);
-    const pids = b.getAll('product_id'); const qtys = b.getAll('qty'); const costs = b.getAll('cost');
-    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], cost: costs[i] }));
+    const pids = b.getAll('product_id'); const qtys = b.getAll('qty'); const costs = b.getAll('cost'); const lotNos = b.getAll('lot_no'); const exps = b.getAll('expiry');
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], cost: costs[i], lot_no: lotNos[i] || '', expiry: exps[i] || '' }));
     try {
       const id = P.createPurchase(values, req.user);
       redirect(res, `/purchases/${id}`, { type: 'ok', text: `Purchase saved — stock added` });
@@ -286,12 +301,12 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
     page(req, res, p.ref, `${tabs('list')}
 <div class="row"><h2>${p.ref} ${payState(p)}</h2><small class="muted">${esc(p.date)} · by ${esc(p.created_by || '—')}</small></div>
 <div class="grid2 wide-left">
-<section class="card flush"><table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Amount</th></tr></thead><tbody>
-${p.items.map((i) => `<tr><td>${i.product_id ? `<a href="/inventory/ledger?product=${i.product_id}">${esc(i.name)}</a>` : esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.cost)}</td><td class="r">${tk(i.qty * i.cost)}</td></tr>`).join('')}
-</tbody><tfoot><tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(p.subtotal)}</td></tr>
-${p.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk(p.discount)}</td></tr>` : ''}${p.shipping ? `<tr><td colspan="3" class="r">Shipping</td><td class="r">${tk(p.shipping)}</td></tr>` : ''}
-<tr class="due"><td colspan="3" class="r"><b>Total</b></td><td class="r"><b>${tk(p.total)}</b></td></tr>
-<tr><td colspan="3" class="r">Paid</td><td class="r">${tk(p.paid)}</td></tr><tr><td colspan="3" class="r"><b>Due</b></td><td class="r"><b class="${due > 0 ? 'error-text' : 'ok-text'}">${tk(Math.max(0, due))}</b></td></tr></tfoot></table></section>
+<section class="card flush"><table><thead><tr><th>Product</th><th>Lot / batch</th><th>Expiry</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Amount</th></tr></thead><tbody>
+${p.items.map((i) => `<tr><td>${i.product_id ? `<a href="/inventory/ledger?product=${i.product_id}">${esc(i.name)}</a>` : esc(i.name)}</td><td>${i.lot_no ? `<a href="/inventory/lots?product=${i.product_id}">${esc(i.lot_no)}</a>` : '<span class="muted">—</span>'}</td><td>${i.expiry ? esc(i.expiry) : '<span class="muted">—</span>'}</td><td class="r">${i.qty}</td><td class="r">${tk(i.cost)}</td><td class="r">${tk(i.qty * i.cost)}</td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="5" class="r">Subtotal</td><td class="r">${tk(p.subtotal)}</td></tr>
+${p.discount ? `<tr><td colspan="5" class="r">Discount</td><td class="r">−${tk(p.discount)}</td></tr>` : ''}${p.shipping ? `<tr><td colspan="5" class="r">Shipping</td><td class="r">${tk(p.shipping)}</td></tr>` : ''}
+<tr class="due"><td colspan="5" class="r"><b>Total</b></td><td class="r"><b>${tk(p.total)}</b></td></tr>
+<tr><td colspan="5" class="r">Paid</td><td class="r">${tk(p.paid)}</td></tr><tr><td colspan="5" class="r"><b>Due</b></td><td class="r"><b class="${due > 0 ? 'error-text' : 'ok-text'}">${tk(Math.max(0, due))}</b></td></tr></tfoot></table></section>
 <div>
 <section class="card"><h2>Supplier</h2><p><a href="/purchases/suppliers/${p.supplier_id}"><b>${esc(p.supplier)}</b></a>${p.ref_no ? `<br><small class="muted">Memo ${esc(p.ref_no)}</small>` : ''}</p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}</section>
 <section class="card"><h2>Payments</h2>${p.payments.length ? `<ul class="events">${p.payments.map((x) => `<li><time>${esc(x.date)}</time> <b>${tk(x.amount)}</b> ${esc(x.method || '')}${x.note ? ` <small class="muted">${esc(x.note)}</small>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No payments yet.</p>'}
@@ -310,9 +325,11 @@ ${ctx.can(req.user, 'admin') ? `<form method="post" action="/purchases/${p.id}/d
     const sups = P.suppliers({ includeInactive: true });
     page(req, res, 'Suppliers', `${tabs('suppliers')}
 <div class="grid2 wide-left">
-<section class="card flush">${sups.length ? `<table><thead><tr><th>Supplier</th><th>Phone</th><th class="r">Purchased</th><th class="r">Balance</th><th>Last purchase</th></tr></thead><tbody>
-${sups.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td><a href="/purchases/suppliers/${s.id}"><b>${esc(s.name)}</b></a></td><td>${esc(s.phone || '')}</td><td class="r">${tk(s.purchased)}</td><td class="r">${balanceCell(s.balance)}</td><td><small>${esc(s.last_purchase || '—')}</small></td></tr>`).join('')}
-</tbody><tfoot><tr><td colspan="3" class="r"><b>Total due</b></td><td class="r">${balanceCell(sups.reduce((a, s) => a + Math.max(0, s.balance), 0))}</td><td></td></tr></tfoot></table>` : '<p class="muted empty">No suppliers yet.</p>'}</section>
+<section class="card flush">${sups.length ? `<table><thead><tr><th>Supplier</th><th>Phone</th><th class="r">Purchased</th><th class="r">Balance</th><th>Last purchase</th><th>Status</th></tr></thead><tbody>
+${sups.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td><a href="/purchases/suppliers/${s.id}"><b>${esc(s.name)}</b></a></td><td>${esc(s.phone || '')}</td><td class="r">${tk(s.purchased)}</td><td class="r">${balanceCell(s.balance)}</td><td><small>${esc(s.last_purchase || '—')}</small></td>
+<td>${activeToggle(s)}</td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="3" class="r"><b>Total due</b></td><td class="r">${balanceCell(sups.reduce((a, s) => a + Math.max(0, s.balance), 0))}</td><td colspan="2"></td></tr></tfoot></table>
+<p class="muted pad">Inactive suppliers are hidden when you make a new purchase. Their history and dues stay.</p>` : '<p class="muted empty">No suppliers yet.</p>'}</section>
 <section class="card"><h2>Add supplier</h2><form method="post" action="/purchases/suppliers">
   <label>Name <input name="name" required></label><label>Phone <input name="phone"></label><label>Address <input name="address"></label>
   <label>Opening balance <small class="muted">(what you already owe them; negative = they owe you / advance)</small><input type="number" name="opening_balance" value="0"></label>
@@ -329,7 +346,7 @@ ${sups.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td><a href="/purchase
     if (!s) return page(req, res, 'Not found', '<div class="card empty-state"><h1>Not found</h1></div>', { status: 404 });
     const rows = P.ledger(id);
     page(req, res, s.name, `${tabs('suppliers')}
-<div class="row"><h2>${esc(s.name)} ${s.active ? '' : '<span class="badge">inactive</span>'}</h2><a class="btn" href="/purchases/new?supplier=${s.id}">+ New purchase</a></div>
+<div class="row"><h2>${esc(s.name)} ${s.active ? '' : '<span class="badge">inactive</span>'}</h2><div class="actions">${activeToggle(s)}${s.active ? `<a class="btn" href="/purchases/new?supplier=${s.id}">+ New purchase</a>` : ''}</div></div>
 ${C.kpis([{ label: 'Balance', html: balanceCell(s.balance) }, { label: 'Total purchased', value: rows.reduce((a, r) => a + r.debit, 0), money: true }, { label: 'Total paid', value: rows.reduce((a, r) => a + r.credit, 0), money: true }])}
 <div class="grid2 wide-left">
 <section class="card flush"><h2 class="pad">Supplier ledger</h2><table><thead><tr><th>Date</th><th>Type</th><th>Ref</th><th class="r">Purchase</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead><tbody>
@@ -352,6 +369,15 @@ ${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}${r.note ? `<br>
   on('POST', '/purchases/suppliers/:id', async (req, res, { id }) => {
     const b = await formBody(req);
     await attempt(res, `/purchases/suppliers/${id}`, () => { P.saveSupplier({ ...Object.fromEntries(b), id, active: b.get('active') === '1' }); redirect(res, `/purchases/suppliers/${id}`, { type: 'ok', text: 'Saved' }); });
+  }, { perm: 'purchases' });
+
+  on('POST', '/purchases/suppliers/:id/active', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const s = P.supplier(id);
+    if (!s) return redirect(res, '/purchases/suppliers', { type: 'error', text: 'Supplier not found' });
+    const active = b.get('active') === '1';
+    q('UPDATE suppliers SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+    redirect(res, back(req, '/purchases/suppliers'), { type: 'ok', text: `${s.name} ${active ? 'activated' : 'deactivated'}` });
   }, { perm: 'purchases' });
 
   on('POST', '/purchases/suppliers/:id/pay', async (req, res, { id }) => {

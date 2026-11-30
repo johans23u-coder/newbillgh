@@ -262,7 +262,7 @@ describe('main app', () => {
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getProduct(gb.id).stock, 8, 'confirming takes stock');
     assert.equal((await admin.post(`/orders/${id}/send`)).status, 303);
-    assert.deepEqual(sent.at(-1), { invoice: o.invoice_no, recipient_name: 'Rahim <script>', recipient_phone: '01712345678', recipient_address: 'Mirpur 10, Dhaka', cod_amount: 1430, note: 'Call first' });
+    assert.deepEqual(sent.at(-1), { invoice: o.invoice_no, recipient_name: 'Rahim <script>', recipient_phone: '01712345678', recipient_address: 'Mirpur 10, Dhaka', cod_amount: 1430, note: 'Call first', item_description: 'Garnish Box ×2; Herb Pack ×1' });
     o = app.repo.getOrder(id);
     assert.equal(o.status, 'shipped');
     assert.ok(o.consignment_id);

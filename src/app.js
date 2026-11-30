@@ -14,6 +14,7 @@ import * as purchases from './purchases.js';
 import * as hrm from './hrm.js';
 import * as reports from './reports.js';
 import * as notify from './notify.js';
+import * as risk from './risk.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -271,7 +272,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: repo.listProducts(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: repo.listProducts().map((p) => ({ ...p, next_lot: repo.nextLot(p.id) })), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -569,8 +570,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const editId = Number(sp.get('edit'));
     const search = (sp.get('q') || '').trim();
-    page(req, res, 'Products', V.productsPage({ products: repo.listProducts({ search }), edit: editId ? repo.getProduct(editId) : null,
-      categories: repo.productCategories(), search, user: req.user, lowStock: S().lowStock }), { active: 'products' });
+    const sort = sp.get('sort') || '';
+    page(req, res, 'Products', V.productsPage({ products: repo.listProducts({ search, sort }), edit: editId ? repo.getProduct(editId) : null,
+      categories: repo.productCategories(), search, sort, user: req.user, lowStock: S().lowStock }), { active: 'products' });
   }, { perm: 'products' });
 
   on('POST', '/products', async (req, res) => {
@@ -723,7 +725,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('POST', '/users', async (req, res) => {
     const b = await formBody(req);
     try {
-      repo.createUser({ name: b.get('name'), username: b.get('username'), password: b.get('password'), role: b.get('role') });
+      repo.createUser({ name: b.get('name'), username: b.get('username'), password: b.get('password'), role: b.get('role'), perms: b.has('perms_set') ? b.getAll('perm') : undefined });
       redirect(res, '/users', { type: 'ok', text: `Added ${b.get('name')}` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -736,7 +738,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     try {
       const active = b.get('active') === '1';
       if (id === req.user.id && !active) throw new UserError('You can’t disable your own account');
-      repo.updateUser(id, { name: b.get('name'), role: b.get('role'), active });
+      repo.updateUser(id, { name: b.get('name'), role: b.get('role'), active, perms: b.has('perms_set') ? b.getAll('perm') : undefined });
       if (b.get('password')) {
         repo.setPassword(id, b.get('password'));
         repo.deleteUserSessions(id, id === req.user.id ? req.cookies.sid : undefined);
@@ -775,6 +777,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       panelUrl: S().panelUrl,
       readyToShip: repo.ordersReadyToShip(),
       inFlight: repo.ordersWithCourier(),
+      riskCard: can(req.user, 'admin') ? ctx.riskCard?.() : '',
       user: req.user,
       ...extra,
     }), { status, active: 'courier' });
@@ -916,9 +919,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // Each module adds its own tables, pages and routes. Hooks let them react to app events.
   const hooks = { request: [], orderCreated: [], orderEdited: [], stop: [], start: [] };
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
-  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto,
+  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
-  for (const m of [inventory, purchases, hrm, reports, notify]) m.install(ctx);
+  for (const m of [inventory, purchases, hrm, reports, notify, risk]) m.install(ctx);
 
   // ================================================================ request handling
   async function handle(req, res) {

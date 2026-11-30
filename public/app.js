@@ -12,21 +12,23 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const num = (name) => Number(form.elements[name]?.value) || 0;
   const dc = form.elements.delivery_charge;
   const zone = form.elements.delivery_zone;
+  let catalog = [];
+  try { catalog = JSON.parse(document.getElementById('catalog')?.textContent || '[]'); } catch { /* ignore */ }
+  const byId = new Map(catalog.map((p) => [String(p.id), p]));
+  const escH = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function recalc() {
     let subtotal = 0;
     $$('tr', tbody).forEach((tr) => {
-      const opt = $('select', tr).selectedOptions[0];
-      const qtyInput = tr.querySelector('[name="qty"]');
-      const price = Number(opt?.dataset.price || 0);
-      const qty = Number(qtyInput.value) || 0;
-      const stock = opt?.dataset.stock;
-      const sameQty = $$('tr', tbody).filter((r) => $('select', r).value && $('select', r).value === $('select', tr).value)
-        .reduce((t, r) => t + (Number(r.querySelector('[name="qty"]').value) || 0), 0);
-      tr.classList.toggle('over', stock !== undefined && sameQty > Number(stock));
+      const p = byId.get(tr.querySelector('[name="product_id"]').value);
+      const qty = Number(tr.querySelector('[name="qty"]').value) || 0;
+      const price = p ? p.price : 0;
+      tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
     });
+    const empty = document.getElementById('items-empty');
+    if (empty) empty.hidden = tbody.children.length > 0;
     const warn = document.getElementById('stock-warn');
     if (warn) warn.hidden = !$$('tr.over', tbody).length;
     const total = Math.max(0, subtotal + num('delivery_charge') - num('discount'));
@@ -36,26 +38,84 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   }
 
   function addRow(item) {
+    const p = byId.get(String(item.product_id));
+    if (!p) return null;
+    const existing = $$('tr', tbody).find((r) => r.querySelector('[name="product_id"]').value === String(p.id));
+    if (existing) { // same product again → just add to its quantity
+      const q = existing.querySelector('[name="qty"]'); q.value = (Number(q.value) || 0) + (Number(item.qty) || 1);
+      existing.classList.remove('flash-row'); void existing.offsetWidth; existing.classList.add('flash-row');
+      recalc(); return existing;
+    }
     tbody.appendChild(tpl.content.cloneNode(true));
     const tr = tbody.lastElementChild;
-    if (item) {
-      $('select', tr).value = String(item.product_id || '');
-      tr.querySelector('[name="qty"]').value = item.qty || 1;
-    }
+    tr.querySelector('[name="product_id"]').value = p.id;
+    tr.querySelector('[name="qty"]').value = item.qty || 1;
+    $('.it-img', tr).innerHTML = p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`;
+    $('.it-name', tr).textContent = p.name;
+    $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${fmt(p.price)} · ${p.stock} in stock`;
+    $('.it-lot', tr).textContent = p.lot;
+    tr.classList.add('row-in');
     recalc();
     return tr;
   }
 
   let items = [];
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
-  if (items.length) items.forEach(addRow); else addRow();
+  items.forEach(addRow);
+  recalc();
 
-  $('#add-item').addEventListener('click', () => $('select', addRow()).focus());
   tbody.addEventListener('click', (e) => {
     if (e.target.classList.contains('remove')) {
-      if (tbody.children.length > 1) e.target.closest('tr').remove();
-      recalc();
+      const tr = e.target.closest('tr');
+      tr.classList.add('row-out');
+      setTimeout(() => { tr.remove(); recalc(); }, 180);
     }
+  });
+
+  // ---- product search: any part of name / SKU / category, every word must match
+  const sInput = document.getElementById('psearch-input');
+  const sList = document.getElementById('psearch-list');
+  let hits = []; let active = 0;
+  const norm = (t) => String(t || '').toLowerCase();
+  const mark = (text, words) => {
+    let h = escH(text);
+    for (const w of words) if (w) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'), '<mark>$1</mark>');
+    return h;
+  };
+  function search() {
+    const words = norm(sInput.value).split(/\s+/).filter(Boolean);
+    if (!words.length) { sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
+    hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
+      .sort((a, b) => (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
+      .slice(0, 12);
+    active = 0;
+    sList.innerHTML = hits.length ? hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i}">
+      <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
+      <span class="ps-main"><b>${mark(p.name, words)}</b><small>${p.sku ? `${mark(p.sku, words)} · ` : ''}${p.lot ? `<span class="lot-line">${escH(p.lot)}</span>` : `${p.cat ? escH(p.cat) : ''}`}</small></span>
+      <span class="ps-side"><b>${fmt(p.price)}</b><small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small></span></li>`).join('')
+      : '<li class="ps-none">No product matches. Check the spelling or add it in Inventory.</li>';
+    sList.hidden = false; sInput.setAttribute('aria-expanded', 'true');
+  }
+  const pick = (i) => {
+    const p = hits[i]; if (!p) return;
+    addRow({ product_id: p.id, qty: 1 });
+    sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus();
+  };
+  const setActive = (i) => { active = (i + hits.length) % hits.length; $$('li', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
+  if (sInput) {
+    sInput.addEventListener('input', search);
+    sInput.addEventListener('focus', search);
+    sInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (hits.length) setActive(active + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) setActive(active - 1); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (!sList.hidden) pick(active); }
+      else if (e.key === 'Escape') { sList.hidden = true; }
+    });
+    sList.addEventListener('mousedown', (e) => { const li = e.target.closest('li[data-i]'); if (li) { e.preventDefault(); pick(Number(li.dataset.i)); } });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#psearch')) sList.hidden = true; });
+  }
+  form.addEventListener('submit', (e) => {
+    if (!tbody.children.length) { e.preventDefault(); sInput?.focus(); document.getElementById('items-empty')?.classList.add('shake'); setTimeout(() => document.getElementById('items-empty')?.classList.remove('shake'), 500); }
   });
   zone?.addEventListener('change', () => {
     dc.value = zone.value === 'outside' ? form.dataset.outside : form.dataset.inside;
@@ -88,8 +148,42 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
     } catch { /* offline: ignore */ }
   }
   phone?.addEventListener('blur', lookup);
-  phone?.addEventListener('input', () => { if (phone.value.replace(/\D/g, '').length >= 11) lookup(); });
-  if (phone?.value) lookup();
+  // Courier delivery-risk check (Steadfast history for this number)
+  const riskBox = document.getElementById('risk-box');
+  let lastRisk = '';
+  async function riskCheck(fresh = false) {
+    const p = phone.value.replace(/\D/g, '');
+    if (!riskBox || p.length < 11 || (p === lastRisk && !fresh)) return;
+    lastRisk = p;
+    riskBox.hidden = false;
+    riskBox.className = 'risk-box loading';
+    riskBox.innerHTML = '<span class="spin"></span> Checking courier delivery history…';
+    try {
+      const r = await fetch(`/orders/risk?phone=${encodeURIComponent(phone.value)}${fresh ? '&fresh=1' : ''}`, { headers: { Accept: 'application/json' } });
+      const d = await r.json();
+      if (p !== phone.value.replace(/\D/g, '')) return; // number changed meanwhile
+      if (!d.valid) { riskBox.hidden = true; return; }
+      const c = d.courier; const l = d.local || {};
+      const localLine = l.orders ? `<small>In your shop: ${l.orders} order${l.orders === 1 ? '' : 's'} · ${l.delivered} delivered · ${l.returned} returned</small>` : '<small>New customer in your shop</small>';
+      if (!c) {
+        riskBox.className = 'risk-box none';
+        riskBox.innerHTML = `<div class="rb-head"><b>Courier risk</b><span class="muted">${d.configured ? `couldn’t check — ${d.error || 'no answer'}` : 'not set up — add the Steadfast merchant login on the Courier page'}</span>${d.configured ? '<button type="button" class="link" data-risk-retry>Retry</button>' : ''}</div>${localLine}`;
+        return;
+      }
+      const label = { low: '✓ Low risk', medium: '⚠ Medium risk', high: '⛔ High risk', new: 'No courier history' }[c.level];
+      const pct = c.ratio ?? 0;
+      riskBox.className = `risk-box lvl-${c.level}`;
+      riskBox.innerHTML = `<div class="rb-head"><b>${label}</b><span>${c.total ? `${pct}% delivered` : 'first parcel with Steadfast'}</span><button type="button" class="link" data-risk-retry title="Check again">↻</button></div>
+        <div class="rb-bar" role="img" aria-label="${pct}% delivered"><i style="--w:${pct}%"></i></div>
+        <div class="rb-stats"><span><b>${c.total}</b> parcels</span><span class="ok-text"><b>${c.delivered}</b> delivered</span><span class="error-text"><b>${c.cancelled}</b> cancelled</span>${c.frauds ? `<span class="error-text"><b>${c.frauds}</b> fraud report${c.frauds === 1 ? '' : 's'}</span>` : ''}</div>${localLine}`;
+    } catch {
+      riskBox.className = 'risk-box none'; riskBox.innerHTML = '<div class="rb-head"><b>Courier risk</b><span class="muted">check failed</span><button type="button" class="link" data-risk-retry>Retry</button></div>';
+    }
+  }
+  riskBox?.addEventListener('click', (e) => { if (e.target.closest('[data-risk-retry]')) riskCheck(true); });
+
+  phone?.addEventListener('input', () => { if (phone.value.replace(/\D/g, '').length >= 11) { lookup(); riskCheck(); } });
+  if (phone?.value) { lookup(); riskCheck(); }
 })();
 
 // ---------- bulk selection bar ----------
@@ -445,6 +539,7 @@ document.addEventListener('click', (e) => {
     const tr = tbody.lastElementChild;
     const sel = tr.querySelector('select');
     if (item) { sel.value = String(item.product_id); tr.querySelector('[name="qty"]').value = item.qty || 1; tr.querySelector('[name="cost"]').value = item.cost ?? sel.selectedOptions[0]?.dataset.cost ?? 0; }
+    if (item) { tr.querySelector('[name="lot_no"]').value = item.lot_no || ''; tr.querySelector('[name="expiry"]').value = item.expiry || ''; }
     sel.addEventListener('change', () => { tr.querySelector('[name="cost"]').value = sel.selectedOptions[0]?.dataset.cost || 0; recalc(); });
     recalc();
     return tr;
@@ -542,3 +637,35 @@ document.addEventListener('click', (e) => {
 if (document.body.dataset.autoprint === '1') {
   window.addEventListener('load', () => setTimeout(() => window.print(), 300));
 }
+
+// ---------- selects that submit their form on change (sort, product log) ----------
+document.addEventListener('change', (e) => { if (e.target.matches('select[data-autosubmit]')) e.target.form?.requestSubmit(); });
+
+// ---------- users: feature access follows the chosen role ----------
+$$('[data-role-select]').forEach((sel) => {
+  const fs = sel.form?.querySelector('[data-perms]');
+  if (!fs) return;
+  let defaults = {};
+  try { defaults = JSON.parse(fs.dataset.defaults || '{}'); } catch { /* ignore */ }
+  sel.addEventListener('change', () => {
+    fs.disabled = sel.value === 'admin';
+    const on = defaults[sel.value] || [];
+    $$('input[name="perm"]', fs).forEach((cb) => { cb.checked = on.includes(cb.value); });
+  });
+});
+
+// ---------- thin progress bar while the next page loads ----------
+(() => {
+  if (!document.querySelector('header.top')) return;
+  const bar = document.createElement('div'); bar.id = 'nav-progress'; document.body.appendChild(bar);
+  const go = () => { bar.classList.remove('go'); void bar.offsetWidth; bar.classList.add('go'); };
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute('download')) return;
+    const href = a.getAttribute('href');
+    if (!href || href.startsWith('#') || href.startsWith('javascript') || /\.csv(\?|$)/.test(href) || a.origin !== location.origin) return;
+    go();
+  });
+  document.addEventListener('submit', (e) => { if (!e.defaultPrevented && !e.target.target) go(); });
+  window.addEventListener('pageshow', () => bar.classList.remove('go'));
+})();

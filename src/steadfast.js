@@ -3,6 +3,14 @@ import { shortageText } from './db.js';
 // Steadfast Courier API client + status sync.
 // API docs: Steadfast merchant portal -> API. Base URL: https://portal.packzy.com/api/v1
 
+/** "Herb Pack ×2 (Lot B12, Exp 2027-03-01); Edible Flowers ×1" — sent as the parcel's item description. */
+export function itemDescription(order) {
+  return (order.items || []).map((i) => {
+    const lots = (i.lots || []).map((l) => [l.lot_no ? `Lot ${l.lot_no}` : '', l.expiry ? `Exp ${l.expiry}` : ''].filter(Boolean).join(', ')).filter(Boolean);
+    return `${i.name} ×${i.qty}${lots.length ? ` (${lots.join('; ')})` : ''}`;
+  }).join('; ').slice(0, 500);
+}
+
 export function steadfastClient({ baseUrl, apiKey, secretKey }, fetchImpl = globalThis.fetch) {
   async function call(method, path, body) {
     const res = await fetchImpl(baseUrl + path, {
@@ -38,6 +46,7 @@ export function steadfastClient({ baseUrl, apiKey, secretKey }, fetchImpl = glob
         recipient_address: order.customer_address.slice(0, 250),
         cod_amount: order.total - order.paid,
         note: order.note || '',
+        item_description: itemDescription(order),
       });
       const c = data.consignment;
       if (!c || !c.consignment_id) throw new Error(`Steadfast did not return a consignment: ${data.message || JSON.stringify(data).slice(0, 200)}`);
