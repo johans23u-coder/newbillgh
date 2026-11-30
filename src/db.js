@@ -1,0 +1,827 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { hashPassword, sha256, newToken, ROLES } from './auth.js';
+
+export const STATUSES = [
+  'pending',          // new order, not yet confirmed with the customer
+  'confirmed',        // customer confirmed, ready to pack
+  'shipped',          // handed to Steadfast (consignment created)
+  'in_transit',       // courier is working on it
+  'on_hold',          // courier put it on hold
+  'delivered',
+  'partial_delivered',
+  'returned',         // courier cancelled / returned to merchant
+  'cancelled',        // cancelled by us before shipping
+];
+export const OPEN_STATUSES = ['pending', 'confirmed'];
+export const COURIER_STATUSES = ['shipped', 'in_transit', 'on_hold'];
+// Orders in these statuses have their products taken out of stock.
+// Pending orders do NOT hold stock; confirming needs every product in stock.
+export const HOLD_STATUSES = new Set(['confirmed', 'shipped', 'in_transit', 'on_hold', 'delivered', 'partial_delivered']);
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS products (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  sku        TEXT    UNIQUE,
+  price      INTEGER NOT NULL DEFAULT 0,
+  stock      INTEGER NOT NULL DEFAULT 0,
+  active     INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id               INTEGER PRIMARY KEY,
+  invoice_no       TEXT    UNIQUE,
+  customer_name    TEXT    NOT NULL,
+  customer_phone   TEXT    NOT NULL,
+  customer_address TEXT    NOT NULL,
+  note             TEXT,
+  subtotal         INTEGER NOT NULL DEFAULT 0,
+  delivery_charge  INTEGER NOT NULL DEFAULT 0,
+  discount         INTEGER NOT NULL DEFAULT 0,
+  total            INTEGER NOT NULL DEFAULT 0,
+  paid             INTEGER NOT NULL DEFAULT 0,
+  status           TEXT    NOT NULL DEFAULT 'pending',
+  stock_restored   INTEGER NOT NULL DEFAULT 0,
+  consignment_id   TEXT,
+  tracking_code    TEXT,
+  courier_status   TEXT,
+  courier_message  TEXT,
+  created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id         INTEGER PRIMARY KEY,
+  order_id   INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  product_id INTEGER REFERENCES products(id),
+  name       TEXT    NOT NULL,
+  price      INTEGER NOT NULL,
+  qty        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS order_events (
+  id         INTEGER PRIMARY KEY,
+  order_id   INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  kind       TEXT    NOT NULL,
+  message    TEXT    NOT NULL,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT    PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY,
+  name          TEXT    NOT NULL,
+  username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT    NOT NULL,
+  role          TEXT    NOT NULL DEFAULT 'staff',
+  active        INTEGER NOT NULL DEFAULT 1,
+  last_login_at TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id         INTEGER PRIMARY KEY,
+  phone      TEXT    NOT NULL UNIQUE,
+  name       TEXT    NOT NULL,
+  address    TEXT,
+  note       TEXT,
+  blocked    INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id           INTEGER PRIMARY KEY,
+  name         TEXT NOT NULL,
+  key_hash     TEXT NOT NULL UNIQUE,
+  key_hint     TEXT NOT NULL,
+  last_used_at TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+// Columns added after v1 — applied to existing databases automatically.
+const MIGRATIONS = [
+  ['products', 'cost', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'category', 'TEXT'],
+  ['orders', 'source', 'TEXT'],
+  ['orders', 'delivery_zone', 'TEXT'],
+  ['orders', 'internal_note', 'TEXT'],
+  ['orders', 'created_by', 'TEXT'],
+  ['orders', 'courier_charge', 'INTEGER'],
+  ['orders', 'cod_received', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'cod_received_at', 'TEXT'],
+  ['order_items', 'cost', 'INTEGER NOT NULL DEFAULT 0'],
+  ['order_events', 'user_name', 'TEXT'],
+  ['sessions', 'user_id', 'INTEGER'],
+  ['orders', 'stock_held', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'packed_at', 'TEXT'],
+  ['orders', 'packed_by', 'TEXT'],
+];
+
+// Orders that can go through the packing station.
+export const PACKABLE_STATUSES = ['confirmed', 'shipped'];
+
+const INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(customer_phone);
+CREATE INDEX IF NOT EXISTS idx_orders_cid ON orders(consignment_id);
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
+CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_events_order ON order_events(order_id);
+`;
+
+export function openDb(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(SCHEMA);
+  const added = new Set();
+  for (const [table, col, ddl] of MIGRATIONS) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(col)) { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`); added.add(`${table}.${col}`); }
+  }
+  if (added.has('orders.stock_held')) migrateStockHolding(db);
+  db.exec(INDEXES);
+  db.exec('DELETE FROM sessions WHERE user_id IS NULL'); // v1 sessions had no user
+  // Backfill customers from existing orders (no-op once done)
+  db.exec(`INSERT OR IGNORE INTO customers (phone, name, address)
+    SELECT customer_phone, customer_name, customer_address FROM orders o
+    WHERE id = (SELECT MAX(id) FROM orders WHERE customer_phone = o.customer_phone)`);
+  return db;
+}
+
+/**
+ * One-time move to "stock is taken on confirm": older versions took stock when an order was
+ * created. Mark which orders currently hold stock, then give back the stock that pending orders hold.
+ */
+function migrateStockHolding(db) {
+  tx(db, () => {
+    db.exec('UPDATE orders SET stock_held = CASE WHEN stock_restored = 0 THEN 1 ELSE 0 END');
+    const pending = db.prepare("SELECT id, invoice_no FROM orders WHERE status = 'pending' AND stock_held = 1").all();
+    for (const o of pending) {
+      for (const it of db.prepare('SELECT product_id, qty FROM order_items WHERE order_id = ? AND product_id IS NOT NULL').all(o.id)) {
+        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(it.qty, it.product_id);
+      }
+      db.prepare('UPDATE orders SET stock_held = 0 WHERE id = ?').run(o.id);
+      db.prepare("INSERT INTO order_events (order_id, kind, message) VALUES (?, 'stock', 'Stock released: pending orders no longer hold stock (taken when confirmed)')").run(o.id);
+    }
+  });
+}
+
+export function tx(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+/** Bangladeshi mobile numbers: returns 11-digit 01XXXXXXXXX or null. */
+export function normalizePhone(raw) {
+  let p = String(raw || '').replace(/[^\d]/g, '');
+  if (p.startsWith('880')) p = p.slice(2);
+  else if (p.startsWith('88') && p.length === 13) p = p.slice(2);
+  return /^01[3-9]\d{8}$/.test(p) ? p : null;
+}
+
+export class UserError extends Error {}
+
+const toInt = (v) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? n : 0;
+};
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+
+/**
+ * @param db  DatabaseSync
+ * @param opts { settings: () => effective settings object, tz: '+6 hours' }
+ */
+export function createRepo(db, opts) {
+  const q = (sql) => db.prepare(sql);
+  const S = () => opts.settings();
+  const tz = opts.tz || '+0 hours';
+
+  const addEvent = (orderId, kind, message, userName = null) =>
+    q('INSERT INTO order_events (order_id, kind, message, user_name) VALUES (?, ?, ?, ?)').run(orderId, kind, message, userName);
+
+  const dateFilter = (from, to, where, args, col = 'o.created_at') => {
+    if (isDate(from)) { where.push(`date(${col}, ?) >= ?`); args.push(tz, from); }
+    if (isDate(to)) { where.push(`date(${col}, ?) <= ?`); args.push(tz, to); }
+  };
+
+  /**
+   * Validate items [{product_id|sku, qty}]. Merges repeated products.
+   * With `check`, also requires enough stock; `credit` = stock this order already holds (when editing).
+   */
+  function resolveItems(items, { check = false, credit = new Map() } = {}) {
+    const merged = new Map();
+    for (const i of items || []) {
+      const qty = toInt(i.qty);
+      if (qty <= 0) continue;
+      let p = null;
+      if (i.product_id) p = repo.getProduct(Number(i.product_id));
+      else if (i.sku) p = repo.getProductBySku(String(i.sku));
+      else continue;
+      if (!p) throw new UserError(`Product ${i.sku ? `SKU "${i.sku}"` : `#${i.product_id}`} not found`);
+      const prev = merged.get(p.id);
+      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty });
+    }
+    if (!merged.size) throw new UserError('Add at least one product');
+    let subtotal = 0;
+    const lines = [...merged.values()];
+    const short = [];
+    for (const { p, qty } of lines) {
+      const available = p.stock + (credit.get(p.id) || 0);
+      if (check && available < qty) short.push({ name: p.name, have: Math.max(0, available), need: qty });
+      subtotal += p.price * qty;
+    }
+    if (short.length) throw new UserError(shortageText(short));
+    return { lines, subtotal };
+  }
+
+  function validateCustomer(d) {
+    const customer_name = String(d.customer_name || '').trim();
+    const customer_address = String(d.customer_address || '').trim();
+    const phone = normalizePhone(d.customer_phone);
+    if (!customer_name) throw new UserError('Customer name is required');
+    if (!phone) throw new UserError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX)');
+    if (!customer_address) throw new UserError('Delivery address is required');
+    if (customer_address.length < 10) throw new UserError('Delivery address looks too short — add area and thana');
+    return { customer_name, customer_address, phone };
+  }
+
+  function money(d, subtotal) {
+    const s = S();
+    const zone = ['inside', 'outside'].includes(d.delivery_zone) ? d.delivery_zone : null;
+    let dc = d.delivery_charge;
+    if (dc === undefined || dc === null || dc === '') dc = zone === 'outside' ? s.deliveryOutside : s.deliveryInside;
+    dc = Math.max(0, toInt(dc));
+    const disc = Math.max(0, toInt(d.discount));
+    if (disc > subtotal + dc) throw new UserError('Discount is larger than the order value');
+    const total = subtotal + dc - disc;
+    const paid = Math.min(Math.max(0, toInt(d.paid)), total);
+    return { zone, dc, disc, total, paid };
+  }
+
+  function upsertCustomer(phone, name, address) {
+    q(`INSERT INTO customers (phone, name, address) VALUES (?, ?, ?)
+       ON CONFLICT(phone) DO UPDATE SET name = excluded.name, address = excluded.address`).run(phone, name, address);
+  }
+
+  function restock(orderId, sign) {
+    for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(orderId)) {
+      if (it.product_id) q('UPDATE products SET stock = stock + ? WHERE id = ?').run(sign * it.qty, it.product_id);
+    }
+  }
+
+  /** Products in this order that don't have enough stock right now (ignores stock the order already holds). */
+  function shortages(orderId) {
+    const o = q('SELECT stock_held FROM orders WHERE id = ?').get(orderId);
+    if (!o || o.stock_held) return [];
+    return q(`SELECT i.name, MAX(p.stock) AS have, SUM(i.qty) AS need FROM order_items i JOIN products p ON p.id = i.product_id
+      WHERE i.order_id = ? GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)`).all(orderId)
+      .map((r) => ({ name: r.name, have: Math.max(0, r.have), need: r.need }));
+  }
+
+  const repo = {
+    // ================= products =================
+    listProducts({ includeInactive = true, search = '' } = {}) {
+      const where = [];
+      const args = [];
+      if (!includeInactive) where.push('active = 1');
+      if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
+      return q(`SELECT p.*, COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
+          WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty
+        FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY active DESC, category, name`).all(...args);
+    },
+    getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
+    getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
+    saveProduct({ id, name, sku, price, cost, stock, category, active }) {
+      name = String(name || '').trim();
+      if (!name) throw new UserError('Product name is required');
+      sku = String(sku || '').trim() || null;
+      category = String(category || '').trim() || null;
+      price = toInt(price); cost = toInt(cost); stock = toInt(stock);
+      if (price < 0 || cost < 0) throw new UserError('Price and cost cannot be negative');
+      if (stock < 0) throw new UserError('Stock cannot be negative');
+      active = active ? 1 : 0;
+      if (sku) {
+        const clash = q('SELECT id FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
+        if (clash) throw new UserError(`SKU "${sku}" is already used by another product`);
+      }
+      try {
+        if (id) {
+          q('UPDATE products SET name=?, sku=?, price=?, cost=?, stock=?, category=?, active=? WHERE id=?').run(name, sku, price, cost, stock, category, active, id);
+          return Number(id);
+        }
+        return Number(q('INSERT INTO products (name, sku, price, cost, stock, category, active) VALUES (?,?,?,?,?,?,?)').run(name, sku, price, cost, stock, category, active).lastInsertRowid);
+      } catch (e) {
+        if (String(e.message).includes('UNIQUE')) throw new UserError(`SKU "${sku}" is already used by another product`);
+        throw e;
+      }
+    },
+    adjustStock(id, delta) {
+      const p = repo.getProduct(id);
+      if (!p) throw new UserError('Product not found');
+      if (p.stock + toInt(delta) < 0) throw new UserError(`${p.name} has only ${p.stock} in stock — can’t remove ${-toInt(delta)}`);
+      q('UPDATE products SET stock = stock + ? WHERE id = ?').run(toInt(delta), id);
+    },
+    productCategories() {
+      return q("SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category != '' ORDER BY category").all().map((r) => r.category);
+    },
+
+    // ================= customers =================
+    getCustomer(id) { return q('SELECT * FROM customers WHERE id = ?').get(id); },
+    getCustomerByPhone(phone) {
+      const p = normalizePhone(phone);
+      return p ? q('SELECT * FROM customers WHERE phone = ?').get(p) : null;
+    },
+    customerStats(phone) {
+      const r = q(`SELECT COUNT(*) AS orders,
+        COALESCE(SUM(status = 'delivered' OR status = 'partial_delivered'), 0) AS delivered,
+        COALESCE(SUM(status = 'returned'), 0) AS returned,
+        COALESCE(SUM(status = 'cancelled'), 0) AS cancelled,
+        COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN total ELSE 0 END), 0) AS spent,
+        MAX(created_at) AS last_order_at
+        FROM orders WHERE customer_phone = ?`).get(phone);
+      const finished = r.delivered + r.returned;
+      r.returnRate = finished ? Math.round((r.returned / finished) * 100) : 0;
+      r.risk = finished >= 2 && r.returnRate >= 50 ? 'high' : r.returned > 0 ? 'medium' : 'low';
+      return r;
+    },
+    listCustomers({ search = '', filter = '', limit = 50, offset = 0 } = {}) {
+      const where = [];
+      const args = [];
+      if (search) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.address LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
+      if (filter === 'blocked') where.push('c.blocked = 1');
+      const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const having = filter === 'returners' ? 'HAVING returned > 0' : filter === 'repeat' ? 'HAVING orders > 1' : '';
+      const base = `SELECT c.*, COUNT(o.id) AS orders,
+          COALESCE(SUM(o.status IN ('delivered','partial_delivered')),0) AS delivered,
+          COALESCE(SUM(o.status = 'returned'),0) AS returned,
+          COALESCE(SUM(CASE WHEN o.status IN ('delivered','partial_delivered') THEN o.total ELSE 0 END),0) AS spent,
+          MAX(o.created_at) AS last_order_at
+        FROM customers c LEFT JOIN orders o ON o.customer_phone = c.phone ${w} GROUP BY c.id ${having}`;
+      const rows = q(`${base} ORDER BY last_order_at DESC NULLS LAST, c.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const { n } = q(`SELECT COUNT(*) AS n FROM (${base})`).get(...args);
+      return { rows, total: n };
+    },
+    updateCustomer(id, { name, address, note, blocked }) {
+      const c = repo.getCustomer(id);
+      if (!c) throw new UserError('Customer not found');
+      name = String(name ?? c.name).trim() || c.name;
+      q('UPDATE customers SET name = ?, address = ?, note = ?, blocked = ? WHERE id = ?')
+        .run(name, String(address ?? c.address ?? '').trim() || null, String(note ?? '').trim() || null, blocked ? 1 : 0, id);
+    },
+    customerOrders(phone) { return q('SELECT * FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT 100').all(phone); },
+
+    // ================= orders =================
+    createOrder(d, user = null) {
+      const { customer_name, customer_address, phone } = validateCustomer(d);
+      const existing = q('SELECT blocked FROM customers WHERE phone = ?').get(phone);
+      if (existing?.blocked && !d.allow_blocked) throw new UserError('This customer is blocked. Tick "Create anyway" to override.');
+      const s = S();
+      const source = String(d.source || '').trim().slice(0, 40) || null;
+
+      return tx(db, () => {
+        const { lines, subtotal } = resolveItems(d.items);
+        const m = money(d, subtotal);
+        const id = Number(q(`INSERT INTO orders (customer_name, customer_phone, customer_address, note, internal_note, source, delivery_zone,
+            subtotal, delivery_charge, discount, total, paid, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(customer_name, phone, customer_address, String(d.note || '').trim().slice(0, 200) || null, String(d.internal_note || '').trim() || null,
+            source, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, user?.name || d.created_by || null).lastInsertRowid);
+        q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
+        for (const { p, qty } of lines) {
+          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
+        }
+        upsertCustomer(phone, customer_name, customer_address);
+        addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
+        return id;
+      });
+    },
+
+    updateOrder(id, d, user = null) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) throw new UserError('Order not found');
+      if (o.consignment_id || !OPEN_STATUSES.includes(o.status)) throw new UserError('Only pending or confirmed orders that are not with the courier can be edited');
+      const { customer_name, customer_address, phone } = validateCustomer(d);
+      return tx(db, () => {
+        const held = Boolean(o.stock_held);
+        const credit = new Map();
+        if (held) {
+          for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(id)) {
+            if (it.product_id) credit.set(it.product_id, (credit.get(it.product_id) || 0) + it.qty);
+          }
+        }
+        const { lines, subtotal } = resolveItems(d.items, { check: held, credit });
+        const m = money(d, subtotal);
+        if (held) restock(id, +1);
+        q('DELETE FROM order_items WHERE order_id = ?').run(id);
+        for (const { p, qty } of lines) {
+          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
+          if (held) q('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, p.id);
+        }
+        q(`UPDATE orders SET customer_name=?, customer_phone=?, customer_address=?, note=?, internal_note=?, source=?, delivery_zone=?,
+            subtotal=?, delivery_charge=?, discount=?, total=?, paid=?, updated_at=datetime('now') WHERE id=?`)
+          .run(customer_name, phone, customer_address, String(d.note || '').trim().slice(0, 200) || null, String(d.internal_note || '').trim() || null,
+            String(d.source || '').trim().slice(0, 40) || null, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, id);
+        upsertCustomer(phone, customer_name, customer_address);
+        const changes = o.total !== m.total ? ` — total ৳${o.total} → ৳${m.total}` : '';
+        addEvent(id, 'edited', `Order edited${changes}`, user?.name);
+        if (o.packed_at) {
+          q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
+          addEvent(id, 'packing', 'Packing reset — the order was edited, scan it again', user?.name);
+        }
+        return id;
+      });
+    },
+
+    getOrder(id) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) return null;
+      o.items = q('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(id);
+      o.events = q('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').all(id);
+      o.cod = o.total - o.paid;
+      return o;
+    },
+    getOrders(ids) { return ids.map((id) => repo.getOrder(id)).filter(Boolean); },
+    getOrderByInvoice(inv) {
+      const r = q('SELECT id FROM orders WHERE invoice_no = ? COLLATE NOCASE').get(String(inv || '').trim());
+      return r ? repo.getOrder(r.id) : null;
+    },
+    findOrderForCourier({ consignment_id, invoice }) {
+      if (consignment_id) {
+        const o = q('SELECT id FROM orders WHERE consignment_id = ?').get(String(consignment_id));
+        if (o) return o.id;
+      }
+      if (invoice) {
+        const o = q('SELECT id FROM orders WHERE invoice_no = ?').get(String(invoice));
+        if (o) return o.id;
+      }
+      return null;
+    },
+
+    listOrders({ status, search, source, from, to, cod, limit = 50, offset = 0 } = {}) {
+      const where = [];
+      const args = [];
+      if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
+      else if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
+      if (source) { where.push('o.source = ?'); args.push(source); }
+      if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
+      if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
+      if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
+      if (search) {
+        where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
+        const s = `%${search}%`;
+        args.push(s, s, s, s, s);
+      }
+      dateFilter(from, to, where, args);
+      const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
+          ${SHORT_SQL} AS short_stock
+        FROM orders o ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const agg = q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM orders o ${w}`).get(...args);
+      return { rows, total: agg.n, amount: agg.amount };
+    },
+
+    orderSources() {
+      return q("SELECT DISTINCT source FROM orders WHERE source IS NOT NULL AND source != '' ORDER BY source").all().map((r) => r.source);
+    },
+
+    /**
+     * Change an order's status. Moving into a stock-holding status (confirmed and later) takes the
+     * products out of stock and is refused if any product is short — unless `force` (used only for
+     * courier updates about a parcel that has physically left). Leaving those statuses puts stock back.
+     */
+    setStatus(id, status, { source = 'admin', user = null, message, force = false } = {}) {
+      if (!STATUSES.includes(status)) throw new UserError(`Unknown status: ${status}`);
+      return tx(db, () => {
+        const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+        if (!o) throw new UserError('Order not found');
+        if (o.status === status) return false;
+        const hold = HOLD_STATUSES.has(status);
+        if (hold && !o.stock_held) {
+          const short = shortages(id);
+          if (short.length && !force) throw new UserError(`${o.invoice_no} can’t be ${status.replace(/_/g, ' ')}: ${shortageText(short)}`);
+          restock(id, -1);
+          q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
+          if (short.length) addEvent(id, 'stock', `Stock went negative on courier update — ${shortageText(short)}`);
+        } else if (!hold && o.stock_held) {
+          restock(id, +1);
+          q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
+        }
+        q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+        if (o.packed_at && ['pending', 'cancelled', 'returned'].includes(status)) {
+          q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
+        }
+        addEvent(id, 'status', `${o.status} → ${status}${source !== 'admin' ? ` (${source})` : ''}${message ? ` — ${message}` : ''}`, user?.name);
+        return true;
+      });
+    },
+
+    recordPayment(id, amount, user = null) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) throw new UserError('Order not found');
+      if (o.consignment_id) throw new UserError('Payment can’t change after the parcel is with the courier (the COD amount is already set at Steadfast)');
+      const paid = Math.min(Math.max(0, toInt(amount)), o.total);
+      q("UPDATE orders SET paid = ?, updated_at = datetime('now') WHERE id = ?").run(paid, id);
+      addEvent(id, 'payment', `Advance paid set to ৳${paid} (COD now ৳${o.total - paid})`, user?.name);
+    },
+
+    markCodReceived(id, received, user = null) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) throw new UserError('Order not found');
+      if (received && !['delivered', 'partial_delivered'].includes(o.status)) throw new UserError(`${o.invoice_no}: only delivered orders can be marked as COD received`);
+      if (Boolean(o.cod_received) === Boolean(received)) return false;
+      q(`UPDATE orders SET cod_received = ?, cod_received_at = ${received ? "datetime('now')" : 'NULL'}, updated_at = datetime('now') WHERE id = ?`).run(received ? 1 : 0, id);
+      addEvent(id, 'payment', received ? `COD ৳${o.total - o.paid} received from courier` : 'COD marked as not received', user?.name);
+      return true;
+    },
+
+    setConsignment(id, { consignment_id, tracking_code, courier_status }, user = null) {
+      q(`UPDATE orders SET consignment_id = ?, tracking_code = ?, courier_status = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(String(consignment_id ?? ''), tracking_code ?? null, courier_status ?? null, id);
+      addEvent(id, 'courier', `Sent to Steadfast — consignment ${consignment_id}, tracking ${tracking_code ?? '-'}`, user?.name);
+    },
+
+    setCourierStatus(id, courierStatus, message, charge) {
+      const o = q('SELECT courier_status, courier_message, courier_charge FROM orders WHERE id = ?').get(id);
+      if (!o) return;
+      const ch = charge === undefined || charge === null || charge === '' ? null : toInt(charge);
+      if (ch !== null && ch !== o.courier_charge) q('UPDATE orders SET courier_charge = ? WHERE id = ?').run(ch, id);
+      if (o.courier_status === courierStatus && (!message || o.courier_message === message)) return;
+      q(`UPDATE orders SET courier_status = ?, courier_message = COALESCE(?, courier_message), updated_at = datetime('now') WHERE id = ?`)
+        .run(courierStatus, message ?? null, id);
+      addEvent(id, 'courier', `Steadfast status: ${String(courierStatus).replace(/_/g, ' ')}${message ? ` — ${message}` : ''}`);
+    },
+
+    addEvent,
+
+    // ================= packing =================
+    /** Find an order by scanned invoice number (or Steadfast tracking code / consignment id). */
+    findOrderByScan(code) {
+      const c = String(code || '').trim();
+      if (!c) return null;
+      const r = q('SELECT id FROM orders WHERE invoice_no = ? COLLATE NOCASE OR tracking_code = ? COLLATE NOCASE OR consignment_id = ? ORDER BY id DESC LIMIT 1').get(c, c, c);
+      return r ? repo.getOrder(r.id) : null;
+    },
+
+    /** What the packer must scan: one line per product, keyed by SKU (upper-case). */
+    packingList(o) {
+      const lines = new Map();
+      for (const i of o.items) {
+        const p = i.product_id ? repo.getProduct(i.product_id) : null;
+        const sku = p?.sku ? p.sku.trim().toUpperCase() : null;
+        const key = sku || `#${i.product_id || i.id}`;
+        const prev = lines.get(key);
+        lines.set(key, { sku, name: i.name, qty: (prev?.qty || 0) + i.qty });
+      }
+      return [...lines.values()];
+    },
+
+    /** Why this order can't be packed now, or null. */
+    packingProblem(o) {
+      if (o.status === 'pending') return `${o.invoice_no} is still pending — confirm it first (stock is taken on confirm)`;
+      if (o.status === 'cancelled') return `${o.invoice_no} was cancelled — don't pack it`;
+      if (!PACKABLE_STATUSES.includes(o.status)) return `${o.invoice_no} is already ${o.status.replace(/_/g, ' ')} — it has left the warehouse`;
+      const noSku = repo.packingList(o).filter((l) => !l.sku);
+      if (noSku.length) return `Can't scan-pack: ${noSku.map((l) => l.name).join(', ')} ${noSku.length > 1 ? 'have' : 'has'} no SKU. Add one on the Products page.`;
+      return null;
+    },
+
+    /** Record a pack after re-checking every scanned SKU against the order. */
+    markPacked(id, scans, user = null) {
+      const o = repo.getOrder(id);
+      if (!o) throw new UserError('Order not found');
+      const problem = repo.packingProblem(o);
+      if (problem) throw new UserError(problem);
+      const got = new Map();
+      for (const raw of Array.isArray(scans) ? scans : []) {
+        const sku = String(raw || '').trim().toUpperCase();
+        if (sku) got.set(sku, (got.get(sku) || 0) + 1);
+      }
+      const errors = [];
+      for (const l of repo.packingList(o)) {
+        const n = got.get(l.sku) || 0;
+        if (n !== l.qty) errors.push(`${l.name}: scanned ${n} of ${l.qty}`);
+        got.delete(l.sku);
+      }
+      for (const [sku, n] of got) errors.push(`${sku} ×${n} is not in this order`);
+      if (errors.length) throw new UserError(`Pack not confirmed — ${errors.join('; ')}`);
+      const count = repo.packingList(o).reduce((t, l) => t + l.qty, 0);
+      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
+      return repo.getOrder(id);
+    },
+
+    settings: S,
+
+    /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
+    stockShortages(id) { return shortages(id); },
+
+    ordersToPoll() {
+      return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
+        AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at LIMIT 300`).all();
+    },
+    ordersReadyToShip() {
+      return q(`SELECT * FROM orders WHERE status = 'confirmed' AND (consignment_id IS NULL OR consignment_id = '') ORDER BY id`).all();
+    },
+    ordersWithCourier() {
+      return q(`SELECT * FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
+        AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at DESC LIMIT 300`).all();
+    },
+
+    // ================= dashboard & reports =================
+    dashboard() {
+      const byStatus = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+      for (const r of q('SELECT status, COUNT(*) AS n FROM orders GROUP BY status').all()) byStatus[r.status] = r.n;
+      const today = q("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders WHERE date(created_at, ?) = date('now', ?) AND status != 'cancelled'").get(tz, tz);
+      const month = q("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders WHERE strftime('%Y-%m', created_at, ?) = strftime('%Y-%m', 'now', ?) AND status != 'cancelled'").get(tz, tz);
+      const codWithCourier = q("SELECT COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('shipped','in_transit','on_hold')").get().amt;
+      const codDue = q("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('delivered','partial_delivered') AND cod_received = 0 AND total > paid").get();
+      const toPack = q("SELECT COUNT(*) AS n FROM orders WHERE status IN ('confirmed','shipped') AND packed_at IS NULL").get().n;
+      const shortCount = q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${SHORT_SQL}`).get().n;
+      const staleCount = q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND created_at < datetime('now', '-1 day')").get().n;
+      const lowStock = q('SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock LIMIT 10').all(S().lowStock);
+      const recent = q('SELECT * FROM orders ORDER BY id DESC LIMIT 8').all();
+      const r30 = repo.report({ from: daysAgo(29, tz), to: daysAgo(0, tz) });
+      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, toPack, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
+    },
+
+    dailySeries(from, to) {
+      const rows = q(`SELECT date(created_at, ?) AS d, COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders
+        WHERE status != 'cancelled' AND date(created_at, ?) BETWEEN ? AND ? GROUP BY d`).all(tz, tz, from, to);
+      const map = new Map(rows.map((r) => [r.d, r]));
+      const out = [];
+      for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`) && out.length < 400; d.setUTCDate(d.getUTCDate() + 1)) {
+        const k = d.toISOString().slice(0, 10);
+        out.push({ d: k, n: map.get(k)?.n || 0, amt: map.get(k)?.amt || 0 });
+      }
+      return out;
+    },
+
+    report({ from, to }) {
+      const where = []; const args = [];
+      dateFilter(from, to, where, args);
+      const w = where.length ? `AND ${where.join(' AND ')}` : '';
+      const t = q(`SELECT COUNT(*) AS orders,
+          COALESCE(SUM(status != 'cancelled'),0) AS placed,
+          COALESCE(SUM(CASE WHEN status != 'cancelled' THEN total ELSE 0 END),0) AS gross,
+          COALESCE(SUM(status IN ('delivered','partial_delivered')),0) AS delivered,
+          COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN total ELSE 0 END),0) AS deliveredAmount,
+          COALESCE(SUM(status = 'returned'),0) AS returned,
+          COALESCE(SUM(status = 'cancelled'),0) AS cancelled,
+          COALESCE(SUM(status IN ('shipped','in_transit','on_hold')),0) AS withCourier,
+          COALESCE(SUM(CASE WHEN cod_received = 1 THEN total - paid ELSE 0 END),0) AS codReceived,
+          COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN COALESCE(courier_charge,0) ELSE 0 END),0) AS courierCost,
+          COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN delivery_charge ELSE 0 END),0) AS deliveryCollected,
+          COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN discount ELSE 0 END),0) AS discounts
+        FROM orders o WHERE 1=1 ${w}`).get(...args);
+      const finished = t.delivered + t.returned;
+      t.successRate = finished ? Math.round((t.delivered / finished) * 100) : null;
+      t.aov = t.placed ? Math.round(t.gross / t.placed) : 0;
+      const cogs = q(`SELECT COALESCE(SUM(i.cost * i.qty),0) AS c, COALESCE(SUM(i.price * i.qty),0) AS rev FROM order_items i JOIN orders o ON o.id = i.order_id
+        WHERE o.status IN ('delivered','partial_delivered') ${w}`).get(...args);
+      t.productRevenue = cogs.rev;
+      t.cogs = cogs.c;
+      t.grossProfit = cogs.rev - cogs.c - t.discounts + t.deliveryCollected - t.courierCost;
+      t.products = q(`SELECT i.name, SUM(i.qty) AS qty, SUM(i.price * i.qty) AS revenue, SUM((i.price - i.cost) * i.qty) AS margin
+        FROM order_items i JOIN orders o ON o.id = i.order_id WHERE o.status NOT IN ('cancelled','returned') ${w}
+        GROUP BY i.name ORDER BY revenue DESC LIMIT 15`).all(...args);
+      t.sources = q(`SELECT COALESCE(NULLIF(source,''),'Unknown') AS source, COUNT(*) AS n, COALESCE(SUM(total),0) AS amount,
+          COALESCE(SUM(status IN ('delivered','partial_delivered')),0) AS delivered, COALESCE(SUM(status = 'returned'),0) AS returned
+        FROM orders o WHERE status != 'cancelled' ${w} GROUP BY 1 ORDER BY n DESC`).all(...args);
+      t.staff = q(`SELECT COALESCE(created_by,'API / system') AS who, COUNT(*) AS n, COALESCE(SUM(total),0) AS amount
+        FROM orders o WHERE status != 'cancelled' ${w} GROUP BY 1 ORDER BY n DESC`).all(...args);
+      return t;
+    },
+
+    exportOrders({ from, to, status } = {}) {
+      const where = []; const args = [];
+      if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
+      dateFilter(from, to, where, args);
+      return q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' x' || qty, '; ') FROM order_items WHERE order_id = o.id) AS items_text
+        FROM orders o ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC`).all(...args);
+    },
+
+    // ================= settings =================
+    getSettings() {
+      return Object.fromEntries(q('SELECT key, value FROM settings').all().map((r) => [r.key, r.value]));
+    },
+    setSettings(obj) {
+      tx(db, () => {
+        for (const [k, v] of Object.entries(obj)) {
+          if (v === undefined) continue;
+          if (v === null || v === '') q('DELETE FROM settings WHERE key = ?').run(k);
+          else q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, String(v));
+        }
+      });
+    },
+
+    // ================= users =================
+    countUsers() { return q('SELECT COUNT(*) AS n FROM users').get().n; },
+    listUsers() { return q('SELECT id, name, username, role, active, last_login_at, created_at FROM users ORDER BY active DESC, role, name').all(); },
+    getUser(id) { return q('SELECT * FROM users WHERE id = ?').get(id); },
+    getUserByUsername(u) { return q('SELECT * FROM users WHERE username = ?').get(String(u || '').trim()); },
+    createUser({ name, username, password, role }) {
+      name = String(name || '').trim();
+      username = String(username || '').trim().toLowerCase();
+      if (!name) throw new UserError('Name is required');
+      if (!/^[a-z0-9._-]{3,32}$/.test(username)) throw new UserError('Username: 3–32 letters, numbers, dot, dash or underscore');
+      if (!ROLES.includes(role)) throw new UserError('Choose a role');
+      checkPassword(password);
+      try {
+        return Number(q('INSERT INTO users (name, username, password_hash, role) VALUES (?,?,?,?)').run(name, username, hashPassword(password), role).lastInsertRowid);
+      } catch (e) {
+        if (String(e.message).includes('UNIQUE')) throw new UserError(`Username "${username}" is taken`);
+        throw e;
+      }
+    },
+    updateUser(id, { name, role, active }) {
+      const u = repo.getUser(id);
+      if (!u) throw new UserError('User not found');
+      if (!ROLES.includes(role)) throw new UserError('Choose a role');
+      const willBeAdmin = role === 'admin' && active;
+      if (u.role === 'admin' && u.active && !willBeAdmin) {
+        const { n } = q("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id != ?").get(id);
+        if (!n) throw new UserError('You can’t remove the last active admin');
+      }
+      q('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(String(name || '').trim() || u.name, role, active ? 1 : 0, id);
+      if (!active) repo.deleteUserSessions(id);
+    },
+    setPassword(id, password) {
+      checkPassword(password);
+      q('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), id);
+    },
+    touchLogin(id) { q("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(id); },
+
+    // ================= sessions =================
+    createSession(token, userId, ttlMs) {
+      q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+      q('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(sha256(token), userId, Date.now() + ttlMs);
+    },
+    sessionUser(token) {
+      if (!token) return null;
+      return q(`SELECT u.id, u.name, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`).get(sha256(token), Date.now()) || null;
+    },
+    deleteSession(token) { if (token) q('DELETE FROM sessions WHERE token = ?').run(sha256(token)); },
+    deleteUserSessions(userId, exceptToken) {
+      q('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(userId, exceptToken ? sha256(exceptToken) : '');
+    },
+
+    // ================= API keys =================
+    listApiKeys() { return q('SELECT id, name, key_hint, last_used_at, created_at FROM api_keys ORDER BY id DESC').all(); },
+    createApiKey(name) {
+      name = String(name || '').trim();
+      if (!name) throw new UserError('Give the key a name, e.g. "Website"');
+      const raw = `ghk_${newToken(24)}`;
+      q('INSERT INTO api_keys (name, key_hash, key_hint) VALUES (?,?,?)').run(name, sha256(raw), raw.slice(-4));
+      return raw;
+    },
+    deleteApiKey(id) { q('DELETE FROM api_keys WHERE id = ?').run(id); },
+    apiKeyByRaw(raw) {
+      if (!raw) return null;
+      const k = q('SELECT id, name FROM api_keys WHERE key_hash = ?').get(sha256(raw));
+      if (k) q("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?").run(k.id);
+      return k || null;
+    },
+  };
+  return repo;
+}
+
+function checkPassword(pw) {
+  if (String(pw || '').length < 8) throw new UserError('Password must be at least 8 characters');
+}
+
+function daysAgo(n, tz) {
+  const hours = Number(String(tz).match(/[-+]?\d+(\.\d+)?/)?.[0] || 0);
+  return new Date(Date.now() + hours * 3600e3 - n * 86400e3).toISOString().slice(0, 10);
+}
+export { daysAgo };
+
+/** SQL expression: 1 if any product in order `o` has less stock than the order needs (for orders not holding stock). */
+const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
+  WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
+
+export function shortageText(short) {
+  return `not enough stock for ${short.map((x) => `${x.name} (have ${x.have}, need ${x.need})`).join(', ')}`;
+}

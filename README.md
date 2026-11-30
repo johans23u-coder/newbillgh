@@ -1,169 +1,210 @@
-# Garnish Hunt OMS
+# Garnish Hunt Billing
 
-Self-hosted order management for **Garnish Hunt**, built by [etechs](https://etechs.net). It works like EcomDrive, runs on your own server, and talks straight to **Steadfast Courier**.
+Self-hosted order management, billing and courier operations for **Garnish Hunt**, built by [etechs](https://etechs.net).
+It's an EcomDrive-style back office that runs on your own server and connects directly to **Steadfast Courier**.
 
-**No npm packages.** It uses only Node.js's built-in SQLite and HTTP, so there's nothing to `npm install`. Requires **Node.js 22.13 or newer**.
+## Features
 
-## What's inside
+### Orders
+- Fast order entry: type the phone number and returning customers fill in automatically, with their order history and return rate shown
+- Inside/outside Dhaka delivery pricing, discounts, advance payment (bKash/Nagad), live COD total
+- Order sources (Facebook, Instagram, Website, WhatsApp…), courier note, internal staff note
+- Edit orders until they're handed to the courier, with stock adjusted automatically
+- Duplicate an order, add notes to its history, full audit trail showing who did what
+- Status tabs, search (name, phone, invoice, tracking), source and date filters
+- **Bulk actions:** confirm, send to Steadfast, print invoices, print shipping labels, mark COD received, cancel
 
-| Area | Pages |
-|---|---|
-| **Orders** | New Order (customer history and block-list warning), Order List (status tabs, bulk actions), **Web Orders**, **POS shop sale**, Preorders, Super Edit, Scan To Update (barcode scanner), Courier Invoice Upload, Order Block List, invoices, WhatsApp copy, call log |
-| **Steadfast** | Send one or many orders; automatic status updates through the signed webhook; backup status check; real delivery charge saved on each order; delivery-risk check; balance; keys and webhook token set from the app |
-| **Inventory** | Dashboard, products (cost, price, warranty, barcode), stock per branch, stock ledger, transfers, adjustments, warranty claims, low stock |
-| **Purchase** | Dashboard, quotation requests, purchase orders, receiving stock, suppliers, supplier payments and ledger |
-| **Task & Follow-up** | Task board, follow-up call lists, My Work with check-in |
-| **Ads & Marketing** | Ad spend by platform and campaign, ads dashboard (cost per order, return on ad spend), profit per campaign, **SMS marketing** and **automatic status SMS** |
-| **Customers** | Customer list with delivery success %, **CSV bulk upload** |
-| **HRM** | Dashboard, staff, attendance, monthly report, shifts, payroll with advances and payslips, **Departments & SOP** |
-| **Finance** | Dashboard, accounts (cash, bank, bKash, Nagad) with live balances, transfers, income and expenses, cash flow, assets |
-| **Reports** | Profit & Loss, **12-month business report**, product report, employee report, **activity log** |
-| **Team** | A login per person; roles: Admin, Manager, Moderator, Warehouse, Accountant. Live updates for everyone. |
+### Printing
+- A4 invoices with logo and custom footer, several invoices per print job (one per page)
+- Shipping labels, two per row, showing the COD amount in large print
 
-## Run it on your computer
+### Packing station (barcode scanner)
+- **Invoices and shipping labels print with a barcode** of the invoice number (Code 128, readable by any standard scanner)
+- **Products → Print all SKU barcodes** prints sticker sheets (name, SKU barcode, price), with a "Barcode" link per product for its stock quantity
+- **Packing page:** scan the invoice or label (or the Steadfast tracking code) and the order's products appear. Scan each product's SKU as it goes into the box:
+  - correct items turn **green** and count up, with a progress bar
+  - a product **not in the order**, or **one too many**, turns **red** and **Confirm pack stays locked**. Staff remove the red line (✕, or Backspace) and scan the right product
+  - when every item is scanned exactly, press **Enter** or **Confirm pack**. The server re-checks every scan before recording "packed by <name>" with the time
+- Beeps for good and wrong scans, so staff don't have to watch the screen. The cursor always returns to the scan box
+- Only confirmed (or already-sent) orders can be packed. Pending orders must be confirmed first. Products without a SKU are flagged
+- Packed status shows in the orders list (📦), the order page, the Courier page and the dashboard ("To pack"). Editing an order or moving it back to pending clears its pack
+- Optional setting: **orders must be scan-packed before they can be sent to Steadfast**
+
+**Scanner setup:** any USB or Bluetooth scanner that works as a keyboard and sends Enter after each scan (the factory default on almost all of them). Plug it in, open **Packing**, and scan. No drivers needed.
+
+### Courier (Steadfast)
+- Connect from the **Courier** page: API keys, connection test, webhook URL and token with copy buttons
+- Send one order or many at once. Statuses update automatically through the webhook, with polling as a backup
+- Steadfast's delivery fee is recorded per parcel for accurate profit
+- **COD reconciliation:** see delivered orders whose cash hasn't arrived from Steadfast yet and mark them received
+
+### Customers
+- A profile for every phone number: orders, delivered, returned, total spent, return-risk badge
+- Notes, plus **blocking** of fake or repeat-refusal customers (new orders need an explicit override)
+- Filters for repeat buyers, customers with returns, and blocked customers
+
+### Products & stock
+- SKU, category, selling price, cost price, margin %, stock value
+- Quick stock adjust (+10 / −2), low-stock warnings on the dashboard. Stock can never go below zero by hand
+
+### Stock rules
+- **An order can only be confirmed when every product is in stock.** Stock is taken out at that moment
+- Pending orders **don't** take stock, so unconfirmed or fake orders never tie it up. You can still take an order for an item that's out of stock: it stays pending, and the form warns you
+- Every route to "confirmed or later" is checked: the Confirm button, the status menu, bulk confirm, reopening a cancelled order, and **Send to Steadfast** (checked *before* a parcel is booked)
+- If stock is short, the order page lists exactly what's missing (e.g. "need 3, only 2 in stock") and Confirm is disabled
+- The orders list has a **Need stock** tab, and the Products page has a **Waiting** column with the quantity pending orders need, so you know what to restock
+- Moving an order back to pending, cancelling it, or a returned parcel puts the stock back
+- Editing a confirmed order re-checks stock. Editing a pending order doesn't need stock
+- Steadfast status updates are always recorded (the parcel has physically left)
+
+### Reports
+- Date presets or a custom range: orders, gross sales, average order value, delivered, returned, **delivery success rate**
+- Daily sales chart, top products with margin, performance by source and by staff
+- **Gross profit:** product sales − cost − discounts + delivery charged − Steadfast fees
+- CSV export that opens in Excel, protected against formula injection
+
+### Team & security
+- Staff accounts with roles: **admin** (everything), **manager** (orders, products, reports, COD), **staff** (orders and courier only)
+- Hashed passwords (scrypt), login rate limiting, sessions you can revoke, cross-site request protection
+- Disabling a user signs them out instantly. The last admin can't be removed
+
+### For customers
+- Public **order tracking page** (`/track`): the customer enters their invoice number and phone number to see a progress timeline and the Steadfast tracking link. Internal details stay hidden
+
+### Integrations
+- **Website/app API** with API keys: create orders by SKU, list products, check order status
+- Database **backup download** from Settings
+
+### Tech
+- Node.js 22+, built-in SQLite, **zero npm dependencies**
+- Existing databases upgrade automatically on start
+- 20 automated tests covering every module
+
+## Requirements
+
+Node.js **22.5 or newer** (`node --version`).
+
+## Run locally
 
 ```bash
-cp .env.example .env      # set ADMIN_PASSWORD
-npm start                 # http://127.0.0.1:3000
-npm test                  # 11 end-to-end tests against a fake Steadfast and SMS gateway
+cp .env.example .env
+npm start            # http://127.0.0.1:3000 → create your admin on the setup screen
+npm test
 ```
 
-## Install on the Contabo VPS
+## Deploy on the Contabo VPS
 
 ```bash
-# 1. Node 22 and nginx
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs nginx
-node -v                                             # v22.13 or newer
+# 1. Node 22, nginx, certbot
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs nginx certbot python3-certbot-nginx
 
 # 2. App
 sudo useradd -r -s /usr/sbin/nologin garnish
 sudo git clone https://github.com/johans23u-coder/newbillgh /opt/garnish-billing
 cd /opt/garnish-billing
-sudo cp .env.example .env && sudo nano .env        # PUBLIC_URL, ADMIN_PASSWORD, shop details
+sudo cp .env.example .env && sudo nano .env     # set COOKIE_SECURE=1 (shop details can be set later in Settings)
 sudo mkdir -p data && sudo chown -R garnish:garnish /opt/garnish-billing && sudo chmod 600 .env
 
 # 3. Service
 sudo cp deploy/garnish-billing.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now garnish-billing
-sudo journalctl -u garnish-billing -f              # logs
 
-# 4. nginx and HTTPS
-sudo cp deploy/nginx.conf /etc/nginx/sites-available/garnish-billing   # change server_name
+# 4. nginx + HTTPS
+sudo cp deploy/nginx.conf /etc/nginx/sites-available/garnish-billing   # edit server_name
 sudo ln -s /etc/nginx/sites-available/garnish-billing /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d billing.yourdomain.com
 ```
 
-Sign in with `ADMIN_USER` and `ADMIN_PASSWORD`, then:
+Then open `https://billing.yourdomain.com` **straight away** and create the admin account on the setup screen. Alternatively, set `ADMIN_PASSWORD` in `.env` before starting.
 
-1. **Settings → Business settings:** phone, address, delivery charges.
-2. **Settings → Logins & roles:** one login per staff member.
-3. **HRM → Staff & Roles:** add staff and link each one to their login.
-4. **Finance → Accounts & Bank:** bKash, Nagad and bank accounts with their current balances.
-5. **Customers → Bulk Upload:** import products and customers from Excel (saved as CSV).
+**Update:** `cd /opt/garnish-billing && sudo -u garnish git pull && sudo systemctl restart garnish-billing`. The database upgrades itself.
+When upgrading from an older version, pending orders give back the stock they were holding (it's now taken on confirm). This happens once and is noted in each order's history.
 
-## Upgrading from the first version
+**Logs:** `sudo journalctl -u garnish-billing -f`
 
-The app folder, service name, user and database folder stay the same. Your old `.env` still works, because the old `ADMIN_PASSWORD`, `STEADFAST_*` and `SHOP_*` names are understood.
+### Switching a server that ran OMS v2
+
+This app uses `data/billing.db`, and OMS v2 used `data/oms.db`. Your original v1 `billing.db` is still there and upgrades automatically. Anything entered **only** in OMS v2 isn't carried over, so check before switching if OMS v2 was used for real orders.
 
 ```bash
 cd /opt/garnish-billing
 sudo systemctl stop garnish-billing
-sudo cp data/billing.db data/billing-before-v2.db                       # safety copy
+sudo cp -a data data-backup-$(date +%F)                                   # safety copy of both databases
 sudo -u garnish git pull
-sudo cp deploy/garnish-billing.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo cp deploy/nginx.conf /etc/nginx/sites-available/garnish-billing    # then put your server_name back
-sudo nginx -t && sudo systemctl reload nginx
-sudo systemctl start garnish-billing && sleep 2 && sudo systemctl stop garnish-billing   # creates data/oms.db
-sudo -u garnish node scripts/migrate-v1.js                               # copies orders, products and Steadfast keys
+sudo cp deploy/garnish-billing.service /etc/systemd/system/ && sudo systemctl daemon-reload   # starts src/server.js again
 sudo systemctl start garnish-billing
 ```
 
-The migration can run more than once; orders that are already there are skipped. The old version had no cost prices, so add those in **Products** to get correct profit figures.
+**Backups:** Settings → *Download backup*, or a nightly cron job: `sqlite3 /opt/garnish-billing/data/billing.db ".backup /root/backups/billing-$(date +%F).db"`
 
-## Steadfast
+## First-time setup checklist
 
-Everything is in **Courier → Steadfast**:
+1. **Settings → General:** shop name, phone, address, logo, invoice footer, delivery charges, order sources
+2. **Settings → Users:** add your team with the right roles
+3. **Products:** add products with SKU, price, cost and stock
+4. **Courier:** paste the Steadfast API key and secret key, click **Test connection**, then **Generate token** and copy the callback URL and token into Steadfast's webhook settings
+5. Create a test order and send it to Steadfast to check it end to end
 
-1. **API key and secret key:** from Steadfast → Tools → API. Click **Save keys**, then **Test connection**.
-2. **Webhook:** click **Create token**. In Steadfast → Tools → Webhook, paste the **Callback URL** (`https://your-domain/api/sf/webhook`) and the **Auth token**.
-3. **Backup status check:** every 30 minutes by default.
+## Daily workflow
 
-Every webhook is checked against Steadfast's `X-Signature` (HMAC-SHA256 with your token), and repeats are skipped using `Idempotency-Key`. Steadfast's `delivery_charge` is saved as the order's courier cost.
+1. New orders come in (staff enter them, or the website sends them through the API) and arrive as **pending**
+2. Call the customer, then **Mark confirmed**. The dashboard flags pending orders older than 24 hours
+3. **Orders → Print invoices / shipping labels** (they carry the barcode)
+4. **Packing:** scan each invoice, then scan the products into the box and confirm
+5. **Courier → Send selected to Steadfast**
+6. Steadfast updates the status automatically: in transit → delivered / returned
+7. When Steadfast pays out, go to **Orders → COD due**, select the orders and **Mark COD received**
 
-| Steadfast | Order status |
-|---|---|
-| in_review | RTS |
-| pending | Shipped |
-| hold | Hold |
-| delivered | Delivered |
-| partial_delivered | Partial (amount collected is saved) |
-| cancelled | Pending Return |
-| cancelled + return received | Returned (stock goes back) |
+## Website API
 
-## Website / app orders
-
-**Orders → Web Orders → Create API key.** Orders sent to this API appear as **Pending**, with stock taken out, the block list checked and an automatic SMS sent if one is set.
+Create a key in **Settings → Website API**. Send it as `X-API-Key: ghk_…` (or `Authorization: Bearer ghk_…`).
 
 ```http
-POST /api/public/orders
-X-Api-Key: gh_xxxxxxxx
+POST /api/v1/orders
 Content-Type: application/json
 
-{"name":"Rahim","phone":"01711111111","address":"House 1, Dhanmondi, Dhaka",
- "items":[{"sku":"GB-S","qty":1}],"delivery_charge":70,"advance":0,"external_id":"APP-1001"}
+{
+  "customer_name": "Rahim",
+  "customer_phone": "01712345678",
+  "customer_address": "House 5, Road 2, Mirpur 10, Dhaka",
+  "delivery_zone": "inside",          // or "outside"; sets the delivery charge from Settings
+  "items": [{ "sku": "GH-001", "qty": 2 }],
+  "paid": 0,                          // advance paid, optional
+  "discount": 0,                      // optional
+  "note": "Call first",               // shown to the courier, optional
+  "source": "Website"                 // optional, defaults to the key name
+}
 ```
 
-- `GET /api/public/orders/{invoice}`: status and Steadfast tracking link, for showing customers on your site.
-- `GET /api/public/products`: names, prices and stock.
-- Phone numbers can be `01…`, `8801…` or `+8801…`.
-- Items are matched by `sku`.
-- `external_id` stops the same order being saved twice.
+Response `201`: `{ "order": { "invoice_no": "GH00042", "total": 1360, "cod_amount": 1360, "status": "pending", … } }`
+Orders come in as **pending**, even if an item is out of stock: it just can't be confirmed until stock arrives.
+Validation problems (phone, address, unknown SKU, blocked customer) return `422 { "error": "…" }`.
 
-**WooCommerce:** Settings → Advanced → Webhooks → Topic *Order created*. Set the delivery URL to `https://your-domain/api/public/woocommerce?key=YOUR_KEY`, and set the secret to the same key.
+- `GET /api/v1/products` lists active products with SKU, price and stock
+- `GET /api/v1/orders/{invoice_no}` returns status, totals and tracking code
 
-## SMS
+Limit: 120 requests per minute per key.
 
-In **Ads & Marketing → SMS Marketing → Gateway & auto SMS**, paste your provider's "send SMS" link, for example BulkSMSBD, SSL Wireless, Alpha SMS or MiMSMS:
+## Steadfast notes
 
-```
-http://bulksmsbd.net/api/smsapi?api_key=KEY&type=text&senderid=ID&number={number}&message={message}
-```
-
-- `{number}` is sent as `8801…`. Use `{number11}` if your provider wants `01…`.
-- Write a message for each status (Pending, Shipped, Delivered…). They're sent automatically, including when Steadfast changes a status.
-- Campaigns can go to all customers, customers who received an order, customers inactive for 60+ days, or numbers you paste.
-- Every SMS is logged.
-
-## Backups
-
-```bash
-sudo crontab -u garnish -e
-0 3 * * * cd /opt/garnish-billing && /usr/bin/node scripts/backup.js >> data/backup.log 2>&1
-```
-
-This keeps the last 14 nightly copies in `data/backups/`. Copy them off the server now and then. **Settings → Download full backup** gives a JSON copy any time.
-
-Forgot a password? `sudo -u garnish node scripts/reset-password.js admin NewPassword123`
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `node:sqlite` error in the logs | Node is older than 22.13. Reinstall Node 22. |
-| "Steadfast replied 401" | Wrong API or secret key. After 10 wrong tries Steadfast locks them for an hour. |
-| Webhook health shows 401 in Steadfast | The Auth token doesn't match the one in Courier → Steadfast. |
-| Webhook health shows 503 | No webhook token yet. Click **Create token**. |
-| Live updates are slow | Add the `/api/events` block from `deploy/nginx.conf` to your nginx file. |
-| SMS shows "Failed" | Open the SMS log to see the gateway's reply. Check the link and your SMS balance. |
+Built against Steadfast's v1 API (`portal.packzy.com/api/v1`: `create_order`, `status_by_cid`, `get_balance`, webhook `delivery_status` / `tracking_update`).
+Status mapping: `delivered` → delivered, `partial_delivered` → partial delivered, `cancelled` → returned (stock goes back), `hold` → on hold, everything else in progress → in transit.
+Before going live, send one real test parcel and confirm it appears correctly in the Steadfast panel.
 
 ## Project layout
 
 ```
-server.js            server: logins, data sync, Steadfast, webhook, web orders, SMS, activity log
-public/              the app: index.html, core.js, orders.js, stock.js, work.js, money.js, extra.js
-scripts/             backup.js, reset-password.js, migrate-v1.js
-test/                oms.test.js (end-to-end), mock-services.js (fake Steadfast and SMS)
-deploy/              systemd service and nginx config
-data/                database (created on first start, not in git)
+src/server.js      entry point
+src/app.js         routes, permissions, webhook, API
+src/db.js          SQLite schema, migrations, data functions, reports
+src/auth.js        roles, password hashing
+src/barcode.js     Code 128 barcode generator (SVG)
+src/steadfast.js   Steadfast client, status mapping, poller
+src/views.js       HTML pages
+src/config.js      .env loading
+public/            CSS and browser script
+test/              node:test suite (mock Steadfast)
+deploy/            systemd and nginx configs
 ```

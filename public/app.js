@@ -1,0 +1,312 @@
+// Garnish Hunt Billing — small progressive enhancements. Everything works without JS too.
+const fmt = (n) => '৳' + Math.round(n).toLocaleString('en-IN');
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+// ---------- order form ----------
+(() => {
+  const form = document.getElementById('order-form');
+  if (!form) return;
+  const tbody = $('#items tbody', form);
+  const tpl = document.getElementById('item-row');
+  const num = (name) => Number(form.elements[name]?.value) || 0;
+  const dc = form.elements.delivery_charge;
+  const zone = form.elements.delivery_zone;
+
+  function recalc() {
+    let subtotal = 0;
+    $$('tr', tbody).forEach((tr) => {
+      const opt = $('select', tr).selectedOptions[0];
+      const qtyInput = tr.querySelector('[name="qty"]');
+      const price = Number(opt?.dataset.price || 0);
+      const qty = Number(qtyInput.value) || 0;
+      const stock = opt?.dataset.stock;
+      const sameQty = $$('tr', tbody).filter((r) => $('select', r).value && $('select', r).value === $('select', tr).value)
+        .reduce((t, r) => t + (Number(r.querySelector('[name="qty"]').value) || 0), 0);
+      tr.classList.toggle('over', stock !== undefined && sameQty > Number(stock));
+      $('.line', tr).textContent = fmt(price * qty);
+      subtotal += price * qty;
+    });
+    const warn = document.getElementById('stock-warn');
+    if (warn) warn.hidden = !$$('tr.over', tbody).length;
+    const total = Math.max(0, subtotal + num('delivery_charge') - num('discount'));
+    $('#subtotal').textContent = fmt(subtotal);
+    $('#total').textContent = fmt(total);
+    $('#cod').textContent = fmt(Math.max(0, total - num('paid')));
+  }
+
+  function addRow(item) {
+    tbody.appendChild(tpl.content.cloneNode(true));
+    const tr = tbody.lastElementChild;
+    if (item) {
+      $('select', tr).value = String(item.product_id || '');
+      tr.querySelector('[name="qty"]').value = item.qty || 1;
+    }
+    recalc();
+    return tr;
+  }
+
+  let items = [];
+  try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
+  if (items.length) items.forEach(addRow); else addRow();
+
+  $('#add-item').addEventListener('click', () => $('select', addRow()).focus());
+  tbody.addEventListener('click', (e) => {
+    if (e.target.classList.contains('remove')) {
+      if (tbody.children.length > 1) e.target.closest('tr').remove();
+      recalc();
+    }
+  });
+  zone?.addEventListener('change', () => {
+    dc.value = zone.value === 'outside' ? form.dataset.outside : form.dataset.inside;
+    recalc();
+  });
+  form.addEventListener('input', recalc);
+  form.addEventListener('change', recalc);
+
+  // Customer lookup by phone
+  const phone = form.querySelector('[data-lookup]');
+  const info = $('#customer-info');
+  const blockedBox = $('#allow-blocked');
+  let last = '';
+  async function lookup() {
+    const p = phone.value.replace(/\D/g, '');
+    if (p.length < 11 || p === last) return;
+    last = p;
+    try {
+      const r = await fetch(`/customers/lookup?phone=${encodeURIComponent(phone.value)}`, { headers: { Accept: 'application/json' } });
+      const d = await r.json();
+      info.hidden = false;
+      if (!d.valid) { info.className = 'customer-info bad'; info.textContent = 'This doesn’t look like a valid BD mobile number.'; blockedBox.hidden = true; return; }
+      if (!d.found) { info.className = 'customer-info'; info.textContent = 'New customer.'; blockedBox.hidden = true; return; }
+      const s = d.stats;
+      info.className = `customer-info risk-${d.blocked ? 'high' : s.risk}`;
+      info.textContent = `${d.blocked ? '⛔ BLOCKED · ' : ''}Returning customer — ${s.orders} orders, ${s.delivered} delivered, ${s.returned} returned (${s.returnRate}% returns)${d.note ? ` · Note: ${d.note}` : ''}`;
+      blockedBox.hidden = !d.blocked;
+      if (!form.elements.customer_name.value) form.elements.customer_name.value = d.name || '';
+      if (!form.elements.customer_address.value) form.elements.customer_address.value = d.address || '';
+    } catch { /* offline: ignore */ }
+  }
+  phone?.addEventListener('blur', lookup);
+  phone?.addEventListener('input', () => { if (phone.value.replace(/\D/g, '').length >= 11) lookup(); });
+  if (phone?.value) lookup();
+})();
+
+// ---------- bulk selection bar ----------
+(() => {
+  const bar = document.querySelector('[data-bulk]');
+  if (!bar) return;
+  const count = $('[data-selected-count]', bar);
+  const update = () => {
+    const n = $$('input[name="order_id"]:checked').length;
+    count.textContent = `${n} selected`;
+    bar.classList.toggle('active', n > 0);
+  };
+  document.addEventListener('change', (e) => { if (e.target.name === 'order_id' || e.target.dataset.checkAll) update(); });
+  bar.addEventListener('submit', (e) => {
+    const action = bar.elements.action.value;
+    if (action === 'cancel' && !confirm('Cancel the selected orders? Their stock goes back.')) e.preventDefault();
+    if (action === 'send' && !confirm('Send the selected orders to Steadfast now?')) e.preventDefault();
+    if (action.startsWith('print')) bar.target = '_blank'; else bar.removeAttribute('target');
+  });
+  update();
+})();
+
+// ---------- global helpers: copy, select-all, confirm, print, mobile nav ----------
+document.addEventListener('click', (e) => {
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    const input = document.getElementById(copy.dataset.copy);
+    input.select();
+    (navigator.clipboard ? navigator.clipboard.writeText(input.value) : Promise.resolve(document.execCommand('copy')))
+      .then(() => { const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(() => (copy.textContent = t), 1500); });
+  }
+  const all = e.target.closest('[data-check-all]');
+  if (all) {
+    $$(`input[name="${all.dataset.checkAll}"]`).forEach((c) => (c.checked = all.checked));
+    all.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  if (e.target.closest('[data-print]')) window.print();
+  const tog = e.target.closest('[data-toggle]');
+  if (tog) document.getElementById(tog.dataset.toggle)?.classList.toggle('open');
+});
+document.addEventListener('submit', (e) => {
+  const btn = e.submitter && e.submitter.dataset.confirm ? e.submitter : e.target.querySelector('[data-confirm]');
+  if (btn && btn.dataset.confirm && !window.confirm(btn.dataset.confirm)) e.preventDefault();
+});
+
+// Auto-hide success messages
+setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
+
+// ---------- packing station ----------
+(() => {
+  const root = document.getElementById('packing');
+  if (!root) return;
+  const invInput = $('#scan-invoice');
+  const skuInput = $('#scan-sku');
+  const invMsg = $('#invoice-msg');
+  const area = $('#pack-area');
+  const done = $('#pk-done');
+  const confirmBtn = $('#pk-confirm');
+  let order = null;   // { id, invoice_no, lines: [{sku, name, qty}] }
+  let scans = [];     // [{ sku, ok, reason, name }]
+  let busy = false;
+
+  // Short beeps so staff can work without looking at the screen
+  let ac;
+  const beep = (ok) => {
+    try {
+      ac ||= new (window.AudioContext || window.webkitAudioContext)();
+      const o = ac.createOscillator(); const g = ac.createGain();
+      o.type = ok ? 'sine' : 'square'; o.frequency.value = ok ? 1046 : 220;
+      g.gain.value = 0.08; o.connect(g); g.connect(ac.destination);
+      o.start(); o.stop(ac.currentTime + (ok ? 0.08 : 0.35));
+    } catch { /* no audio */ }
+  };
+  const norm = (v) => String(v || '').trim().toUpperCase();
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  function showInvoiceError(text) {
+    invMsg.hidden = false; invMsg.className = 'scan-msg bad'; invMsg.textContent = text;
+    beep(false); invInput.select();
+  }
+
+  async function loadOrder(code) {
+    if (!code || busy) return;
+    busy = true;
+    try {
+      const r = await fetch(`/packing/lookup?code=${encodeURIComponent(code)}`, { headers: { Accept: 'application/json' } });
+      const d = await r.json();
+      if (!r.ok) return showInvoiceError(d.error || 'Order not found');
+      order = d.order; scans = [];
+      invMsg.hidden = true; done.hidden = true; area.hidden = false;
+      $('#step-invoice').classList.add('compact');
+      $('#pk-invoice').textContent = order.invoice_no;
+      $('#pk-customer').innerHTML = `<b>${esc(order.customer_name)}</b> · ${esc(order.customer_phone)}<br><small class="muted">${esc(order.customer_address)}</small><br>COD <b>৳${Number(order.cod).toLocaleString('en-IN')}</b>`;
+      $('#pk-note').hidden = !order.note; $('#pk-note').textContent = order.note ? `Courier note: ${order.note}` : '';
+      $('#pk-repack').hidden = !order.packed_at;
+      $('#pk-repack').textContent = order.packed_at ? `Already packed${order.packed_by ? ` by ${order.packed_by}` : ''} at ${order.packed_at}. Scanning again will re-pack it.` : '';
+      invInput.value = '';
+      render(); beep(true);
+      skuInput.focus();
+    } catch { showInvoiceError('Network error, try again'); } finally { busy = false; }
+  }
+
+  function counts() {
+    const c = new Map();
+    for (const s of scans) if (s.ok) c.set(s.sku, (c.get(s.sku) || 0) + 1);
+    return c;
+  }
+
+  function addScan(raw) {
+    const sku = norm(raw);
+    if (!sku || !order) return;
+    const line = order.lines.find((l) => l.sku === sku);
+    const have = counts().get(sku) || 0;
+    let entry;
+    if (!line) entry = { sku, ok: false, reason: 'Not in this order' };
+    else if (have >= line.qty) entry = { sku, ok: false, name: line.name, reason: `Extra: only ${line.qty} needed` };
+    else entry = { sku, ok: true, name: line.name };
+    scans.unshift(entry);
+    beep(entry.ok);
+    render();
+  }
+
+  function removeScan(i) {
+    scans.splice(i, 1);
+    // re-validate remaining scans in scan order (an "extra" may now be valid)
+    const ordered = scans.slice().reverse().map((s) => s.sku);
+    scans = [];
+    for (const sku of ordered) {
+      const line = order.lines.find((l) => l.sku === sku);
+      const have = counts().get(sku) || 0;
+      scans.unshift(!line ? { sku, ok: false, reason: 'Not in this order' }
+        : have >= line.qty ? { sku, ok: false, name: line.name, reason: `Extra: only ${line.qty} needed` }
+          : { sku, ok: true, name: line.name });
+    }
+    render();
+    skuInput.focus();
+  }
+
+  function render() {
+    const c = counts();
+    const need = order.lines.reduce((t, l) => t + l.qty, 0);
+    const got = order.lines.reduce((t, l) => t + Math.min(l.qty, c.get(l.sku) || 0), 0);
+    const bad = scans.filter((s) => !s.ok).length;
+    const complete = got === need && bad === 0;
+
+    $('#pk-lines').innerHTML = order.lines.map((l) => {
+      const n = c.get(l.sku) || 0;
+      const st = n >= l.qty ? 'done' : n > 0 ? 'part' : '';
+      return `<tr class="pl-${st || 'todo'}"><td>${esc(l.name)}</td><td><code>${esc(l.sku)}</code></td><td class="r">${l.qty}</td><td class="r"><b>${n}</b></td><td>${st === 'done' ? '✓' : ''}</td></tr>`;
+    }).join('');
+    $('#pk-progress').style.width = `${need ? (got / need) * 100 : 0}%`;
+    $('#pk-progress').classList.toggle('full', complete);
+    $('#pk-count').textContent = `${got} of ${need} item${need === 1 ? '' : 's'} scanned`;
+
+    $('#pk-scans').innerHTML = scans.map((s, i) => `<li class="${s.ok ? 'ok' : 'bad'}">
+      <span class="sc-icon">${s.ok ? '✓' : '✕'}</span>
+      <span class="sc-text"><code>${esc(s.sku)}</code> ${s.name ? esc(s.name) : ''}${s.ok ? '' : ` <b>${esc(s.reason)}</b>`}</span>
+      <button type="button" class="sc-del" data-del="${i}" aria-label="Remove this scan" title="Remove">✕</button></li>`).join('')
+      || '<li class="empty">Box is empty. Scan the first product.</li>';
+
+    const status = $('#pk-status');
+    if (bad) { status.className = 'pack-status bad'; status.textContent = `✕ ${bad} wrong scan${bad > 1 ? 's' : ''}: take the item out, remove the red line, then scan the right product`; }
+    else if (complete) { status.className = 'pack-status ok'; status.textContent = '✓ All items verified. Press Enter or Confirm pack.'; }
+    else { status.className = 'pack-status'; status.textContent = `${need - got} more to scan`; }
+
+    confirmBtn.disabled = !complete;
+    skuInput.classList.toggle('has-error', bad > 0);
+  }
+
+  async function confirmPack() {
+    if (confirmBtn.disabled || busy) return;
+    busy = true; confirmBtn.disabled = true;
+    try {
+      const r = await fetch(`/packing/${order.id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ scans: scans.filter((s) => s.ok).map((s) => s.sku) }),
+      });
+      const d = await r.json();
+      if (!r.ok) { $('#pk-status').className = 'pack-status bad'; $('#pk-status').textContent = d.error || 'Could not confirm'; beep(false); return; }
+      beep(true); setTimeout(() => beep(true), 120);
+      $('#pk-done-title').textContent = `${order.invoice_no} packed`;
+      $('#pk-done-sub').textContent = `${order.lines.reduce((t, l) => t + l.qty, 0)} items verified · ${d.order.packed_by || ''} · ${d.order.packed_at}`;
+      reset(true);
+    } catch { $('#pk-status').textContent = 'Network error, try again'; } finally { busy = false; if (order) render(); }
+  }
+
+  function reset(showDone = false) {
+    order = null; scans = [];
+    area.hidden = true; done.hidden = !showDone;
+    $('#step-invoice').classList.remove('compact');
+    invInput.value = ''; skuInput.value = '';
+    invInput.focus();
+  }
+
+  invInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loadOrder(invInput.value.trim()); }
+  });
+  skuInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = skuInput.value.trim();
+      skuInput.value = '';
+      if (v) addScan(v); else confirmPack();   // Enter on an empty box = confirm
+    } else if (e.key === 'Backspace' && !skuInput.value && scans.length) {
+      e.preventDefault(); removeScan(0);
+    } else if (e.key === 'Escape') { reset(); }
+  });
+  confirmBtn.addEventListener('click', confirmPack);
+  $('#pk-undo').addEventListener('click', () => { if (scans.length) removeScan(0); });
+  $('#pk-reset').addEventListener('click', () => reset());
+  $('#pk-scans').addEventListener('click', (e) => { const b = e.target.closest('[data-del]'); if (b) removeScan(Number(b.dataset.del)); });
+  // Keep the cursor in the right box so a scanner never types into nowhere
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('input, button, a, select, textarea, summary')) return;
+    (order ? skuInput : invInput).focus();
+  });
+
+  const pre = new URLSearchParams(location.search).get('invoice');
+  if (pre) loadOrder(pre);
+})();
