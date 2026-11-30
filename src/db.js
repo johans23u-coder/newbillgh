@@ -16,7 +16,9 @@ export const STATUSES = [
 ];
 export const OPEN_STATUSES = ['pending', 'confirmed'];
 export const COURIER_STATUSES = ['shipped', 'in_transit', 'on_hold'];
-export const RESTOCK_STATUSES = new Set(['cancelled', 'returned']);
+// Orders in these statuses have their products taken out of stock.
+// Pending orders do NOT hold stock; confirming needs every product in stock.
+export const HOLD_STATUSES = new Set(['confirmed', 'shipped', 'in_transit', 'on_hold', 'delivered', 'partial_delivered']);
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -126,6 +128,7 @@ const MIGRATIONS = [
   ['order_items', 'cost', 'INTEGER NOT NULL DEFAULT 0'],
   ['order_events', 'user_name', 'TEXT'],
   ['sessions', 'user_id', 'INTEGER'],
+  ['orders', 'stock_held', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const INDEXES = `
@@ -141,10 +144,12 @@ export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  const added = new Set();
   for (const [table, col, ddl] of MIGRATIONS) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+    if (!cols.includes(col)) { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`); added.add(`${table}.${col}`); }
   }
+  if (added.has('orders.stock_held')) migrateStockHolding(db);
   db.exec(INDEXES);
   db.exec('DELETE FROM sessions WHERE user_id IS NULL'); // v1 sessions had no user
   // Backfill customers from existing orders (no-op once done)
@@ -152,6 +157,24 @@ export function openDb(file) {
     SELECT customer_phone, customer_name, customer_address FROM orders o
     WHERE id = (SELECT MAX(id) FROM orders WHERE customer_phone = o.customer_phone)`);
   return db;
+}
+
+/**
+ * One-time move to "stock is taken on confirm": older versions took stock when an order was
+ * created. Mark which orders currently hold stock, then give back the stock that pending orders hold.
+ */
+function migrateStockHolding(db) {
+  tx(db, () => {
+    db.exec('UPDATE orders SET stock_held = CASE WHEN stock_restored = 0 THEN 1 ELSE 0 END');
+    const pending = db.prepare("SELECT id, invoice_no FROM orders WHERE status = 'pending' AND stock_held = 1").all();
+    for (const o of pending) {
+      for (const it of db.prepare('SELECT product_id, qty FROM order_items WHERE order_id = ? AND product_id IS NOT NULL').all(o.id)) {
+        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(it.qty, it.product_id);
+      }
+      db.prepare('UPDATE orders SET stock_held = 0 WHERE id = ?').run(o.id);
+      db.prepare("INSERT INTO order_events (order_id, kind, message) VALUES (?, 'stock', 'Stock released: pending orders no longer hold stock (taken when confirmed)')").run(o.id);
+    }
+  });
 }
 
 export function tx(db, fn) {
@@ -199,8 +222,11 @@ export function createRepo(db, opts) {
     if (isDate(to)) { where.push(`date(${col}, ?) <= ?`); args.push(tz, to); }
   };
 
-  /** Validate items [{product_id|sku, qty}] against stock. `credit` = stock to add back first (when editing). */
-  function resolveItems(items, credit = new Map()) {
+  /**
+   * Validate items [{product_id|sku, qty}]. Merges repeated products.
+   * With `check`, also requires enough stock; `credit` = stock this order already holds (when editing).
+   */
+  function resolveItems(items, { check = false, credit = new Map() } = {}) {
     const merged = new Map();
     for (const i of items || []) {
       const qty = toInt(i.qty);
@@ -216,11 +242,13 @@ export function createRepo(db, opts) {
     if (!merged.size) throw new UserError('Add at least one product');
     let subtotal = 0;
     const lines = [...merged.values()];
+    const short = [];
     for (const { p, qty } of lines) {
       const available = p.stock + (credit.get(p.id) || 0);
-      if (available < qty) throw new UserError(`Not enough stock for "${p.name}" (have ${available}, need ${qty})`);
+      if (check && available < qty) short.push({ name: p.name, have: Math.max(0, available), need: qty });
       subtotal += p.price * qty;
     }
+    if (short.length) throw new UserError(shortageText(short));
     return { lines, subtotal };
   }
 
@@ -259,6 +287,15 @@ export function createRepo(db, opts) {
     }
   }
 
+  /** Products in this order that don't have enough stock right now (ignores stock the order already holds). */
+  function shortages(orderId) {
+    const o = q('SELECT stock_held FROM orders WHERE id = ?').get(orderId);
+    if (!o || o.stock_held) return [];
+    return q(`SELECT i.name, MAX(p.stock) AS have, SUM(i.qty) AS need FROM order_items i JOIN products p ON p.id = i.product_id
+      WHERE i.order_id = ? GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)`).all(orderId)
+      .map((r) => ({ name: r.name, have: Math.max(0, r.have), need: r.need }));
+  }
+
   const repo = {
     // ================= products =================
     listProducts({ includeInactive = true, search = '' } = {}) {
@@ -266,7 +303,9 @@ export function createRepo(db, opts) {
       const args = [];
       if (!includeInactive) where.push('active = 1');
       if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
-      return q(`SELECT * FROM products ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY active DESC, category, name`).all(...args);
+      return q(`SELECT p.*, COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
+          WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty
+        FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY active DESC, category, name`).all(...args);
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
     getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
@@ -277,6 +316,7 @@ export function createRepo(db, opts) {
       category = String(category || '').trim() || null;
       price = toInt(price); cost = toInt(cost); stock = toInt(stock);
       if (price < 0 || cost < 0) throw new UserError('Price and cost cannot be negative');
+      if (stock < 0) throw new UserError('Stock cannot be negative');
       active = active ? 1 : 0;
       if (sku) {
         const clash = q('SELECT id FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
@@ -296,6 +336,7 @@ export function createRepo(db, opts) {
     adjustStock(id, delta) {
       const p = repo.getProduct(id);
       if (!p) throw new UserError('Product not found');
+      if (p.stock + toInt(delta) < 0) throw new UserError(`${p.name} has only ${p.stock} in stock — can’t remove ${-toInt(delta)}`);
       q('UPDATE products SET stock = stock + ? WHERE id = ?').run(toInt(delta), id);
     },
     productCategories() {
@@ -365,7 +406,6 @@ export function createRepo(db, opts) {
         q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
         for (const { p, qty } of lines) {
           q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
-          q('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, p.id);
         }
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
@@ -379,17 +419,20 @@ export function createRepo(db, opts) {
       if (o.consignment_id || !OPEN_STATUSES.includes(o.status)) throw new UserError('Only pending or confirmed orders that are not with the courier can be edited');
       const { customer_name, customer_address, phone } = validateCustomer(d);
       return tx(db, () => {
+        const held = Boolean(o.stock_held);
         const credit = new Map();
-        for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(id)) {
-          if (it.product_id) credit.set(it.product_id, (credit.get(it.product_id) || 0) + it.qty);
+        if (held) {
+          for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(id)) {
+            if (it.product_id) credit.set(it.product_id, (credit.get(it.product_id) || 0) + it.qty);
+          }
         }
-        const { lines, subtotal } = resolveItems(d.items, credit);
+        const { lines, subtotal } = resolveItems(d.items, { check: held, credit });
         const m = money(d, subtotal);
-        restock(id, +1);
+        if (held) restock(id, +1);
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         for (const { p, qty } of lines) {
           q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
-          q('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, p.id);
+          if (held) q('UPDATE products SET stock = stock - ? WHERE id = ?').run(qty, p.id);
         }
         q(`UPDATE orders SET customer_name=?, customer_phone=?, customer_address=?, note=?, internal_note=?, source=?, delivery_zone=?,
             subtotal=?, delivery_charge=?, discount=?, total=?, paid=?, updated_at=datetime('now') WHERE id=?`)
@@ -433,6 +476,7 @@ export function createRepo(db, opts) {
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
       else if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
       if (source) { where.push('o.source = ?'); args.push(source); }
+      if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
       if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
       if (search) {
         where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
@@ -441,7 +485,8 @@ export function createRepo(db, opts) {
       }
       dateFilter(from, to, where, args);
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
-      const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text
+      const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
+          ${SHORT_SQL} AS short_stock
         FROM orders o ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const agg = q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM orders o ${w}`).get(...args);
       return { rows, total: agg.n, amount: agg.amount };
@@ -451,20 +496,29 @@ export function createRepo(db, opts) {
       return q("SELECT DISTINCT source FROM orders WHERE source IS NOT NULL AND source != '' ORDER BY source").all().map((r) => r.source);
     },
 
-    setStatus(id, status, { source = 'admin', user = null, message } = {}) {
+    /**
+     * Change an order's status. Moving into a stock-holding status (confirmed and later) takes the
+     * products out of stock and is refused if any product is short — unless `force` (used only for
+     * courier updates about a parcel that has physically left). Leaving those statuses puts stock back.
+     */
+    setStatus(id, status, { source = 'admin', user = null, message, force = false } = {}) {
       if (!STATUSES.includes(status)) throw new UserError(`Unknown status: ${status}`);
       return tx(db, () => {
         const o = q('SELECT * FROM orders WHERE id = ?').get(id);
         if (!o) throw new UserError('Order not found');
         if (o.status === status) return false;
-        q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
-        if (RESTOCK_STATUSES.has(status) && !o.stock_restored) {
+        const hold = HOLD_STATUSES.has(status);
+        if (hold && !o.stock_held) {
+          const short = shortages(id);
+          if (short.length && !force) throw new UserError(`${o.invoice_no} can’t be ${status.replace(/_/g, ' ')}: ${shortageText(short)}`);
+          restock(id, -1);
+          q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
+          if (short.length) addEvent(id, 'stock', `Stock went negative on courier update — ${shortageText(short)}`);
+        } else if (!hold && o.stock_held) {
           restock(id, +1);
-          q('UPDATE orders SET stock_restored = 1 WHERE id = ?').run(id);
-        } else if (!RESTOCK_STATUSES.has(status) && o.stock_restored) {
-          restock(id, -1); // re-opened after cancel/return
-          q('UPDATE orders SET stock_restored = 0 WHERE id = ?').run(id);
+          q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
         }
+        q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
         addEvent(id, 'status', `${o.status} → ${status}${source !== 'admin' ? ` (${source})` : ''}${message ? ` — ${message}` : ''}`, user?.name);
         return true;
       });
@@ -508,6 +562,9 @@ export function createRepo(db, opts) {
 
     addEvent,
 
+    /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
+    stockShortages(id) { return shortages(id); },
+
     ordersToPoll() {
       return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
         AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at LIMIT 300`).all();
@@ -528,11 +585,12 @@ export function createRepo(db, opts) {
       const month = q("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amt FROM orders WHERE strftime('%Y-%m', created_at, ?) = strftime('%Y-%m', 'now', ?) AND status != 'cancelled'").get(tz, tz);
       const codWithCourier = q("SELECT COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('shipped','in_transit','on_hold')").get().amt;
       const codDue = q("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid),0) AS amt FROM orders WHERE status IN ('delivered','partial_delivered') AND cod_received = 0 AND total > paid").get();
+      const shortCount = q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${SHORT_SQL}`).get().n;
       const staleCount = q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending' AND created_at < datetime('now', '-1 day')").get().n;
       const lowStock = q('SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock LIMIT 10').all(S().lowStock);
       const recent = q('SELECT * FROM orders ORDER BY id DESC LIMIT 8').all();
       const r30 = repo.report({ from: daysAgo(29, tz), to: daysAgo(0, tz) });
-      return { byStatus, today, month, codWithCourier, codDue, staleCount, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
+      return { byStatus, today, month, codWithCourier, codDue, staleCount, shortCount, lowStock, recent, series: repo.dailySeries(daysAgo(13, tz), daysAgo(0, tz)), r30 };
     },
 
     dailySeries(from, to) {
@@ -686,3 +744,11 @@ function daysAgo(n, tz) {
   return new Date(Date.now() + hours * 3600e3 - n * 86400e3).toISOString().slice(0, 10);
 }
 export { daysAgo };
+
+/** SQL expression: 1 if any product in order `o` has less stock than the order needs (for orders not holding stock). */
+const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
+  WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
+
+export function shortageText(short) {
+  return `not enough stock for ${short.map((x) => `${x.name} (have ${x.have}, need ${x.need})`).join(', ')}`;
+}

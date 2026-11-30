@@ -134,13 +134,24 @@ test('upgrades an existing v1 database in place', async () => {
     CREATE TABLE order_events (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE TABLE sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
     INSERT INTO sessions VALUES ('old', 99999999999999);
-    INSERT INTO orders (invoice_no, customer_name, customer_phone, customer_address, total) VALUES ('GH00001', 'Old Customer', '01711111111', 'Banani, Dhaka', 500);`);
+    INSERT INTO orders (invoice_no, customer_name, customer_phone, customer_address, total) VALUES ('GH00001', 'Old Customer', '01711111111', 'Banani, Dhaka', 500);
+    INSERT INTO products (name, sku, price, stock) VALUES ('Box', 'B1', 250, 3);
+    INSERT INTO order_items (order_id, product_id, name, price, qty) VALUES (1, 1, 'Box', 250, 2);
+    INSERT INTO orders (invoice_no, customer_name, customer_phone, customer_address, total, status) VALUES ('GH00002', 'Old Customer', '01711111111', 'Banani, Dhaka', 250, 'confirmed');
+    INSERT INTO order_items (order_id, product_id, name, price, qty) VALUES (2, 1, 'Box', 250, 1);
+    INSERT INTO orders (invoice_no, customer_name, customer_phone, customer_address, total, status, stock_restored) VALUES ('GH00003', 'Old Customer', '01711111111', 'Banani, Dhaka', 250, 'cancelled', 1);
+    INSERT INTO order_items (order_id, product_id, name, price, qty) VALUES (3, 1, 'Box', 250, 1);`);
   old.close();
   const app = await startApp({}, file);
   try {
     const o = app.repo.getOrderByInvoice('GH00001');
     assert.equal(o.cod_received, 0);
     assert.equal(app.repo.getCustomerByPhone('01711111111').name, 'Old Customer');
+    // v1 took stock at creation: the pending order's 2 go back, confirmed keeps its 1, cancelled already returned
+    assert.equal(app.repo.getProduct(1).stock, 5);
+    assert.equal(o.stock_held, 0);
+    assert.equal(app.repo.getOrderByInvoice('GH00002').stock_held, 1);
+    assert.equal(app.repo.getOrderByInvoice('GH00003').stock_held, 0);
     const b = browser(app.base);
     await b.login('admin', 'secret123');
     assert.equal((await b.get('/orders/1')).status, 200);
@@ -178,9 +189,6 @@ describe('main app', () => {
   });
 
   test('orders: full lifecycle with Steadfast, webhook, COD and profit', async () => {
-    const bad = await admin.post('/orders', orderForm({ customer_name: 'Rahim', customer_phone: '01712345678', customer_address: 'Mirpur 10, Dhaka', delivery_zone: 'inside', delivery_charge: 60 }, [[hp.id, 50]]));
-    assert.equal(bad.status, 400);
-    assert.match(await bad.text(), /Not enough stock/);
 
     // 2×650 + 1×200 + 60 − 30 = 1530, 100 advance → COD 1430
     const r = await admin.post('/orders', orderForm({ customer_name: 'Rahim <script>', customer_phone: '+8801712345678', customer_address: 'Mirpur 10, Dhaka',
@@ -194,7 +202,7 @@ describe('main app', () => {
     assert.equal(o.cod, 1430);
     assert.equal(o.created_by, 'Admin');
     assert.equal(o.source, 'Facebook');
-    assert.equal(app.repo.getProduct(gb.id).stock, 8);
+    assert.equal(app.repo.getProduct(gb.id).stock, 10, 'pending order does not take stock');
 
     const html = await (await admin.get(`/orders/${id}`)).text();
     assert.ok(html.includes('Rahim &lt;script&gt;') && !html.includes('Rahim <script>'), 'escaped');
@@ -207,6 +215,7 @@ describe('main app', () => {
     assert.match(lab, /COD <b>৳1,430/);
 
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    assert.equal(app.repo.getProduct(gb.id).stock, 8, 'confirming takes stock');
     assert.equal((await admin.post(`/orders/${id}/send`)).status, 303);
     assert.deepEqual(sent.at(-1), { invoice: o.invoice_no, recipient_name: 'Rahim <script>', recipient_phone: '01712345678', recipient_address: 'Mirpur 10, Dhaka', cod_amount: 1430, note: 'Call first' });
     o = app.repo.getOrder(id);
@@ -253,6 +262,7 @@ describe('main app', () => {
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Karim', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram', delivery_zone: 'outside' }, [[gb.id, 2]])));
     let o = app.repo.getOrder(id);
     assert.equal(o.delivery_charge, 120, 'outside-Dhaka default');
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
     const stockBefore = app.repo.getProduct(gb.id).stock;
     const e = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'Karim Uddin', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram', delivery_zone: 'outside', delivery_charge: 120 }, [[gb.id, 1], [hp.id, 2]]));
     assert.equal(e.status, 303);
@@ -261,13 +271,86 @@ describe('main app', () => {
     assert.equal(o.total, 650 + 400 + 120);
     assert.equal(app.repo.getProduct(gb.id).stock, stockBefore + 1);
     const bad = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'K', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[hp.id, 999]]));
-    assert.equal(bad.status, 400);
+    assert.equal(bad.status, 400, 'confirmed order cannot be edited beyond stock');
+    assert.match(await bad.text(), /not enough stock for Herb Pack/);
     assert.equal(app.repo.getOrder(id).total, 1170, 'failed edit changes nothing');
     const s = app.repo.getProduct(hp.id).stock;
     await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
     assert.equal(app.repo.getProduct(hp.id).stock, s + 2);
-    app.repo.setStatus(id, 'pending');
-    assert.equal(app.repo.getProduct(hp.id).stock, s);
+    app.repo.setStatus(id, 'confirmed');
+    assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
+  });
+
+  test('stock rule: an order can only be confirmed when every product is in stock', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Rare Saffron', sku: 'RS1', price: 900, cost: 600, stock: 2, active: 1 }));
+    // the reported case: stock 2, order 3
+    const r = await admin.post('/orders', orderForm({ customer_name: 'Mitu', customer_phone: '01744444444', customer_address: 'Mohammadpur, Dhaka' }, [[p.id, 3]]));
+    assert.equal(r.status, 303, 'order can still be taken as pending');
+    const id = idFrom(r);
+    assert.equal(app.repo.getOrder(id).status, 'pending');
+    assert.equal(app.repo.getProduct(p.id).stock, 2, 'pending holds no stock');
+    assert.deepEqual(app.repo.stockShortages(id), [{ name: 'Rare Saffron', have: 2, need: 3 }]);
+
+    // 1. single status change is refused, nothing moves
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    assert.equal(admin.flash().type, 'error');
+    assert.match(admin.flash().text, /not enough stock for Rare Saffron \(have 2, need 3\)/);
+    assert.equal(app.repo.getOrder(id).status, 'pending');
+    assert.equal(app.repo.getProduct(p.id).stock, 2);
+    // every later status is refused too (shipped, delivered…)
+    for (const st of ['shipped', 'in_transit', 'on_hold', 'delivered', 'partial_delivered']) {
+      await admin.post(`/orders/${id}/status`, { status: st });
+      assert.equal(app.repo.getOrder(id).status, 'pending', st);
+    }
+    // 2. bulk confirm skips it
+    const bulk = new URLSearchParams({ action: 'confirm' }); bulk.append('order_id', id);
+    await admin.post('/orders/bulk', bulk);
+    assert.equal(admin.flash().type, 'error');
+    assert.equal(app.repo.getOrder(id).status, 'pending');
+    // 3. sending to the courier is refused BEFORE a parcel is booked
+    const n = sent.length;
+    await admin.post(`/orders/${id}/send`);
+    assert.equal(sent.length, n, 'no Steadfast parcel created');
+    assert.match(admin.flash().text, /Add stock before sending/);
+    // 4. the order page explains and disables Confirm
+    const html = await (await admin.get(`/orders/${id}`)).text();
+    assert.match(html, /Can’t confirm yet/);
+    assert.match(html, /need <b>3<\/b>, only <b>2<\/b>/);
+    assert.match(html, /<button class="btn" disabled title="Not enough stock[^"]*">✓ Mark confirmed/);
+    // 5. it shows in the list, the "Need stock" tab, products and dashboard
+    assert.match(await (await admin.get('/orders?cod=short')).text(), new RegExp(app.repo.getOrder(id).invoice_no));
+    assert.match(await (await admin.get('/orders')).text(), /⚠ stock/);
+    assert.match(await (await admin.get('/products')).text(), /3 ⚠/);
+    assert.match(await (await admin.get('/')).text(), /can’t be confirmed — not enough stock/);
+    // 6. manual stock can't go negative
+    await admin.post(`/products/${p.id}/stock`, { delta: '-5' });
+    assert.equal(app.repo.getProduct(p.id).stock, 2);
+    assert.equal((await admin.post('/products', { id: p.id, name: p.name, sku: 'RS1', price: 900, stock: -1, active: '1' })).status, 400);
+
+    // two pending orders competing for the same stock: only the first confirmed wins
+    await admin.post(`/products/${p.id}/stock`, { delta: '2' }); // now 4
+    const other = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Rafi', customer_phone: '01755555555', customer_address: 'Badda, Dhaka 1212' }, [[p.id, 2]])));
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    assert.equal(app.repo.getOrder(id).status, 'confirmed');
+    assert.equal(app.repo.getProduct(p.id).stock, 1);
+    await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
+    assert.equal(app.repo.getOrder(other).status, 'pending', 'second order blocked: only 1 left');
+    assert.match(admin.flash().text, /have 1, need 2/);
+
+    // moving back to pending or cancelling gives the stock back
+    await admin.post(`/orders/${id}/status`, { status: 'pending' });
+    assert.equal(app.repo.getProduct(p.id).stock, 4);
+    await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
+    assert.equal(app.repo.getProduct(p.id).stock, 2);
+    await admin.post(`/orders/${other}/status`, { status: 'cancelled' });
+    assert.equal(app.repo.getProduct(p.id).stock, 4);
+    // reopening a cancelled order straight to confirmed is checked as well
+    await admin.post(`/products/${p.id}/stock`, { delta: '-3' }); // 1 left
+    await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
+    assert.equal(app.repo.getOrder(other).status, 'cancelled');
+    assert.equal(app.repo.getProduct(p.id).stock, 1);
+    // tidy: cancel the 3-unit order
+    await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
   });
 
   test('customers: lookup, history, blocking', async () => {

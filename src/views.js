@@ -110,6 +110,7 @@ export function dashboardPage(d, { steadfastOn, user }) {
   const withCourier = d.byStatus.shipped + d.byStatus.in_transit + d.byStatus.on_hold;
   const alerts = [];
   if (!steadfastOn && can(user, 'admin')) alerts.push('Steadfast isn’t connected — <a href="/courier">connect it on the Courier page</a>.');
+  if (d.shortCount) alerts.push(`<b>${d.shortCount}</b> pending order${d.shortCount > 1 ? 's' : ''} can’t be confirmed — not enough stock. <a href="/orders?cod=short">See which</a>${can(user, 'products') ? ' or <a href="/products">add stock</a>' : ''}.`);
   if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
   if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
   if (d.codDue.n && can(user, 'cod')) alerts.push(`${tk(d.codDue.amt)} COD from <b>${d.codDue.n}</b> delivered orders not yet marked received — <a href="/orders?cod=due">reconcile</a>.`);
@@ -152,7 +153,7 @@ ${rows.map((o) => `<tr>
   ${compact ? '' : `<td><small>${esc(o.items_text || '')}</small></td><td><small>${esc(o.source || '')}</small></td>`}
   <td class="r">${tk(o.total)}</td>
   ${compact ? '' : `<td class="r">${tk(o.total - o.paid)}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? (o.cod_received ? ' <span title="COD received" class="ok-text">✓</span>' : ' <span title="COD not yet received" class="muted">…</span>') : ''}</td>`}
-  <td>${badge(o.status)}${o.courier_status && !compact ? `<br><small class="muted">${esc(label(o.courier_status))}</small>` : ''}</td></tr>`).join('')}
+  <td>${badge(o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short" title="Not enough stock to confirm">⚠ stock</span>' : ''}${o.courier_status && !compact ? `<br><small class="muted">${esc(label(o.courier_status))}</small>` : ''}</td></tr>`).join('')}
 </tbody></table>`;
 }
 
@@ -163,6 +164,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
   <div class="actions">${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
 <nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, page: '' })}" class="${(f.status || '') === k ? 'on' : ''}">${t}</a>`).join('')}
+  <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
   ${can(user, 'cod') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
@@ -197,8 +199,10 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   const v = (k, d = '') => esc(src[k] ?? d);
   const zone = src.delivery_zone || 'inside';
   const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty })) : values.items || [];
+  // For a confirmed order being edited, the stock it already holds is available to it.
+  const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   const opts = products.filter((p) => p.active || items.some((i) => Number(i.product_id) === p.id)).map((p) =>
-    `<option value="${p.id}" data-price="${p.price}" data-stock="${p.stock}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} — ${tk(p.price)} · ${p.stock} left</option>`).join('');
+    `<option value="${p.id}" data-price="${p.price}" data-stock="${p.stock + heldQty(p.id)}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} — ${tk(p.price)} · ${p.stock + heldQty(p.id)} in stock</option>`).join('');
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -226,6 +230,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
       <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
     </tr></template>
     <button type="button" class="btn ghost sm" id="add-item">+ Add item</button>
+    <p class="stock-alert" id="stock-warn" hidden>Not enough stock for some items. ${edit && order.stock_held ? 'This order is confirmed, so it can’t be saved until stock is added.' : 'You can save it as <b>pending</b>, but it can’t be confirmed until stock arrives.'}</p>
   </section>
 </div>
 <div>
@@ -258,12 +263,17 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
 }
 
 // ---------------------------------------------------------------- order detail
-export function orderPage(o, { steadfastOn, stats, customer, user, shop }) {
+export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortages = [] }) {
   const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
+  const short = shortages.length > 0;
+  const shortTitle = 'Not enough stock — add stock or edit the order first';
   const btns = [];
-  if (o.status === 'pending') btns.push(statusBtn(o.id, 'confirmed', '✓ Mark confirmed', ''));
+  if (o.status === 'pending') btns.push(short
+    ? `<button class="btn" disabled title="${shortTitle}">✓ Mark confirmed</button>`
+    : statusBtn(o.id, 'confirmed', '✓ Mark confirmed', ''));
   if (open && can(user, 'courier')) {
-    btns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${steadfastOn ? '' : 'disabled title="Connect Steadfast on the Courier page"'}>Send to Steadfast</button></form>`);
+    const why = !steadfastOn ? 'Connect Steadfast on the Courier page' : short ? shortTitle : '';
+    btns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${why ? `disabled title="${why}"` : ''}>Send to Steadfast</button></form>`);
   }
   if (open) btns.push(`<a class="btn ghost" href="/orders/${o.id}/edit">Edit</a>`);
   if (o.consignment_id && ['shipped', 'in_transit', 'on_hold'].includes(o.status)) btns.push(`<form method="post" action="/orders/${o.id}/refresh" class="inline"><button class="btn ghost">↻ Refresh courier status</button></form>`);
@@ -278,6 +288,9 @@ export function orderPage(o, { steadfastOn, stats, customer, user, shop }) {
 
   return `<div class="row"><h1>${esc(o.invoice_no)} ${badge(o.status)}</h1><small class="muted">Created ${fmtDate(o.created_at)}${o.created_by ? ` by ${esc(o.created_by)}` : ''}${o.source ? ` · ${esc(o.source)}` : ''}</small></div>
 <div class="actions">${btns.join('')}</div>
+${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
+  <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
+  ${can(user, 'products') ? '<a href="/products">Add stock</a> · ' : ''}${open ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
 ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
 <div class="grid3">
   <section class="card"><h2>Customer</h2>
@@ -299,9 +312,9 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
     ${codRow}
   </section>
 </div>
-<section class="card"><h2>Items</h2>
+<section class="card"><div class="row"><h2>Items</h2><small class="muted">${o.stock_held ? '✓ Stock taken for this order' : ['cancelled', 'returned'].includes(o.status) ? 'Stock returned' : 'Stock is taken when the order is confirmed'}</small></div>
 <table><thead><tr><th>Product</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
-${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`).join('')}
+${o.items.map((i) => { const sh = shortages.find((x) => x.name === i.name); return `<tr class="${sh ? 'row-short' : ''}"><td>${esc(i.name)}${sh ? ` <small class="error-text">only ${sh.have} in stock</small>` : ''}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`; }).join('')}
 </tbody><tfoot>
 <tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(o.subtotal)}</td></tr>
 <tr><td colspan="3" class="r">Delivery${o.delivery_zone ? ` (${o.delivery_zone} Dhaka)` : ''}</td><td class="r">${tk(o.delivery_charge)}</td></tr>
@@ -319,7 +332,7 @@ ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" 
     <select name="status">${STATUSES.map((s) => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${label(s)}</option>`).join('')}</select>
     <button class="btn ghost sm">Save</button>
   </form>
-  <p class="muted">Once the parcel is with Steadfast, its status updates automatically.</p>
+  <p class="muted">Confirmed and later statuses take the products out of stock, so they need enough stock. Once the parcel is with Steadfast, its status updates automatically.</p>
   <form method="post" action="/orders/${o.id}/note" class="inline-form">
     <label class="grow">Add a note to history <input name="message" maxlength="300" required></label><button class="btn ghost sm">Add</button>
   </form>
@@ -387,15 +400,17 @@ export function productsPage({ products, edit, error, categories, search, user, 
   const editable = can(user, 'products');
   const value = products.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0);
   return `<div class="row"><h1>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h1></div>
+<p class="muted">Stock = available to sell. Pending orders don’t take stock; it’s taken when an order is confirmed. “Waiting” shows what pending orders need.</p>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <div class="grid2 wide-left">
 <section class="card flush">
 <form class="filters pad" method="get"><input name="q" class="grow" placeholder="Search name, SKU, category" value="${esc(search)}"><button class="btn ghost">Search</button></form>
-<table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
+<table><thead><tr><th>Product</th><th>SKU</th><th class="r">Price</th>${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}<th class="r">Stock</th><th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
 ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</td><td><small>${esc(p.sku || '')}</small></td>
 <td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
 <td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= lowStock ? 'warn-text' : ''}"><b>${p.stock}</b></td>
-${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a></td>` : ''}</tr>`).join('') || '<tr><td colspan="7" class="muted empty">No products yet.</td></tr>'}
+<td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
+${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a></td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
 </tbody></table></section>
 ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
 <form method="post" action="/products">

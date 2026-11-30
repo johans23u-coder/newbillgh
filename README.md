@@ -31,7 +31,17 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 
 ### Products & stock
 - SKU, category, selling price, cost price, margin %, stock value
-- Quick stock adjust (+10 / −2), low-stock warnings on the dashboard
+- Quick stock adjust (+10 / −2), low-stock warnings on the dashboard. Stock can never go below zero by hand
+
+### Stock rules
+- **An order can only be confirmed when every product is in stock.** Stock is taken out at that moment
+- Pending orders **don't** take stock, so unconfirmed or fake orders never tie it up. You can still take an order for an item that's out of stock: it stays pending, and the form warns you
+- Every route to "confirmed or later" is checked: the Confirm button, the status menu, bulk confirm, reopening a cancelled order, and **Send to Steadfast** (checked *before* a parcel is booked)
+- If stock is short, the order page lists exactly what's missing (e.g. "need 3, only 2 in stock") and Confirm is disabled
+- The orders list has a **Need stock** tab, and the Products page has a **Waiting** column with the quantity pending orders need, so you know what to restock
+- Moving an order back to pending, cancelling it, or a returned parcel puts the stock back
+- Editing a confirmed order re-checks stock. Editing a pending order doesn't need stock
+- Steadfast status updates are always recorded (the parcel has physically left)
 
 ### Reports
 - Date presets or a custom range: orders, gross sales, average order value, delivered, returned, **delivery success rate**
@@ -54,7 +64,7 @@ It's an EcomDrive-style back office that runs on your own server and connects di
 ### Tech
 - Node.js 22+, built-in SQLite, **zero npm dependencies**
 - Existing databases upgrade automatically on start
-- 17 automated tests covering every module
+- 18 automated tests covering every module
 
 ## Requirements
 
@@ -96,6 +106,7 @@ sudo certbot --nginx -d billing.yourdomain.com
 Then open `https://billing.yourdomain.com` **straight away** and create the admin account on the setup screen. Alternatively, set `ADMIN_PASSWORD` in `.env` before starting.
 
 **Update:** `cd /opt/garnish-billing && sudo -u garnish git pull && sudo systemctl restart garnish-billing`. The database upgrades itself.
+When upgrading from an older version, pending orders give back the stock they were holding (it's now taken on confirm). This happens once and is noted in each order's history.
 
 **Logs:** `sudo journalctl -u garnish-billing -f`
 
@@ -152,7 +163,8 @@ Content-Type: application/json
 ```
 
 Response `201`: `{ "order": { "invoice_no": "GH00042", "total": 1360, "cod_amount": 1360, "status": "pending", … } }`
-Validation problems (stock, phone, unknown SKU, blocked customer) return `422 { "error": "…" }`.
+Orders come in as **pending**, even if an item is out of stock: it just can't be confirmed until stock arrives.
+Validation problems (phone, address, unknown SKU, blocked customer) return `422 { "error": "…" }`.
 
 - `GET /api/v1/products` lists active products with SKU, price and stock
 - `GET /api/v1/orders/{invoice_no}` returns status, totals and tracking code

@@ -299,7 +299,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     const customer = repo.getCustomerByPhone(o.customer_phone);
-    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop }), { active: 'orders' });
+    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [] }), { active: 'orders' });
   }, { perm: 'orders' });
 
   on('GET', '/orders/:id/edit', (req, res, { id }) => {

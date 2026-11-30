@@ -21,10 +21,14 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
       const price = Number(opt?.dataset.price || 0);
       const qty = Number(qtyInput.value) || 0;
       const stock = opt?.dataset.stock;
-      tr.classList.toggle('over', stock !== undefined && qty > Number(stock));
+      const sameQty = $$('tr', tbody).filter((r) => $('select', r).value && $('select', r).value === $('select', tr).value)
+        .reduce((t, r) => t + (Number(r.querySelector('[name="qty"]').value) || 0), 0);
+      tr.classList.toggle('over', stock !== undefined && sameQty > Number(stock));
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
     });
+    const warn = document.getElementById('stock-warn');
+    if (warn) warn.hidden = !$$('tr.over', tbody).length;
     const total = Math.max(0, subtotal + num('delivery_charge') - num('discount'));
     $('#subtotal').textContent = fmt(subtotal);
     $('#total').textContent = fmt(total);

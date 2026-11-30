@@ -1,3 +1,5 @@
+import { shortageText } from './db.js';
+
 // Steadfast Courier API client + status sync.
 // API docs: Steadfast merchant portal -> API. Base URL: https://portal.packzy.com/api/v1
 
@@ -76,7 +78,8 @@ export function mapCourierStatus(s) {
 export function applyCourierStatus(repo, orderId, courierStatus, message, charge) {
   repo.setCourierStatus(orderId, courierStatus, message, charge);
   const mapped = mapCourierStatus(courierStatus);
-  if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast' });
+  // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
+  if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });
 }
 
 /** Push one order to Steadfast. */
@@ -86,6 +89,8 @@ export async function sendOrder(repo, client, orderId, user = null) {
   if (o.consignment_id) throw new Error(`Already sent (consignment ${o.consignment_id})`);
   if (['cancelled', 'returned', 'delivered'].includes(o.status)) throw new Error(`Cannot send a ${o.status} order`);
   if (!client.configured) throw new Error('Steadfast is not connected — add the API keys on the Courier page');
+  const short = repo.stockShortages(orderId);
+  if (short.length) throw new Error(`${o.invoice_no}: ${shortageText(short)}. Add stock before sending.`);
   const c = await client.createOrder(o);
   repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status }, user);
   repo.setStatus(orderId, 'shipped', { source: 'steadfast', user });

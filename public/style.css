@@ -242,3 +242,11 @@ body.print { min-height: 100vh; }
   .labels { grid-template-columns: 1fr; }
   .sheet { padding: 20px; }
 }
+
+/* ---------- stock rule ---------- */
+.stock-alert { background: var(--danger-soft); color: #7d2318; border: 1px solid #f1c3bb; padding: 10px 14px; border-radius: 10px; margin: 0 0 14px; }
+.stock-alert ul { margin: 6px 0; padding-left: 20px; }
+.stock-alert a { color: #7d2318; font-weight: 600; text-decoration: underline; }
+p.stock-alert { margin: 12px 0 0; }
+.badge.stock-short { background: var(--danger-soft); color: #8f2a1f; text-transform: none; }
+tr.row-short td { background: #fff5f3; }
