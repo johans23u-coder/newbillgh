@@ -499,3 +499,46 @@ document.addEventListener('click', (e) => {
   const io = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => entries.forEach((e) => { if (e.isIntersecting) { run(e.target); io.unobserve(e.target); } })) : null;
   els.forEach((el) => (io ? io.observe(el) : run(el)));
 })();
+
+// ---------- product photo: resize in the browser, send as a small JPEG ----------
+document.addEventListener('change', (e) => {
+  const input = e.target.closest('input[data-photo]');
+  if (!input || !input.files[0]) return;
+  const form = input.closest('form');
+  const hidden = form.querySelector('input[name="image_data"]');
+  const preview = form.querySelector('[data-photo-preview]');
+  const file = input.files[0];
+  if (!file.type.startsWith('image/')) { alert('Please choose an image file'); input.value = ''; return; }
+  const img = new Image();
+  img.onload = () => {
+    const max = 800;
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    hidden.value = c.toDataURL('image/jpeg', 0.85);
+    if (preview) preview.innerHTML = `<img src="${hidden.value}" alt="">`;
+    URL.revokeObjectURL(img.src);
+  };
+  img.onerror = () => { alert('Could not read that image'); input.value = ''; };
+  img.src = URL.createObjectURL(file);
+});
+
+// ---------- pick list: selected orders → printable picking list ----------
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-picklist]');
+  if (!b) return;
+  const ids = $$('input[name="order_id"]:checked').map((c) => c.value);
+  if (!ids.length) {
+    let msg = document.getElementById('picklist-msg');
+    if (!msg) { msg = document.createElement('p'); msg.id = 'picklist-msg'; msg.className = 'warn'; document.querySelector('[data-bulk]')?.after(msg); }
+    msg.textContent = 'Tick the orders you want to pick first, then click Pick list.';
+    return;
+  }
+  window.open(`/orders/picklist?ids=${ids.join(',')}`, '_blank');
+});
+if (document.body.dataset.autoprint === '1') {
+  window.addEventListener('load', () => setTimeout(() => window.print(), 300));
+}

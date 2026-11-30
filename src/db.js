@@ -373,7 +373,7 @@ export function createRepo(db, opts) {
       if (stock < 0) throw new UserError('Stock cannot be negative');
       active = active ? 1 : 0;
       image_url = String(image_url || '').trim() || null;
-      if (image_url && !/^https:\/\/\S+$/.test(image_url)) throw new UserError('Image URL must start with https://');
+      if (image_url && !/^https:\/\/\S+$/.test(image_url) && !/^\/uploads\/[\w.-]+$/.test(image_url)) throw new UserError('Image URL must start with https://');
       if (sku) {
         const clash = q('SELECT id FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
         if (clash) throw new UserError(`SKU "${sku}" is already used by another product`);
@@ -716,11 +716,11 @@ export function createRepo(db, opts) {
           const key = i.product_id || `x${i.id}`;
           const line = map.get(key) || { name: i.name, sku: i.sku, stock: i.stock ?? 0, image_url: i.image_url, category: i.category, qty: 0, orders: [] };
           line.qty += i.qty;
-          line.orders.push(`${o.invoice_no}×${i.qty}`);
+          line.orders.push(i.qty > 1 ? `${o.invoice_no} (${i.qty})` : o.invoice_no);
           map.set(key, line);
         }
       }
-      const lines = [...map.values()].sort((a, b) => String(a.category || '').localeCompare(String(b.category || '')) || a.name.localeCompare(b.name));
+      const lines = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
       return { orders, lines, units: lines.reduce((t, l) => t + l.qty, 0) };
     },
     /** What pending orders need, against current stock — the shopping list for confirming them. */

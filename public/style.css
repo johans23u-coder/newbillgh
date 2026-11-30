@@ -521,3 +521,33 @@ table.pl tr.profit td b { color: var(--ok); } table.pl tr.loss td b { color: var
 .linechart .ln { vector-effect: none; stroke-width: 2.5; }
 .tile-div.dark { color: #fff; } .tile-div.dark small { opacity: .85; }
 .linechart .xl { font-size: 10px; fill: var(--muted); }
+
+/* product photo field */
+.photo-field { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+.photo-field label { margin: 0; }
+.ph-prev { width: 64px; height: 64px; border-radius: 10px; border: 1px dashed #c9c6bd; display: grid; place-items: center; font-size: 1.4rem; overflow: hidden; flex: none; background: #fff; }
+.ph-prev img { width: 100%; height: 100%; object-fit: cover; }
+
+/* ---------- picking list (print) ---------- */
+body.picking { background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; font-size: 12px; }
+html:has(body.picking) { background: #fff; }
+.pk-sheet { max-width: 1000px; margin: 20px auto; padding: 0 20px; }
+.pk-summary { text-align: center; line-height: 1.5; margin: 10px 0 14px; }
+.pk-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.pk-table th, .pk-table td { border: 1px solid #d9d9d9; padding: 5px 6px; text-align: left; vertical-align: middle; }
+.pk-table th { background: #f2f2f2; color: #000; text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 700; text-align: center; }
+.pk-table tbody tr:hover { background: none; }
+.pk-img { width: 50px; text-align: center !important; }
+.pk-img img { width: 34px; height: 34px; object-fit: contain; display: block; margin: 0 auto; }
+.pk-qty { width: 34px; }
+.pk-orders { width: 120px; } .pk-orders small { color: #b3261e; font-size: 9px; }
+.pk-picked { width: 60px; }
+.pk-empty { text-align: center; padding: 30px; }
+.pk-sign { display: flex; justify-content: space-between; margin-top: 26px; gap: 40px; }
+.pk-sign div { display: flex; align-items: flex-end; gap: 6px; }
+.pk-sign span { display: inline-block; width: 130px; border-bottom: 1px solid #000; }
+.pk-sign.full { margin-top: 18px; } .pk-sign.full div { flex: 1; } .pk-sign.full span { flex: 1; width: auto; }
+@media print {
+  @page { size: landscape; margin: 10mm; }
+  .pk-sheet { margin: 0; max-width: none; padding: 0; }
+}

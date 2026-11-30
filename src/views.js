@@ -254,7 +254,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
   <div class="actions">
-    <a class="btn ghost" href="/orders/picklist${qs({ status: f.status === 'confirmed' ? 'confirmed' : 'pending' })}" target="_blank" title="Products to pick for ${f.status === 'confirmed' ? 'confirmed' : 'pending'} orders">📋 Pick list</a>
+    <button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
     ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
 <nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
@@ -553,7 +553,10 @@ ${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
   <div class="grid2"><label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
   <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
-  <label>Image URL <small class="muted">(optional, https://…)</small><input name="image_url" type="url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
+  <div class="photo-field"><span class="ph-prev" data-photo-preview>${e.image_url ? `<img src="${esc(e.image_url)}" alt="">` : '📷'}</span>
+    <label class="grow">Product photo <small class="muted">(JPG/PNG from your phone or computer)</small><input type="file" accept="image/*" data-photo></label></div>
+  <input type="hidden" name="image_data">
+  <label>…or image link <small class="muted">(optional, https://…)</small><input name="image_url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
   <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
 </form></section>` : ''}
@@ -1012,20 +1015,23 @@ const printShell = (title, bar, body) => `<!doctype html><html lang="en"><head><
 <div class="noprint printbar">${bar} <button class="btn" data-print>Print</button></div>
 <div class="sheet list-sheet">${body}</div><script src="/public/app.js" defer></script></body></html>`;
 
-export function pickListPage({ orders, lines, units, status, ids, shop }) {
-  const scope = ids?.length ? `${orders.length} selected orders` : `${orders.length} ${label(status)} orders`;
-  const bar = `<b>Pick list</b> · ${esc(scope)} ·
-    ${['pending', 'confirmed'].map((st) => `<a href="/orders/picklist?status=${st}" class="${!ids?.length && status === st ? 'on' : ''}">${STATUS_LABEL[st]}</a>`).join(' · ')}`;
-  const body = `<div class="list-head"><div><h1>Pick list</h1><p class="muted">${esc(shop.name)} · ${esc(scope)} · ${units} units · printed ${fmtDate(new Date().toISOString().slice(0, 19).replace('T', ' '))}</p></div></div>
-  ${lines.length ? `<table class="pick"><thead><tr><th class="w1">✓</th><th>Product</th><th>SKU</th><th class="r">Qty to pick</th><th class="r">In stock</th><th>Orders</th></tr></thead><tbody>
-  ${lines.map((l) => `<tr class="${l.qty > l.stock && status === 'pending' ? 'row-short' : ''}"><td><span class="tick"></span></td><td><b>${esc(l.name)}</b>${l.category ? `<br><small class="muted">${esc(l.category)}</small>` : ''}</td><td><code>${esc(l.sku || '—')}</code></td>
-    <td class="r big-num">${l.qty}</td><td class="r ${l.qty > l.stock ? 'error-text' : ''}">${l.stock}</td><td><small>${esc(l.orders.join(', '))}</small></td></tr>`).join('')}
-  </tbody><tfoot><tr><td></td><td colspan="2"><b>Total</b></td><td class="r big-num">${units}</td><td colspan="2"></td></tr></tfoot></table>
-  <h2 class="mt">Orders in this list</h2>
-  <p class="order-chips">${orders.map((o) => `<span>${esc(o.invoice_no)} <small class="muted">${esc(o.customer_name)}</small></span>`).join('')}</p>`
-  : '<p class="muted">No orders to pick.</p>'}
-  <p class="muted sign">Picked by: ____________________ &nbsp; Checked by: ____________________</p>`;
-  return printShell('Pick list', bar, body);
+export function pickListPage({ orders, lines }) {
+  const now = new Date(Date.now() + TZ_HOURS * 3600e3);
+  const h = now.getUTCHours();
+  const date = `${now.getUTCDate()}/${now.getUTCMonth() + 1}/${now.getUTCFullYear()}, ${h % 12 || 12}:${String(now.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picking List</title>
+<link rel="stylesheet" href="/public/style.css"></head><body class="picking" data-autoprint="${lines.length ? 1 : 0}">
+<div class="noprint printbar"><b>Picking List</b> · ${orders.length} order${orders.length === 1 ? '' : 's'} <button class="btn" data-print>Print</button></div>
+<div class="pk-sheet">
+  <div class="pk-summary">Total Orders: ${orders.length}<br>Total Products: ${lines.length}<br>Date: ${esc(date)}</div>
+  ${lines.length ? `<table class="pk-table"><thead><tr><th class="pk-img">Image</th><th>SKU</th><th class="pk-qty">Qty</th><th>Name</th><th class="pk-orders">Order Numbers</th><th class="pk-picked">Picked</th></tr></thead><tbody>
+  ${lines.map((l) => `<tr><td class="pk-img">${l.image_url ? `<img src="${esc(l.image_url)}" alt="">` : ''}</td><td>${esc(l.sku || '')}</td><td class="pk-qty">${l.qty}</td><td>${esc(l.name)}</td>
+    <td class="pk-orders"><small>${esc(l.orders.join(', '))}</small></td><td class="pk-picked"></td></tr>`).join('')}
+  </tbody></table>` : '<p class="pk-empty">No orders selected. Go back, tick the orders and click Pick list.</p>'}
+  <div class="pk-sign"><div><b>Picked By:</b><span></span></div><div><b>Date:</b><span></span></div></div>
+  <div class="pk-sign full"><div><b>Signature:</b><span></span></div></div>
+</div>
+<script src="/public/app.js" defer></script></body></html>`;
 }
 
 export function neededPage({ rows, shop }) {

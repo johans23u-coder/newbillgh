@@ -110,7 +110,10 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(extra.values?.cost ?? '')}"></label></div>
   <div class="grid2"><label>Opening stock <input name="stock" type="number" min="0" value="${esc(extra.values?.stock ?? 0)}"></label>
   <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${S().lowStock}" value="${esc(extra.values?.reorder_level ?? '')}"></label></div>
-  <label>Image URL <small class="muted">(optional)</small><input name="image_url" type="url" placeholder="https://…" value="${esc(extra.values?.image_url)}"></label>
+  <div class="photo-field"><span class="ph-prev" data-photo-preview>${extra.values?.image_url ? `<img src="${esc(extra.values?.image_url)}" alt="">` : '📷'}</span>
+    <label class="grow">Product photo <small class="muted">(JPG/PNG from your phone or computer)</small><input type="file" accept="image/*" data-photo></label></div>
+  <input type="hidden" name="image_data">
+  <label>…or image link <small class="muted">(optional)</small><input name="image_url" placeholder="https://…" value="${esc(extra.values?.image_url)}"></label>
   <label class="check"><input type="checkbox" name="active" value="1" checked> Available for new orders</label>
   <div class="actions"><button class="btn">Add product</button><button class="btn ghost" name="again" value="1">Add &amp; add another</button></div>
 </form></section>
@@ -125,9 +128,11 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
 
   on('GET', '/inventory/add', (req, res) => addView(req, res), { perm: 'products' });
   on('POST', '/inventory/add', async (req, res) => {
-    const b = await formBody(req);
+    const b = await formBody(req, 4e6);
     const values = Object.fromEntries(b);
     try {
+      if (values.image_data) values.image_url = await ctx.savePhoto(values.image_data);
+      delete values.image_data;
       repo.saveProduct({ ...values, active: b.get('active') === '1' }, req.user);
       redirect(res, b.get('again') ? '/inventory/add' : '/products', { type: 'ok', text: `Added “${values.name}”` });
     } catch (e) {
