@@ -14,9 +14,10 @@ before(async () => {
 });
 after(() => { app.server.close(); mock.server.close(); });
 
+let lotN = 0; // lot / batch and expiry are required on every purchase line
 const purchase = (fields, lines) => {
   const f = new URLSearchParams({ date: '2026-11-01', paid: '0', discount: '0', shipping: '0', ...fields });
-  for (const l of lines) { f.append('product_id', l.product_id); f.append('qty', l.qty); f.append('cost', l.cost ?? 100); f.append('lot_no', l.lot_no ?? ''); f.append('expiry', l.expiry ?? ''); }
+  for (const l of lines) { f.append('product_id', l.product_id); f.append('qty', l.qty); f.append('cost', l.cost ?? 100); f.append('lot_no', l.lot_no ?? `T${++lotN}`); f.append('expiry', l.expiry ?? '2030-12-31'); }
   return f;
 };
 

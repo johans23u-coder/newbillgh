@@ -85,8 +85,11 @@ export function install(ctx) {
           if (qty <= 0) throw new UserError(`${p.name}: quantity must be at least 1`);
           if (cost < 0) throw new UserError(`${p.name}: cost can't be negative`);
           const expiry = String(it.expiry || '').trim();
-          if (expiry && !isDate(expiry)) throw new UserError(`${p.name}: expiry date is not valid`);
-          lines.push({ p, qty, cost, lot_no: String(it.lot_no || '').trim().slice(0, 60), expiry });
+          const lotNo = String(it.lot_no || '').trim().slice(0, 60);
+          if (!lotNo) throw new UserError(`${p.name}: enter the lot / batch no.`);
+          if (!expiry) throw new UserError(`${p.name}: enter the expiry date`);
+          if (!isDate(expiry)) throw new UserError(`${p.name}: expiry date is not valid`);
+          lines.push({ p, qty, cost, lot_no: lotNo, expiry });
         }
         if (!lines.length) throw new UserError('Add at least one product');
         const subtotal = lines.reduce((t, l) => t + l.qty * l.cost, 0);
@@ -258,10 +261,10 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
     <ul class="psearch-list" id="pp-search-list" role="listbox" hidden></ul>
   </div>
   <script type="application/json" id="p-catalog">${JSON.stringify(catalog).replace(/</g, '\\u003c')}</script>
-  <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no.</th><th class="w-exp">Expiry</th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
+  <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no. <span class="req">*</span></th><th class="w-exp">Expiry <span class="req">*</span></th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
   <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
   <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
-    <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off"></td><td><input type="date" name="expiry"></td>
+    <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><input type="date" name="expiry" required aria-label="Expiry date (required)"></td>
     <td><input type="number" name="qty" min="1" value="1"></td>
     <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
