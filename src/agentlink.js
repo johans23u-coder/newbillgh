@@ -333,7 +333,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   <div class="ag-risk-out" id="ag-risk-out" hidden></div>
 </form>
 <div class="ag-tools">
-  <input type="search" id="ag-q" placeholder="Search product…" autocomplete="off">
+  <input type="search" id="ag-q" placeholder="Search product name, SKU or category…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
   <div class="ag-filters"><button type="button" class="on" data-f="">All <span>${products.length}</span></button><button type="button" data-f="in">Available <span>${avail}</span></button><button type="button" data-f="out">Stock out <span>${products.length - avail}</span></button><button type="button" data-f="disc">Discount <span>${products.filter((p) => p.discount).length}</span></button></div>
   ${cats.length > 1 ? `<select id="ag-cat"><option value="">All categories</option>${cats.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
 </div>
@@ -364,6 +364,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-filters{display:flex;gap:6px;flex-wrap:wrap}.ag-filters button{border:1px solid #ddd9cf;background:#fff;border-radius:99px;padding:8px 13px;font:600 .85rem/1 inherit;cursor:pointer;color:#3d4a43}
 .ag-filters button span{font-size:.72rem;background:#efede6;border-radius:99px;padding:2px 7px;margin-left:3px}.ag-filters button.on{background:#2f7d4f;border-color:#2f7d4f;color:#fff}.ag-filters button.on span{background:rgba(255,255,255,.25)}
 .ag-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.ag-list li[hidden]{display:none!important}.ag-list.live li{animation:none}#ag-count{margin:2px 2px 0;font-size:.8rem;color:#7c857f;min-height:1em}
 .ag-list li{display:grid;grid-template-columns:48px 1fr auto auto;align-items:center;gap:12px;background:#fff;border:1px solid #e6e3da;border-radius:14px;padding:10px 12px;animation:in .3s ease backwards}
 .ag-list li.is-out{background:#fdf1f0;border-color:#f3c9c4}.ag-list li.is-out .ag-main b{color:#7a2a22}
 .ag-list img,.ag-ph{width:48px;height:48px;border-radius:10px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-weight:700;font-size:.8rem;color:#7c857f}
@@ -403,11 +404,15 @@ out.className='ag-risk-out '+c.level;out.innerHTML='<div class="lv">'+lab+'</div
 '<small style="color:#7c857f">'+e(d.phone)+'</small>';}}catch(err){out.textContent='Couldn’t check right now — try again';}finally{btn.disabled=false;}});})();
 (()=>{const q=document.getElementById('ag-q');if(!q)return;const items=[...document.querySelectorAll('#ag-list li')];const cat=document.getElementById('ag-cat');let f='';
 const key='ag-state';try{const s=JSON.parse(sessionStorage.getItem(key)||'{}');q.value=s.q||'';f=s.f||'';if(cat&&s.c)cat.value=s.c;}catch(e){}
-const apply=()=>{const words=q.value.toLowerCase().split(/\\s+/).filter(Boolean);let n=0;
-items.forEach(li=>{const ok=words.every(w=>li.dataset.s.includes(w))&&(!f||(f==='in'&&li.dataset.out==='0')||(f==='out'&&li.dataset.out==='1')||(f==='disc'&&li.dataset.disc==='1'))&&(!cat||!cat.value||li.dataset.cat===cat.value);li.hidden=!ok;if(ok)n++;});
-document.getElementById('ag-none').hidden=n>0;document.querySelectorAll('.ag-filters button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));
+const norm=(t)=>String(t||'').toLowerCase().normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').replace(/[^a-z0-9\\u0980-\\u09ff]+/g,' ').trim();
+items.forEach(li=>{li._s=norm(li.dataset.s);li._c=li._s.replace(/ /g,'');});
+const list=document.getElementById('ag-list');const cnt=document.createElement('p');cnt.id='ag-count';list.before(cnt);
+let raf=0;const later=()=>{list.classList.add('live');cancelAnimationFrame(raf);raf=requestAnimationFrame(apply);};
+const apply=()=>{const qs=norm(q.value);const words=qs.split(' ').filter(Boolean);const compact=qs.replace(/ /g,'');let n=0;
+items.forEach(li=>{const ok=(!words.length||words.every(w=>li._s.includes(w))||li._c.includes(compact))&&(!f||(f==='in'&&li.dataset.out==='0')||(f==='out'&&li.dataset.out==='1')||(f==='disc'&&li.dataset.disc==='1'))&&(!cat||!cat.value||li.dataset.cat===cat.value);li.hidden=!ok;if(ok)n++;});
+document.getElementById('ag-none').hidden=n>0;cnt.textContent=words.length||f||(cat&&cat.value)?n+' of '+items.length+' products':'';document.querySelectorAll('.ag-filters button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));
 try{sessionStorage.setItem(key,JSON.stringify({q:q.value,f,c:cat?cat.value:''}));}catch(e){}};
-q.addEventListener('input',apply);cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
+q.addEventListener('input',later);q.addEventListener('search',later);q.addEventListener('keydown',(ev)=>{if(ev.key==='Escape'){q.value='';apply();}else if(ev.key==='Enter'){ev.preventDefault();q.blur();}});cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
 setInterval(()=>{if(document.activeElement!==q||!q.value)location.reload();},60000);})();
 </script>` : ''}</body></html>`;
   }

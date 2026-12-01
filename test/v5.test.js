@@ -762,3 +762,16 @@ describe('batch choice: order form, packing, returns', () => {
     assert.match(card, /↩ Two Batch Oil[^]*?<td class="r">2<\/td>[^]*?<b>A1<\/b>[^]*?back in stock/);
   });
 });
+
+describe('agent price list search', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('hidden rows really hide (grid style no longer overrides [hidden]) and search is normalized', async () => {
+    app.repo.saveProduct({ name: 'COSRX Snail Mucin', sku: 'CSM1', price: 900, cost: 500, stock: 3, active: 1 });
+    const html = await admin.text('/prices');
+    assert.match(html, /\.ag-list li\[hidden\]\{display:none!important\}/);
+    assert.match(html, /const norm=/);
+    assert.match(html, /li\._c\.includes\(compact\)/, 'matches without spaces too');
+  });
+});
