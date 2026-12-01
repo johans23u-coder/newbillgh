@@ -86,7 +86,7 @@ ${body}
 
 export function loginPage({ error, shop }) {
   return `<div class="card auth">
-  <h1>${esc(shop.name)}</h1><p class="muted">Sign in to manage orders</p>
+  <p class="muted">Sign in to manage orders</p>
   ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <form method="post" action="/login">
     <label>Username <input name="username" autocomplete="username" required autofocus></label>
