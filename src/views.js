@@ -199,6 +199,7 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
     smsReady ? post('sms', '💬 Send order SMS') : '',
     `<a class="mi" href="/orders/new?copy=${o.id}">⧉ Duplicate</a>`,
     open ? '<hr>' + st('cancelled', '✕ Cancel', 'danger', 'Cancel this order? Stock goes back.') : '',
+    can(user, 'admin') && o.status !== 'cancelled' ? `${open ? '' : '<hr>'}<a class="mi danger" href="/orders/${o.id}#force-cancel">⛔ Force cancel (admin)</a>` : '',
   ].filter(Boolean).join('');
   return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><div class="menu">${items}</div></details>`;
 }
@@ -315,7 +316,7 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
     id: p.id, name: p.name, sku: p.sku || '', price: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
-    lot: p.next_lot ? lotText(p.next_lot) : '' }));
+    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1 }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -481,6 +482,15 @@ ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" 
     <label class="grow">Add a note to history <input name="message" maxlength="300" required></label><button class="btn ghost sm">Add</button>
   </form>
 </section>
+${can(user, 'admin') && o.status !== 'cancelled' ? `<section class="card danger-card" id="force-cancel"><h2>⛔ Force cancel <small class="muted">admin only</small></h2>
+  <p class="muted">Cancels this order whatever its status${o.consignment_id ? ' — even with the courier. Steadfast updates won’t change it back; cancel the parcel in your Steadfast panel too' : ''}.</p>
+  <form method="post" action="/orders/${o.id}/force-cancel" class="force-form">
+    <label>Reason <input name="reason" maxlength="300" required placeholder="e.g. customer refused, fake order"></label>
+    ${o.stock_held ? '<label class="check"><input type="checkbox" name="restock" value="1" checked> Put the products back in stock</label>' : '<input type="hidden" name="restock" value="1">'}
+    <button class="btn danger" data-confirm="Force cancel ${esc(o.invoice_no)}? This can’t be undone.">Force cancel order</button>
+  </form>
+</section>` : ''}
+${o.force_cancelled_at ? `<p class="warn">⛔ Force-cancelled ${fmtDate(o.force_cancelled_at)} — courier updates no longer change this order.</p>` : ''}
 <section class="card"><h2>History</h2>
   <ul class="events">${o.events.map((e) => `<li class="ev-${esc(e.kind)}"><time title="${fmtDate(e.created_at)}">${fmtDate(e.created_at)}</time> ${esc(e.message)}${e.user_name ? ` <small class="muted">— ${esc(e.user_name)}</small>` : ''}</li>`).join('')}</ul>
 </section>
@@ -556,7 +566,7 @@ const sortTh = (label, key, sort, search) => {
   return `<th class="r sortable ${cur}"><a href="/products${qs({ q: search, sort: next })}" title="Sort by ${label.toLowerCase()} ${cur === 'asc' ? 'high → low' : 'low → high'}">${label}<i class="sort-ic">${cur === 'asc' ? '▲' : cur === 'desc' ? '▼' : '⇅'}</i></a></th>`;
 };
 
-export const PRODUCT_FILTERS = [['', 'All'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
+export const PRODUCT_FILTERS = [['', 'All'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
 export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, openForm = false }) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
@@ -574,16 +584,16 @@ export function productsPage({ products, edit, error, categories, search, sort =
     <form method="post" action="/products/${p.id}/delete"><button class="mi danger" data-confirm="Delete “${esc(p.name)}”? It disappears from products and new orders. Its orders, stock history, lots and purchases are kept, and you can restore it later.">🗑 Delete product</button></form>` : ''}
     ${editable && p.deleted_at ? `<hr><form method="post" action="/products/${p.id}/restore"><button class="mi">↺ Restore product</button></form>` : ''}
   </div></details>`;
-  const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''}" style="--i:${i}">
+  const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${!p.active && !p.deleted_at ? 'row-inactive' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
     <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${esc(p.name)}</a>` : esc(p.name)}</b>
     <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
-    ${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : ''}</span></div></div></td>
+    ${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill inactive">Inactive</span>'}</span></div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   ${showCost ? `<td class="r">${p.cost ? tk(p.cost) : '<span class="muted">—</span>'}</td><td class="r">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
   <td class="r"><span class="stock-pill ${stockCls(p)}">${p.stock}</span></td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
-  <td class="r nowrap">${editable && !p.deleted_at ? `<a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
+  <td class="r nowrap">${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
 <div class="row phead"><h2>Products <small class="muted">${counts.all ?? total} · stock value ${tk(stockValue)}</small></h2>
