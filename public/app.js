@@ -924,6 +924,57 @@ $$('[data-perms]').forEach((fs) => {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
 })();
 
+// ---------- agent prices: save without reloading the page ----------
+(() => {
+  const table = document.querySelector('.agent-table');
+  if (!table) return;
+  const card = table.closest('[data-live-results]') || document;
+  card.classList.add('agent-ajax'); // on the card, so it survives the live search swapping the table
+  let toastEl; let toastTimer;
+  const toast = (text, type) => {
+    if (!toastEl) { toastEl = document.createElement('div'); toastEl.className = 'live-toast'; toastEl.setAttribute('role', 'status'); document.body.appendChild(toastEl); }
+    toastEl.textContent = text; toastEl.className = `live-toast show ${type || 'ok'}`;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  };
+  const busy = new Set();
+  const save = async (form) => {
+    const tr = form.closest('tr[data-pid]');
+    if (!tr || busy.has(form)) return;
+    busy.add(form); tr.classList.add('saving');
+    // instant feedback before the server answers
+    const sw = form.querySelector('.switch'); if (sw) { sw.classList.toggle('on'); const sp = sw.querySelector('span'); if (sp) sp.textContent = sw.classList.contains('on') ? 'On' : 'Off'; }
+    const so = form.querySelector('.so-btn'); if (so) { so.classList.toggle('is-out'); tr.classList.toggle('row-so', so.classList.contains('is-out')); }
+    try {
+      const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'text/html' }, credentials: 'same-origin' });
+      if (r.redirected && /\/login/.test(new URL(r.url).pathname)) { location.reload(); return; }
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const fl = doc.querySelector('.flash');
+      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : 'ok');
+      const fresh = doc.querySelector(`.agent-table tr[data-pid="${tr.dataset.pid}"]`);
+      if (fresh) tr.replaceWith(document.importNode(fresh, true));
+      else { tr.classList.add('row-out'); setTimeout(() => tr.remove(), 250); } // no longer in this filter
+      const chips = doc.querySelector('.fchips'); const mine = card.querySelector('.fchips');
+      if (chips && mine) mine.replaceWith(document.importNode(chips, true));
+      const foot = doc.querySelector('.pfoot .muted'); const myFoot = card.querySelector('.pfoot .muted');
+      if (foot && myFoot) myFoot.innerHTML = foot.innerHTML;
+    } catch {
+      toast('Couldn’t save — check the connection and try again', 'error');
+      tr.classList.remove('saving');
+    } finally { busy.delete(form); }
+  };
+  card.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!form.closest('.agent-table') || !form.closest('tr[data-pid]')) return;
+    e.preventDefault();
+    save(form);
+  });
+  // discount price saves by itself when you leave the box (or press Enter)
+  card.addEventListener('change', (e) => {
+    const inp = e.target.closest('.agent-table .disc-form input[name="discount_price"]');
+    if (inp && inp.value !== inp.defaultValue) inp.form.requestSubmit();
+  });
+})();
+
 // ---------- motion graphics ----------
 (() => {
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

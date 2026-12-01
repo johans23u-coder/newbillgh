@@ -931,3 +931,9 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .it-lot .pick-batch { font-size: .8rem; } tr.batch-set .it-lot { color: var(--ink); }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 .source-table .ret-row td { background: #fff7ed; }
+/* agent prices: in-place saving */
+.agent-ajax .disc-form .btn { display: none; }
+.agent-table tr { transition: opacity .2s ease, background-color .3s ease; }
+.agent-table tr.saving { opacity: .6; } .agent-table tr.row-out { opacity: 0; }
+.live-toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: #1f3b2c; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: .9rem; box-shadow: 0 8px 24px rgba(0,0,0,.2); transition: opacity .2s ease, transform .2s ease; z-index: 1100; max-width: 90vw; }
+.live-toast.show { opacity: 1; transform: translate(-50%, 0); } .live-toast.error { background: #b23a2e; }
