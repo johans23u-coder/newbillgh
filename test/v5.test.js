@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createRepo, BEFORE_LEDGER, OPENING_BEFORE } from '../src/db.js';
-import { startMock, startApp, browser, makeOrder } from './helpers.js';
+import { startMock, startApp, browser, makeOrder, orderForm } from './helpers.js';
 
 describe('stock ledger back-fill for stock taken before the ledger existed', () => {
   test('missing order and opening lines are added once; stock unchanged', () => {
@@ -649,5 +649,49 @@ describe('order product log (supplier & batch per order)', () => {
     await admin.post('/users', { name: 'Staff', username: 'stafftrace', password: 'staff-pass-1', role: 'staff' });
     const st = browser(app.base); await st.login('stafftrace', 'staff-pass-1');
     assert.ok(!(await st.text(`/orders/${id}`)).includes('📦 Product source'));
+  });
+});
+
+describe('stay on New order after create; inventory totals for admin', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('create order returns to a blank New order form with a link to the order', async () => {
+    const P = app.repo.saveProduct({ name: 'Stay Item', sku: 'ST1', price: 200, cost: 120, stock: 10, active: 1 });
+    const r = await admin.post('/orders', orderForm({ customer_name: 'Stay Test', customer_phone: '01711223344', customer_address: 'Road 9, Dhanmondi, Dhaka' }, [[P, 1]]));
+    assert.equal(r.status, 303);
+    const loc = r.headers.get('location');
+    assert.match(loc, /^\/orders\/new\?created=\d+$/);
+    const id = Number(loc.split('=').pop());
+    const html = await admin.text(loc);
+    assert.match(html, /created — collect/);
+    assert.match(html, new RegExp(`<a href="/orders/${id}">View order →</a>`));
+    assert.ok(!html.includes('value="01711223344"'), 'form is empty for the next order');
+  });
+
+  test('previous address is offered by a button, not filled in automatically', async () => {
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /Use previous address/);
+    assert.ok(!js.includes("if (!form.elements.customer_address.value) form.elements.customer_address.value = d.address"));
+  });
+
+  test('admin sees total inventory cost and price; others don’t', async () => {
+    const before = await admin.text('/products');
+    const cost = Number(before.match(/Total inventory cost<\/span><b>৳\s?([\d,]+)/)[1].replace(/,/g, ''));
+    app.repo.saveProduct({ name: 'Totals A', sku: 'TA1', price: 100, cost: 60, stock: 3, active: 1 });
+    const html = await admin.text('/products');
+    assert.match(html, /id="inv-totals"/);
+    assert.equal(Number(html.match(/Total inventory cost<\/span><b>৳\s?([\d,]+)/)[1].replace(/,/g, '')), cost + 180);
+    assert.match(html, /Total inventory price<\/span><b>/);
+    await admin.post('/users', { name: 'MgrInv', username: 'mgrinv', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgrinv', 'manager-pass');
+    const m = await mgr.text('/products');
+    assert.ok(!m.includes('inv-totals') && !m.includes('Total inventory cost'));
   });
 });

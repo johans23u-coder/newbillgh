@@ -93,7 +93,7 @@ export const orderForm = (fields, items) => {
   for (const [pid, qty] of items) { f.append('product_id', pid); f.append('qty', qty); }
   return f;
 };
-export const idFrom = (r) => Number(r.headers.get('location').split('/').pop());
+export const idFrom = (r) => { const l = r.headers.get('location'); const m = l.match(/[?&]created=(\d+)/); return Number(m ? m[1] : l.split('/').pop()); };
 
 let phoneSeq = 10000000;
 /** Create + optionally confirm/send an order quickly through the UI. */

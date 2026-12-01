@@ -95,7 +95,7 @@ const orderForm = (fields, items) => {
   for (const [pid, qty] of items) { f.append('product_id', pid); f.append('qty', qty); }
   return f;
 };
-const idFrom = (r) => Number(r.headers.get('location').split('/').pop());
+const idFrom = (r) => { const l = r.headers.get('location'); const m = l.match(/[?&]created=(\d+)/); return Number(m ? m[1] : l.split('/').pop()); };
 
 // ===================================================================
 test('phone normalisation', () => {
