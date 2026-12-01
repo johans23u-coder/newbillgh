@@ -100,3 +100,44 @@ describe('tracking page, courier page, order filters', () => {
     assert.equal((await admin.get('/orders?status=pending_return')).status, 200);
   });
 });
+
+describe('duplicate order alert', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('same phone with more than one open order → red row, badge, filter, order-page warning', async () => {
+    const P = app.repo.saveProduct({ name: 'Dup Item', price: 100, stock: 50, active: 1 });
+    const mk = (phone) => app.repo.createOrder({ customer_name: 'Dup Test', customer_phone: phone, customer_address: 'Mirpur road 10, Dhaka', items: [{ product_id: P, qty: 1 }] });
+    const a = mk('01755555555'); const b = mk('01755555555');
+    const solo = mk('01766666666');
+    const delivered = mk('01777777777'); mk('01777777777');
+    app.repo.setStatus(delivered, 'confirmed'); app.repo.setStatus(delivered, 'delivered', { force: true });
+    app.repo.setStatus(b, 'confirmed'); // pending + confirmed still counts
+
+    const html = await admin.text('/orders');
+    const row = (id) => html.match(new RegExp(`<tr class="[^"]*">\\s*<td class="w1"><input type="checkbox" name="order_id" value="${id}"`))[0];
+    assert.match(row(a), /row-dup/); assert.match(row(b), /row-dup/);
+    assert.ok(!/row-dup/.test(row(solo)), 'single order is not a duplicate');
+    assert.ok(!/row-dup/.test(row(delivered)), 'delivered orders do not count');
+    assert.match(html, /⚠ Duplicate ×2/);
+    assert.match(html, /Duplicates <span class="dup-count">2<\/span>/);
+    // filter
+    const f = await admin.text('/orders?cod=duplicate');
+    const ids = [...f.matchAll(/name="order_id" value="(\d+)"/g)].map((m) => Number(m[1]));
+    assert.deepEqual(ids.sort(), [a, b].sort());
+    // order page warning lists the other order
+    const op = await admin.text(`/orders/${a}`);
+    assert.match(op, /Possible duplicate order/);
+    assert.match(op, new RegExp(`href="/orders/${b}"`));
+    // cancel one → no longer a duplicate
+    app.repo.setStatus(b, 'cancelled');
+    assert.ok(!(await admin.text('/orders')).includes('⚠ Duplicate'));
+    assert.ok(!(await admin.text(`/orders/${a}`)).includes('Possible duplicate order'));
+  });
+});

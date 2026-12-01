@@ -642,6 +642,8 @@ export function createRepo(db, opts) {
       o.items = q('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(id);
       for (const it of o.items) it.lots = itemLots(it, o.stock_held);
       o.events = q('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').all(id);
+      o.duplicates = DUP_STATUSES.includes(o.status)
+        ? q(`SELECT id, invoice_no, status, total, created_at FROM orders WHERE customer_phone = ? AND id != ? AND status IN ${DUP_IN} ORDER BY id DESC`).all(o.customer_phone, id) : [];
       o.cod = o.total - o.paid;
       return o;
     },
@@ -671,6 +673,7 @@ export function createRepo(db, opts) {
       if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
       if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
+      if (cod === 'duplicate') where.push(DUP_SQL);
       if (tag) { where.push("(',' || COALESCE(o.tags,'') || ',' || COALESCE(o.status_tags,'') || ',') LIKE ?"); args.push(`%,${tag},%`); }
       if (search) {
         where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
@@ -681,9 +684,10 @@ export function createRepo(db, opts) {
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
       const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
           ${SHORT_SQL} AS short_stock,
-          cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned
+          cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned,
+          CASE WHEN o.status IN ${DUP_IN} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count
         FROM orders o
-        LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r
+        LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(status IN ${DUP_IN}) AS a
           FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
         ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const itemQ = q(`SELECT i.name, i.qty, i.price, p.sku, p.image_url FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id`);
@@ -960,6 +964,7 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
     planLots,
     /** Add a lot for stock that just came in (purchase line). */
     addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
@@ -1165,6 +1170,11 @@ function daysAgo(n, tz) {
 export { daysAgo };
 
 /** SQL expression: 1 if any product in order `o` has less stock than the order needs (for orders not holding stock). */
+// Open orders for the same phone: pending, confirmed or with the courier → possible duplicate
+export const DUP_STATUSES = ['pending', 'confirmed', 'shipped', 'in_transit', 'on_hold'];
+const DUP_IN = `(${DUP_STATUSES.map((s) => `'${s}'`).join(',')})`;
+const DUP_SQL = `(o.status IN ${DUP_IN} AND (SELECT COUNT(*) FROM orders x WHERE x.customer_phone = o.customer_phone AND x.status IN ${DUP_IN}) > 1)`;
+
 const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
   WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
 

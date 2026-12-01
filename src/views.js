@@ -223,10 +223,10 @@ function statusTagCell(o, { statusTags }) {
 function orderRow(o, ctx) {
   const rate = o.success_rate;
   const rateCls = rate === null ? 'new' : rate >= 80 ? 'good' : rate >= 50 ? 'mid' : 'bad';
-  return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}">
+  return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}${o.dup_count ? ' row-dup' : ''}">
   <td class="w1"><input type="checkbox" name="order_id" value="${o.id}" form="bulk" aria-label="Select ${esc(o.invoice_no)}"></td>
   <td class="c-date"><span title="${fmtDate(o.created_at)}">${fmtDate(o.created_at)}</span><small class="muted">Updated ${ago(o.updated_at)}</small></td>
-  <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div></td>
+  <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div>${o.dup_count ? `<a class="dup-badge" href="/orders${qs({ cod: 'duplicate', q: o.customer_phone })}" title="${o.dup_count} open orders (pending, confirmed or with courier) for ${esc(o.customer_phone)} — click to see them">⚠ Duplicate ×${o.dup_count}</a>` : ''}</td>
   <td class="c-cust">
     <div class="cl"><span class="ic">👤</span><span class="cn">${esc(o.customer_name)}</span><button type="button" class="copy-btn" data-copy-text="${esc(o.customer_name)}" title="Copy name" aria-label="Copy name">⧉</button></div>
     <div class="cl"><span class="ic">📞</span><a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a>
@@ -252,7 +252,7 @@ function orderRow(o, ctx) {
 </tr>`;
 }
 
-export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady }) {
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
   const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
@@ -265,6 +265,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
 <nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
   <a href="/orders${qs({ cod: 'to_pack' })}" class="${f.cod === 'to_pack' ? 'on' : ''}">To pack</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
+  <a href="/orders${qs({ cod: 'duplicate' })}" class="tab-dup ${f.cod === 'duplicate' ? 'on' : ''}">Duplicates${dupCount ? ` <span class="dup-count">${dupCount}</span>` : ''}</a>
   ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
@@ -406,6 +407,8 @@ export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortag
 
   return `<div class="row"><h1>${esc(o.invoice_no)} ${badge(o.status)}</h1><small class="muted">Created ${fmtDate(o.created_at)}${o.created_by ? ` by ${esc(o.created_by)}` : ''}${o.source ? ` · ${esc(o.source)}` : ''}</small></div>
 <div class="actions">${btns.join('')}</div>
+${o.duplicates?.length ? `<div class="dup-alert"><b>⚠ Possible duplicate order</b> — ${esc(o.customer_phone)} has ${o.duplicates.length} other open order${o.duplicates.length > 1 ? 's' : ''} (pending, confirmed or with courier). Check before confirming or sending:
+  <ul>${o.duplicates.map((d) => `<li><a href="/orders/${d.id}"><b>${esc(d.invoice_no)}</b></a> ${badge(d.status)} ${tk(d.total)} <small class="muted">${fmtDate(d.created_at)}</small></li>`).join('')}</ul></div>` : ''}
 ${o.status === 'pending_return' ? `<div class="return-alert"><b>↩ Parcel is coming back${o.courier_status === 'partial_delivered' ? ' (partly delivered)' : ''}.</b> When it arrives, count what came back. Received items go back into stock.
   <a class="btn sm" href="/orders/${o.id}/return">Receive return</a></div>` : ''}
 ${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.return_received_at)}</p>` : ''}

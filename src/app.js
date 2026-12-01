@@ -301,7 +301,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const pageSize = 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
-    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured,
+    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(),
       statusTags: S().statusTags, allTags: repo.allTags(), panelUrl: S().panelUrl, smsReady: smsReady() }), { active: 'orders', wide: true });
   }, { perm: 'orders.list:view' });
 
