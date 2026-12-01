@@ -962,15 +962,32 @@ $$('[data-perms]').forEach((fs) => {
       tr.classList.remove('saving');
     } finally { busy.delete(form); }
   };
+  // the one Discount switch for all products: refresh the list part of the card in place
+  const saveAll = async (form) => {
+    const sw = form.querySelector('.switch'); if (sw) { sw.classList.toggle('on'); const sp = sw.querySelector('span'); if (sp) sp.textContent = sw.classList.contains('on') ? 'On' : 'Off'; }
+    card.classList.add('loading');
+    try {
+      const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'text/html' }, credentials: 'same-origin' });
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const fl = doc.querySelector('.flash');
+      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : 'ok');
+      const fresh = doc.querySelector('[data-live-results]');
+      if (fresh) {
+        [...card.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) el.remove(); });
+        [...fresh.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) card.appendChild(document.importNode(el, true)); });
+      }
+    } catch { toast('Couldn’t save — check the connection and try again', 'error'); } finally { card.classList.remove('loading'); }
+  };
   card.addEventListener('submit', (e) => {
     const form = e.target;
+    if (form.matches('[data-ajax-all]')) { e.preventDefault(); saveAll(form); return; }
     if (!form.closest('.agent-table') || !form.closest('tr[data-pid]')) return;
     e.preventDefault();
     save(form);
   });
   // discount price saves by itself when you leave the box (or press Enter)
   card.addEventListener('change', (e) => {
-    const inp = e.target.closest('.agent-table .disc-form input[name="discount_price"]');
+    const inp = e.target.closest('.agent-table .disc-form input[name="discount_price"], .agent-table .note-form input[name="agent_note"]');
     if (inp && inp.value !== inp.defaultValue) inp.form.requestSubmit();
   });
 })();

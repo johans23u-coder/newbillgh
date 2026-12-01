@@ -330,9 +330,15 @@ describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', 
     assert.match(admin.flash().text, /lower than/);
     await admin.post(`/inventory/agent/${A}/discount`, { discount_price: '1200' });
     assert.equal(app.repo.getProduct(A).discount_price, 1200);
-    assert.equal(app.repo.getProduct(A).discount_on, 0);
-    await admin.post(`/inventory/agent/${A}/discount`, { on: '1' });
-    assert.equal(app.repo.getProduct(A).discount_on, 1);
+    assert.match(page, /Discount for all products/);
+    assert.ok(!page.includes(`action="/inventory/agent/${A}/discount" class="inline"`), 'no per-product discount switch');
+    assert.doesNotMatch(await admin.text('/inventory/agent?filter=disc'), /class="pname">Rose Serum/, 'discount switch is off');
+    await admin.post('/inventory/agent/discount-all', { on: '1' });
+    assert.equal(app.repo.getSettings().agent_discount_on, '1');
+    // note for agents
+    await admin.post(`/inventory/agent/${A}/note`, { agent_note: '  New packaging   arriving soon ' });
+    assert.equal(app.repo.getProduct(A).agent_note, 'New packaging arriving soon');
+    assert.match(await admin.text('/inventory/agent'), /name="agent_note"[^>]*value="New packaging arriving soon"/);
     assert.match(await admin.text('/inventory/agent?filter=disc'), /Rose Serum/);
     const so = await admin.text('/inventory/agent?filter=out');
     assert.match(so, /Rose Serum[^]*● Stock out/);
@@ -374,7 +380,7 @@ describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', 
     assert.equal((await fetch(`${app.base}/orders`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'), '/login');
     // discount off → hidden; stock out → shown
     const A = app.repo.getProductBySku('RS9').id;
-    await admin.post(`/inventory/agent/${A}/discount`, { on: '0' });
+    await admin.post('/inventory/agent/discount-all', { on: '0' });
     await admin.post(`/inventory/agent/${B}/stockout`, { out: '1' });
     html = await (await fetch(`${app.base}/prices`, { headers: { cookie } })).text();
     assert.ok(!card('Rose Serum').includes('1,200'));

@@ -13,7 +13,7 @@ const DEFAULT_URL = 'https://gh.etechs.net/prices';
 export function install(ctx) {
   const { on, repo, db, redirect, formBody, send, back, S, page } = ctx;
   const q = (sql) => db.prepare(sql);
-  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0']]) {
+  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0'], ['agent_note', 'TEXT']]) {
     if (!q('PRAGMA table_info(products)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE products ADD COLUMN ${col} ${ddl}`);
   }
   db.exec(`
@@ -39,9 +39,15 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     try { host = new URL(url).host.toLowerCase(); } catch { /* ignore */ }
     return { url, host, on: st.agent_link_on !== '0' };
   };
-  const agentView = (p) => ({
+  // One switch for all products: when on, agents see every valid discount price.
+  if (repo.getSettings().agent_discount_on === undefined) { // first run: keep discounts visible if any were switched on
+    repo.setSettings({ agent_discount_on: q('SELECT 1 FROM products WHERE discount_on = 1 LIMIT 1').get() ? '1' : '0' });
+  }
+  const discOn = () => repo.getSettings().agent_discount_on === '1';
+  const agentView = (p, on = discOn()) => ({
     out: Boolean(p.stock_out),
-    discount: p.discount_on && p.discount_price > 0 && p.discount_price < p.price ? p.discount_price : null,
+    discount: on && p.discount_price > 0 && p.discount_price < p.price ? p.discount_price : null,
+    note: String(p.agent_note || '').trim(),
   });
 
   // -------- agent accounts & sessions --------
@@ -111,12 +117,29 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
       const n = Math.round(Number(v));
       if (!(n > 0 && n < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: discount price must be above 0 and lower than ${tk(p.price)}` });
       q('UPDATE products SET discount_price = ? WHERE id = ?').run(n, id);
-      return redirect(res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${p.discount_on ? ' (shown to agents)' : ' — switch it on to show agents'}` });
+      return redirect(res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${discOn() ? ' (shown to agents)' : ' — turn Discount on at the top to show agents'}` });
     }
     const turnOn = b.get('on') === '1'; // on / off switch
     if (turnOn && !(p.discount_price > 0 && p.discount_price < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: enter a discount price first` });
     q('UPDATE products SET discount_on = ? WHERE id = ?').run(turnOn ? 1 : 0, id);
     redirect(res, to, { type: 'ok', text: `${p.name}: discount ${turnOn ? `on (${tk(p.discount_price)})` : 'off'}` });
+  }, { perm: editPerm });
+
+  on('POST', '/inventory/agent/discount-all', async (req, res) => {
+    const b = await formBody(req);
+    const on = b.get('on') === '1';
+    repo.setSettings({ agent_discount_on: on ? '1' : '0' });
+    redirect(res, back(req, '/inventory/agent'), { type: 'ok', text: on ? 'Discount on — agents see the discount price of every product that has one' : 'Discount off — agents see normal prices only' });
+  }, { perm: editPerm });
+
+  on('POST', '/inventory/agent/:id/note', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const p = repo.getProduct(id);
+    const to = back(req, '/inventory/agent');
+    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    const note = String(b.get('agent_note') || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    q('UPDATE products SET agent_note = ? WHERE id = ?').run(note || null, id);
+    redirect(res, to, { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/settings', async (req, res) => {
@@ -161,7 +184,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const filter = ['out', 'in', 'disc'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const all = repo.listProducts({ search, sort: 'name_asc' });
-    const tests = { '': () => true, in: (p) => !p.stock_out, out: (p) => p.stock_out, disc: (p) => agentView(p).discount };
+    const dOn = discOn();
+    const tests = { '': () => true, in: (p) => !p.stock_out, out: (p) => p.stock_out, disc: (p) => agentView(p, dOn).discount };
     const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', all.filter(t).length]));
     const list = all.filter(tests[filter]);
     const pages = Math.max(1, Math.ceil(list.length / per));
@@ -179,16 +203,15 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const when = (t) => (t ? new Date(Date.parse(`${String(t).replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : 'never'); // stored in UTC → shop time
 
     const row = (p) => {
-      const v = agentView(p);
-      const hasDisc = p.discount_price > 0 && p.discount_price < p.price;
+      const v = agentView(p, dOn);
       return `<tr class="${p.stock_out ? 'row-so' : ''}" data-pid="${p.id}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
     <div class="pinfo"><b class="pname">${esc(p.name)}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}</span></div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/discount" class="disc-form"><input name="discount_price" type="number" min="1" value="${esc(p.discount_price ?? '')}" placeholder="—" aria-label="Discount price for ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (hasDisc ? tk(p.discount_price) : '—')}</td>
-  <td>${hasDisc ? (editable ? `<form method="post" action="/inventory/agent/${p.id}/discount" class="inline"><input type="hidden" name="on" value="${p.discount_on ? 0 : 1}"><button class="switch disc ${p.discount_on ? 'on' : ''}" title="${p.discount_on ? 'Agents see the discount — click to hide it' : 'Hidden from agents — click to show it'}"><i></i><span>${p.discount_on ? 'On' : 'Off'}</span></button></form>` : (p.discount_on ? 'On' : 'Off')) : '<span class="muted">—</span>'}</td>
+  <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/note" class="note-form"><input name="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Add a note…" aria-label="Note for agents about ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (p.agent_note ? esc(p.agent_note) : '<span class="muted">—</span>')}</td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/stockout" class="inline"><input type="hidden" name="out" value="${p.stock_out ? 0 : 1}"><button class="so-btn ${p.stock_out ? 'is-out' : ''}" title="${p.stock_out ? 'Agents see Stock out — click to show Available' : 'Agents see Available — click to mark Stock out'}">${p.stock_out ? '● Stock out' : 'Stock out'}</button></form>` : `<span class="so-btn ${p.stock_out ? 'is-out' : ''}">${p.stock_out ? '● Stock out' : 'Available'}</span>`}</td>
-  <td class="agent-sees">${v.out ? '<span class="ag-pill out">Stock out</span>' : '<span class="ag-pill in">Available</span>'} ${v.discount ? `<s class="muted">${tk(p.price)}</s> <b class="disc-on">${tk(v.discount)}</b>` : tk(p.price)}</td>
+  <td class="agent-sees">${v.out ? '<span class="ag-pill out">Stock out</span>' : '<span class="ag-pill in">Available</span>'} ${v.discount ? `<s class="muted">${tk(p.price)}</s> <b class="disc-on">${tk(v.discount)}</b>` : tk(p.price)}${v.note ? `<span class="ag-pill-note">📝 ${esc(v.note)}</span>` : ''}</td>
 </tr>`;
     };
 
@@ -237,8 +260,10 @@ ${logCard}
   <label class="per">Show <select name="per" data-autosubmit>${[10, 20, 50, 100].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> per page</label>
   ${filter ? `<input type="hidden" name="filter" value="${filter}">` : ''}${search || filter ? '<a href="/inventory/agent" class="clear">Clear</a>' : ''}
 </form>
+<div class="disc-all ${dOn ? 'on' : ''}">${editable ? `<form method="post" action="/inventory/agent/discount-all" class="inline" data-ajax-all><input type="hidden" name="on" value="${dOn ? 0 : 1}"><button class="switch disc ${dOn ? 'on' : ''}" title="${dOn ? 'Agents see discount prices — click to hide them all' : 'Agents see normal prices — click to show all discount prices'}"><i></i><span>${dOn ? 'On' : 'Off'}</span></button></form>` : `<b>${dOn ? 'On' : 'Off'}</b>`}
+  <span><b>Discount for all products</b> <small class="muted">${dOn ? 'agents see the discount price of every product that has one' : 'off — agents see normal prices only'}</small></span></div>
 <nav class="fchips">${[['', 'All'], ['in', 'Available'], ['out', 'Stock out'], ['disc', 'Discount on']].map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''}">${l} <span>${counts[k || 'all']}</span></a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table agent-table"><thead><tr><th>Product</th><th class="r">Price</th><th>Discount price</th><th>Discount</th><th>Stock out</th><th>Agents see</th></tr></thead><tbody>
+<div class="table-wrap"><table class="products-table agent-table"><thead><tr><th>Product</th><th class="r">Price</th><th>Discount price</th><th>Note for agents</th><th>Stock out</th><th>Agents see</th></tr></thead><tbody>
 ${rows.map(row).join('') || `<tr><td colspan="6" class="muted empty">${search ? 'No product matches.' : 'No products.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${list.length ? `Showing <b>${(pg - 1) * per + 1}–${Math.min(list.length, pg * per)}</b> of <b>${list.length}</b>` : ''}</span>
@@ -323,7 +348,8 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   }
 
   function priceList(who, isAgent) {
-    const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({ ...p, ...agentView(p) }));
+    const dOn = discOn();
+    const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({ ...p, ...agentView(p, dOn) }));
     const avail = products.filter((p) => !p.out).length;
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
@@ -338,9 +364,9 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   ${cats.length > 1 ? `<select id="ag-cat"><option value="">All categories</option>${cats.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
 </div>
 <ul class="ag-list" id="ag-list">
-${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
+${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
   ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : `<span class="ag-ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
-  <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}</div>
+  <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
   <div class="ag-price">${p.discount ? `<s>${tk(p.price)}</s><b class="ag-disc">${tk(p.discount)}</b><small class="ag-save">save ${tk(p.price - p.discount)}</small>` : `<b>${tk(p.price)}</b>`}</div>
   <span class="ag-badge ${p.out ? 'out' : 'in'}">${p.out ? 'Stock out' : 'Available'}</span>
 </li>`).join('')}
@@ -365,6 +391,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-filters button span{font-size:.72rem;background:#efede6;border-radius:99px;padding:2px 7px;margin-left:3px}.ag-filters button.on{background:#2f7d4f;border-color:#2f7d4f;color:#fff}.ag-filters button.on span{background:rgba(255,255,255,.25)}
 .ag-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .ag-list li[hidden]{display:none!important}.ag-list.live li{animation:none}#ag-count{margin:2px 2px 0;font-size:.8rem;color:#7c857f;min-height:1em}
+.ag-note{display:block;margin-top:4px;font-size:.8rem;color:#8a5a00;background:#fff6e0;border-radius:6px;padding:3px 7px;width:fit-content;max-width:100%}
 .ag-list li{display:grid;grid-template-columns:48px 1fr auto auto;align-items:center;gap:12px;background:#fff;border:1px solid #e6e3da;border-radius:14px;padding:10px 12px;animation:in .3s ease backwards}
 .ag-list li.is-out{background:#fdf1f0;border-color:#f3c9c4}.ag-list li.is-out .ag-main b{color:#7a2a22}
 .ag-list img,.ag-ph{width:48px;height:48px;border-radius:10px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-weight:700;font-size:.8rem;color:#7c857f}
