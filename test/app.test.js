@@ -229,7 +229,10 @@ describe('main app', () => {
     hp = app.repo.getProductBySku('HP1');
     // stock typed on the product form is ignored — stock comes in through purchases only
     assert.equal(gb.stock, 0); assert.equal(hp.stock, 0);
-    assert.equal((await admin.post(`/products/${hp.id}/stock`, { delta: '7' })).status, 404, 'no manual stock adjust');
+    assert.equal((await admin.post(`/products/${hp.id}/stock`, { delta: '7', reason: 'count' })).status, 303, 'admin can adjust');
+    assert.equal(app.repo.getProduct(hp.id).stock, 7);
+    await admin.post(`/products/${hp.id}/stock`, { delta: '-7', reason: 'manual' });
+    assert.equal(app.repo.getProduct(hp.id).stock, 0);
     app.repo.adjustStock(gb.id, 10); // test fixture: stock as if purchased
     app.repo.adjustStock(hp.id, 10);
     app.repo.adjustStock(hp.id, -5);

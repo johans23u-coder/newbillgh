@@ -312,7 +312,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: repo.listProducts().map((p) => ({ ...p, next_lot: repo.nextLot(p.id) })), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); return repo.listProducts().map((p) => ({ ...p, next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0 })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -670,7 +670,21 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     send(res, 200, V.barcodeSheet(products, copies, S().shop));
   }, { perm: 'inventory.barcodes:view' });
 
-  // Stock can't be adjusted by hand any more — it comes in through purchases only.
+  // Stock comes in through purchases; only an admin can adjust it by hand (logged in the ledger).
+  on('POST', '/products/:id/stock', async (req, res, { id }) => {
+    const fb = await formBody(req);
+    const delta = Math.round(Number(fb.get('delta')));
+    const to = back(req, '/products');
+    await attempt(res, to, () => {
+      const p0 = repo.getProduct(id);
+      if (!p0 || p0.deleted_at) throw new UserError('Product not found');
+      if (!delta) throw new UserError('Enter a number like 5 or -2');
+      const reason = { count: 'Stock count corrected', damaged: 'Damaged / lost', manual: 'Manual adjustment' }[fb.get('reason')] || 'Manual adjustment';
+      repo.adjustStock(id, delta, { user: req.user, note: fb.get('note'), reason });
+      const p = repo.getProduct(id);
+      redirect(res, to.replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock} (${reason})` });
+    });
+  }, { perm: 'admin' });
   on('POST', '/products/:id/delete', async (req, res, { id }) => {
     await attempt(res, back(req, '/products'), () => {
       const p = repo.deleteProduct(id, req.user);

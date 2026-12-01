@@ -236,7 +236,10 @@ ${C.kpis([
     const sp = req.url_.searchParams;
     const preset = extra.values?.items || sp.getAll('pick').map((x) => { const [id, qty] = x.split(':'); const p = repo.getProduct(Number(id)); return p ? { product_id: p.id, qty: Number(qty) || 1, cost: p.cost } : null; }).filter(Boolean);
     const v = extra.values || {};
-    const opts = prods.map((p) => `<option value="${p.id}" data-cost="${p.cost}">${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''} · ${p.stock} in stock</option>`).join('');
+    // catalogue for the product search box (any part of name / SKU); best sellers suggested before typing
+    const sold = repo.soldQtyByProduct();
+    const low = ctx.S().lowStock;
+    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: p.cost || 0, stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
     page(req, res, 'New purchase', `${tabs('new')}
 ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <form method="post" action="/purchases" id="purchase-form" data-items='${esc(JSON.stringify(preset))}'>
@@ -248,12 +251,19 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <label>Supplier invoice / memo no. <input name="ref_no" value="${esc(v.ref_no)}"></label>
 </section>
 <section class="card"><h2>Products received</h2>
+  <div class="psearch" id="pp-search">
+    <span class="psearch-ic" aria-hidden="true">⌕</span>
+    <input type="search" id="pp-search-input" placeholder="Search product — type any part of the name or SKU" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="pp-search-list" aria-label="Search product">
+    <kbd>↑↓ Enter</kbd>
+    <ul class="psearch-list" id="pp-search-list" role="listbox" hidden></ul>
+  </div>
+  <script type="application/json" id="p-catalog">${JSON.stringify(catalog).replace(/</g, '\\u003c')}</script>
   <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no.</th><th class="w-exp">Expiry</th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
-  <template id="p-row"><tr><td><select name="product_id"><option value="">Choose…</option>${opts}</select></td>
+  <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
+  <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
     <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off"></td><td><input type="date" name="expiry"></td>
     <td><input type="number" name="qty" min="1" value="1"></td>
     <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
-  <button type="button" class="btn ghost sm" id="p-add">+ Add product</button>
   <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
 </section></div>
 <div><section class="card sticky"><h2>Payment</h2>

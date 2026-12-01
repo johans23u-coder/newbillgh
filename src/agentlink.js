@@ -4,6 +4,7 @@
 // Managed from Inventory → Agent prices: Stock out button, discount price + on/off, agent logins.
 import { newToken, hashPassword, verifyPassword, sha256 } from './auth.js';
 import { esc, inventoryTabs } from './views.js';
+import { normalizePhone } from './db.js';
 
 const tk = (n) => `৳${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 const SESSION_DAYS = 400; // browsers cap cookies at ~400 days; renewed on every visit, so agents never have to sign in again
@@ -20,6 +21,11 @@ CREATE TABLE IF NOT EXISTS agents (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen_at TEXT
 );
+CREATE TABLE IF NOT EXISTS risk_checks (
+  id INTEGER PRIMARY KEY, agent_id INTEGER, user_id INTEGER, who TEXT NOT NULL, phone TEXT NOT NULL,
+  delivered INTEGER, cancelled INTEGER, ratio INTEGER, level TEXT, error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_risk_checks_time ON risk_checks(created_at);
 CREATE TABLE IF NOT EXISTS agent_sessions (
   token_hash TEXT PRIMARY KEY, agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL DEFAULT (datetime('now')), seen_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -169,7 +175,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     };
     const c = cfg();
     const agents = A.list();
-    const when = (t) => (t ? String(t).slice(0, 16) : 'never');
+    const offH = Number(String(ctx.tz).match(/-?\d+/)?.[0] || 0);
+    const when = (t) => (t ? new Date(Date.parse(`${String(t).replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : 'never'); // stored in UTC → shop time
 
     const row = (p) => {
       const v = agentView(p);
@@ -185,6 +192,20 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 </tr>`;
     };
 
+    const isAdmin = ctx.can(req.user, 'admin');
+    const logWho = isAdmin ? (sp.get('log') || '').slice(0, 80) : '';
+    const L = isAdmin ? riskLog(logWho) : null;
+    const lvl = { low: '✓ Low', medium: '⚠ Medium', high: '⛔ High', new: 'No history' };
+    const logCard = !isAdmin ? '' : `<section class="card" id="risk-log">
+  <div class="row"><h2>Delivery risk check log <small class="muted">admin only · ${L.total.n} checks · ${L.total.u} numbers</small></h2>${logWho ? `<a href="/inventory/agent#risk-log">Show everyone</a>` : ''}</div>
+  ${L.people.length ? `<table class="risk-people"><thead><tr><th>Who</th><th class="r">Checks</th><th class="r">Different numbers</th><th class="r">Last 24 h</th><th>Last check</th></tr></thead><tbody>
+  ${L.people.map((r) => `<tr class="${r.who === logWho ? 'on' : ''}"><td><a href="/inventory/agent?log=${encodeURIComponent(r.who)}#risk-log"><b>${esc(r.who)}</b></a></td><td class="r">${r.checks}</td><td class="r"><b>${r.numbers}</b></td><td class="r">${r.today}</td><td><small>${esc(when(r.last))}</small></td></tr>`).join('')}</tbody></table>
+  <h3 class="mt">${logWho ? `Checks by ${esc(logWho)}` : 'Recent checks'}</h3>
+  <div class="table-wrap"><table class="risk-recent"><thead><tr><th>Time</th><th>Who</th><th>Number</th><th>Result</th></tr></thead><tbody>
+  ${L.recent.map((r) => `<tr><td><small>${esc(when(r.created_at))}</small></td><td>${esc(r.who)}</td><td><code>${esc(r.phone)}</code></td>
+  <td>${r.level ? `<span class="rk rk-${esc(r.level)}">${lvl[r.level] || esc(r.level)}</span> ${r.delivered + r.cancelled ? `${r.delivered} delivered · ${r.cancelled} cancelled${r.ratio != null ? ` (${r.ratio}%)` : ''}` : ''}` : `<span class="muted">couldn’t check${r.error ? ` — ${esc(r.error)}` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="muted">No checks yet. Agents check numbers from the price list.</p>'}
+</section>`;
     const body = `${inventoryTabs('agent')}
 <div class="grid2 agent-top">
 <section class="card">
@@ -209,6 +230,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   ${editable ? `<form method="post" action="/inventory/agent/users" class="agent-add"><input name="name" placeholder="Agent name" required><input name="username" placeholder="username" required autocomplete="off" pattern="[A-Za-z0-9._\\-]{3,32}"><input name="password" type="text" placeholder="password (6+)" minlength="6" required autocomplete="off"><button class="btn sm">+ Add agent</button></form>` : ''}
 </section>
 </div>
+${logCard}
 <section class="card flush ptable-card" data-live-results>
 <form class="ptoolbar" method="get">
   <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search products — type 2 letters" value="${esc(search)}" autocomplete="off" data-live-search></div>
@@ -230,6 +252,35 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   const blocked = (ip) => { const f = failed.get(ip); return f && f[0] >= 8 && Date.now() < f[1]; };
   const ipOf = (req) => (['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && req.headers['x-real-ip']) || req.socket.remoteAddress || '';
   const headers = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
+
+  // -------- delivery risk check from the price list (logged) --------
+  const riskHits = new Map(); // who -> [count, windowStart]
+  const riskAllowed = (key) => { const now = Date.now(); const h = riskHits.get(key); if (!h || now - h[1] > 3600e3) { riskHits.set(key, [1, now]); return true; } h[0] += 1; return h[0] <= 120; };
+  on('POST', '/prices/risk', async (req, res) => {
+    const b = await formBody(req);
+    const agent = A.fromToken(req.cookies.agent_sid);
+    const staff = !agent && req.user && ctx.can(req.user, 'inventory.products:view');
+    if (!cfg().on || (!agent && !staff)) return ctx.json(res, 401, { error: 'Please sign in again' });
+    const who = agent ? agent.name : req.user.name;
+    const key = agent ? `a${agent.id}` : `u${req.user.id}`;
+    const phone = normalizePhone(b.get('phone'));
+    if (!phone) return ctx.json(res, 200, { valid: false, error: 'Enter a valid mobile number (01XXXXXXXXX)' });
+    if (!riskAllowed(key)) return ctx.json(res, 429, { error: 'Too many checks this hour — try again later' });
+    const d = ctx.riskCheck ? await ctx.riskCheck(phone) : { courier: null, error: 'Risk check is not available' };
+    const c = d.courier;
+    q('INSERT INTO risk_checks (agent_id, user_id, who, phone, delivered, cancelled, ratio, level, error) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(agent ? agent.id : null, agent ? null : req.user.id, who, phone, c ? c.delivered : null, c ? c.cancelled : null, c ? c.ratio : null, c ? c.level : null, c ? null : String(d.error || 'no answer').slice(0, 200));
+    ctx.json(res, 200, { valid: true, phone, courier: c, local: d.local, error: c ? null : (d.configured ? d.error : 'Risk check isn’t set up yet — ask the shop'), checked_at: d.checked_at });
+  }, { auth: false });
+
+  /** Admin view of who checked what. */
+  const riskLog = (who) => ({
+    people: q(`SELECT who, COUNT(*) AS checks, COUNT(DISTINCT phone) AS numbers, MAX(created_at) AS last,
+      SUM(created_at >= datetime('now', '-1 day')) AS today FROM risk_checks GROUP BY who ORDER BY last DESC`).all(),
+    recent: q(`SELECT * FROM risk_checks ${who ? 'WHERE who = ?' : ''} ORDER BY id DESC LIMIT 100`).all(...(who ? [who] : [])),
+    total: q('SELECT COUNT(*) AS n, COUNT(DISTINCT phone) AS u FROM risk_checks').get(),
+  });
+  ctx.riskLog = riskLog;
 
   on('GET', '/prices', (req, res) => {
     const c = cfg();
@@ -276,6 +327,11 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     const avail = products.filter((p) => !p.out).length;
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
+<form class="ag-risk" id="ag-risk" autocomplete="off">
+  <b>🚚 Delivery risk check</b>
+  <div class="ag-risk-row"><input name="phone" id="ag-phone" inputmode="tel" placeholder="Customer number 01XXXXXXXXX" maxlength="20"><button>Check</button></div>
+  <div class="ag-risk-out" id="ag-risk-out" hidden></div>
+</form>
 <div class="ag-tools">
   <input type="search" id="ag-q" placeholder="Search product…" autocomplete="off">
   <div class="ag-filters"><button type="button" class="on" data-f="">All <span>${products.length}</span></button><button type="button" data-f="in">Available <span>${avail}</span></button><button type="button" data-f="out">Stock out <span>${products.length - avail}</span></button><button type="button" data-f="disc">Discount <span>${products.filter((p) => p.discount).length}</span></button></div>
@@ -316,6 +372,15 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-disc{color:#c62828}.ag-save{color:#c62828;font-size:.72rem;font-weight:600}
 .ag-badge{font-size:.78rem;font-weight:700;padding:5px 10px;border-radius:99px;white-space:nowrap}.ag-badge.in{background:#e3f4e8;color:#1f6b3d}.ag-badge.out{background:#c62828;color:#fff}
 .ag-empty{text-align:center;color:#7c857f;padding:30px}
+.ag-risk{background:#fff;border:1px solid #e6e3da;border-radius:14px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px}
+.ag-risk-row{display:flex;gap:8px}.ag-risk-row input{flex:1;padding:11px 12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit}.ag-risk-row input:focus{outline:none;border-color:#2f7d4f}
+.ag-risk-row button{padding:0 18px;border:0;border-radius:10px;background:#2f7d4f;color:#fff;font:700 .95rem inherit;cursor:pointer}.ag-risk-row button:disabled{opacity:.6}
+.ag-risk-out{border-radius:10px;padding:10px 12px;font-size:.9rem;animation:in .3s ease backwards;background:#f6f5f0}
+.ag-risk-out.low{background:#e3f4e8}.ag-risk-out.medium{background:#fff4d6}.ag-risk-out.high{background:#fdecea}.ag-risk-out.new{background:#eef2f7}
+.ag-risk-out .lv{font-weight:800;font-size:1rem}.ag-risk-out.low .lv{color:#1f6b3d}.ag-risk-out.medium .lv{color:#8a6100}.ag-risk-out.high .lv{color:#a61f1f}
+.ag-bar{height:8px;border-radius:99px;background:#f3d2cc;margin:6px 0;overflow:hidden}.ag-bar i{display:block;height:100%;background:#2f7d4f;border-radius:99px;animation:grow .8s cubic-bezier(.2,.8,.2,1) backwards}
+.ag-risk-out.medium .ag-bar i{background:#d9a400}.ag-risk-out.high .ag-bar i{background:#c62828}
+@keyframes grow{from{width:0!important}}
 .ag-login{max-width:360px;margin:8vh auto;background:#fff;border:1px solid #e6e3da;border-radius:18px;padding:26px;display:flex;flex-direction:column;gap:12px;box-shadow:0 10px 30px rgba(24,36,30,.08);animation:in .4s ease backwards}
 .ag-login h1{margin:0;font-size:1.4rem}.ag-login .muted{color:#7c857f;margin:0;font-size:.9rem}.ag-login label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:.88rem}
 .ag-login input{padding:12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit}.ag-login input:focus{outline:none;border-color:#2f7d4f}
@@ -326,6 +391,16 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 <header><b>${esc(shop.name)} · Price list</b>${list ? `<small>updated ${now} · refreshes every minute</small>` : ''}</header>
 <main class="wrap">${body}</main>
 ${list ? `<script>
+(()=>{const f=document.getElementById('ag-risk');if(!f)return;const out=document.getElementById('ag-risk-out');const btn=f.querySelector('button');
+const e=(t)=>String(t??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=f.phone.value.trim();if(!phone)return;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
+try{const r=await fetch('/prices/risk',{method:'POST',body:new URLSearchParams({phone}),headers:{Accept:'application/json'}});const d=await r.json();
+if(r.status===401){location.reload();return;}
+if(!d.valid||!d.courier){out.innerHTML=e(d.error||'Couldn’t check this number');}
+else{const c=d.courier;const pct=c.ratio??0;const lab={low:'✓ Low risk',medium:'⚠ Medium risk',high:'⛔ High risk',new:'No courier history'}[c.level];
+out.className='ag-risk-out '+c.level;out.innerHTML='<div class="lv">'+lab+'</div>'+(c.total||c.ratio!=null?'<div class="ag-bar"><i style="width:'+pct+'%"></i></div>':'')+
+(c.total?'<div><b>'+c.total+'</b> parcels · <b>'+c.delivered+'</b> delivered · <b>'+c.cancelled+'</b> cancelled'+(c.ratio!=null?' · <b>'+pct+'%</b> success':'')+(c.frauds?' · <b>'+c.frauds+'</b> fraud report'+(c.frauds>1?'s':''):'')+'</div>':(c.ratio!=null?'<div><b>'+pct+'%</b> delivered</div>':'<div>First parcel with Steadfast</div>'))+
+'<small style="color:#7c857f">'+e(d.phone)+'</small>';}}catch(err){out.textContent='Couldn’t check right now — try again';}finally{btn.disabled=false;}});})();
 (()=>{const q=document.getElementById('ag-q');if(!q)return;const items=[...document.querySelectorAll('#ag-list li')];const cat=document.getElementById('ag-cat');let f='';
 const key='ag-state';try{const s=JSON.parse(sessionStorage.getItem(key)||'{}');q.value=s.q||'';f=s.f||'';if(cat&&s.c)cat.value=s.c;}catch(e){}
 const apply=()=>{const words=q.value.toLowerCase().split(/\\s+/).filter(Boolean);let n=0;

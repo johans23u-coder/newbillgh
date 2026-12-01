@@ -84,7 +84,17 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   };
   function search() {
     const words = norm(sInput.value).split(/\s+/).filter(Boolean);
-    if (words.join('').length < 2) { /* results start after 2 letters */ sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
+    if (words.join('').length < 2) { // before 2 letters: suggest the 5 best sellers (most units sold)
+      hits = catalog.filter((p) => !p.off && p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+      if (!hits.length || document.activeElement !== sInput) { sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
+      active = 0;
+      sList.innerHTML = `<li class="ps-head">🔥 Best sellers</li>${hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i}">
+      <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
+      <span class="ps-main"><b>${escH(p.name)}</b><small>${p.sku ? `${escH(p.sku)} · ` : ''}${p.sold} sold${p.lot ? ` · <span class="lot-line">${escH(p.lot)}</span>` : ''}</small></span>
+      <span class="ps-side"><b>${fmt(p.price)}</b><small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small></span></li>`).join('')}`;
+      sList.hidden = false; sInput.setAttribute('aria-expanded', 'true');
+      return;
+    }
     hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
       .sort((a, b) => (a.off || 0) - (b.off || 0) || (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
       .slice(0, 12);
@@ -98,11 +108,11 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   }
   const pick = (i) => {
     const p = hits[i]; if (!p) return;
-    if (p.off) { const li = $$('li', sList)[i]; li?.classList.remove('shake'); void li?.offsetWidth; li?.classList.add('shake'); return; }
+    if (p.off) { const li = $$('li[data-i]', sList)[i]; li?.classList.remove('shake'); void li?.offsetWidth; li?.classList.add('shake'); return; }
     addRow({ product_id: p.id, qty: 1 });
     sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus();
   };
-  const setActive = (i) => { active = (i + hits.length) % hits.length; $$('li', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
+  const setActive = (i) => { active = (i + hits.length) % hits.length; $$('li[data-i]', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li[data-i]', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
   if (sInput) {
     sInput.addEventListener('input', search);
     sInput.addEventListener('focus', search);
@@ -542,21 +552,71 @@ document.addEventListener('click', (e) => {
     const paid = Number(form.elements.paid.value) || 0;
     $('#p-due').textContent = paid >= total ? (paid > total ? `Advance ${fmt(paid - total)} stays as supplier credit` : 'Fully paid') : `Due ${fmt(total - paid)} — added to the supplier's balance`;
   };
+  let pcat = [];
+  try { pcat = JSON.parse(document.getElementById('p-catalog')?.textContent || '[]'); } catch { /* ignore */ }
+  const pById = new Map(pcat.map((p) => [String(p.id), p]));
+  const escP = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const emptyP = document.getElementById('p-items-empty');
+  const syncEmpty = () => { if (emptyP) emptyP.hidden = tbody.children.length > 0; };
+  // each pick adds a row (the same product can come in two lots with different expiry)
   const add = (item) => {
+    const p = pById.get(String(item?.product_id));
+    if (!p) return null;
     tbody.appendChild(tpl.content.cloneNode(true));
     const tr = tbody.lastElementChild;
-    const sel = tr.querySelector('select');
-    if (item) { sel.value = String(item.product_id); tr.querySelector('[name="qty"]').value = item.qty || 1; tr.querySelector('[name="cost"]').value = item.cost ?? sel.selectedOptions[0]?.dataset.cost ?? 0; }
-    if (item) { tr.querySelector('[name="lot_no"]').value = item.lot_no || ''; tr.querySelector('[name="expiry"]').value = item.expiry || ''; }
-    sel.addEventListener('change', () => { tr.querySelector('[name="cost"]').value = sel.selectedOptions[0]?.dataset.cost || 0; recalc(); });
-    recalc();
+    tr.querySelector('[name="product_id"]').value = p.id;
+    $('.it-img', tr).innerHTML = p.img ? `<img src="${escP(p.img)}" alt="">` : `<span class="ph">${escP(p.name.slice(0, 2).toUpperCase())}</span>`;
+    $('.it-name', tr).textContent = p.name;
+    $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${p.stock} in stock`;
+    tr.querySelector('[name="qty"]').value = item.qty || 1;
+    tr.querySelector('[name="cost"]').value = item.cost ?? p.cost ?? 0;
+    tr.querySelector('[name="lot_no"]').value = item.lot_no || '';
+    tr.querySelector('[name="expiry"]').value = item.expiry || '';
+    tr.classList.add('row-in');
+    recalc(); syncEmpty();
     return tr;
   };
   let items = [];
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
-  if (items.length) items.forEach(add); else add();
-  $('#p-add').addEventListener('click', () => add().querySelector('select').focus());
-  tbody.addEventListener('click', (e) => { if (e.target.classList.contains('remove') && tbody.children.length > 1) { e.target.closest('tr').remove(); recalc(); } });
+  items.forEach(add); syncEmpty();
+  tbody.addEventListener('click', (e) => { if (e.target.classList.contains('remove')) { const tr = e.target.closest('tr'); tr.classList.add('row-out'); setTimeout(() => { tr.remove(); recalc(); syncEmpty(); }, 180); } });
+  // ---- product search (same as new order): any part of name / SKU / category; best sellers before typing
+  const pIn = document.getElementById('pp-search-input'); const pList = document.getElementById('pp-search-list');
+  let phits = []; let pact = 0;
+  const pnorm = (t) => String(t || '').toLowerCase();
+  const pmark = (text, words) => { let h = escP(text); for (const w of words) if (w) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'), '<mark>$1</mark>'); return h; };
+  const prow = (p, i, words) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i}">
+    <span class="ps-img">${p.img ? `<img src="${escP(p.img)}" alt="">` : `<span class="ph">${escP(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
+    <span class="ps-main"><b>${pmark(p.name, words)}</b><small>${p.sku ? `${pmark(p.sku, words)} · ` : ''}${words.length ? '' : `${p.sold} sold · `}last cost ${fmt(p.cost)}</small></span>
+    <span class="ps-side"><b class="${p.stock <= 0 ? 'error-text' : p.low ? 'warn-text' : ''}">${p.stock} in stock</b><small>${p.low ? 'low — reorder' : ''}</small></span></li>`;
+  const psearch = () => {
+    const words = pnorm(pIn.value).split(/\s+/).filter(Boolean);
+    if (words.join('').length < 2) {
+      phits = pcat.filter((p) => p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+      if (!phits.length || document.activeElement !== pIn) { pList.hidden = true; pIn.setAttribute('aria-expanded', 'false'); return; }
+      pact = 0; pList.innerHTML = `<li class="ps-head">🔥 Best sellers</li>${phits.map((p, i) => prow(p, i, [])).join('')}`;
+    } else {
+      phits = pcat.filter((p) => { const hay = pnorm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
+        .sort((a, b) => (pnorm(a.name).startsWith(words[0]) ? 0 : 1) - (pnorm(b.name).startsWith(words[0]) ? 0 : 1) || a.name.localeCompare(b.name)).slice(0, 12);
+      pact = 0;
+      pList.innerHTML = phits.length ? phits.map((p, i) => prow(p, i, words)).join('') : '<li class="ps-none">No product matches. Add it first in Inventory → Add products.</li>';
+    }
+    pList.hidden = false; pIn.setAttribute('aria-expanded', 'true');
+  };
+  const ppick = (i) => { const p = phits[i]; if (!p) return; const tr = add({ product_id: p.id, qty: 1 }); pIn.value = ''; pList.hidden = true; tr?.querySelector('[name="lot_no"]')?.focus(); };
+  const pset = (i) => { pact = (i + phits.length) % phits.length; $$('li[data-i]', pList).forEach((li, n) => li.classList.toggle('on', n === pact)); $$('li[data-i]', pList)[pact]?.scrollIntoView({ block: 'nearest' }); };
+  if (pIn) {
+    pIn.addEventListener('input', psearch); pIn.addEventListener('focus', psearch);
+    pIn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (phits.length) pset(pact + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (phits.length) pset(pact - 1); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (!pList.hidden) ppick(pact); }
+      else if (e.key === 'Escape') pList.hidden = true;
+    });
+    pList.addEventListener('mousedown', (e) => { const li = e.target.closest('li[data-i]'); if (li) { e.preventDefault(); ppick(Number(li.dataset.i)); } });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#pp-search')) pList.hidden = true; });
+  }
+  form.addEventListener('submit', (e) => { if (!tbody.children.length) { e.preventDefault(); pIn?.focus(); emptyP?.classList.add('shake'); setTimeout(() => emptyP?.classList.remove('shake'), 500); } });
   form.addEventListener('input', recalc);
   const sup = form.elements.supplier_id; const ns = $('.new-sup', form);
   const syncSup = () => { ns.hidden = Boolean(sup.value); };
