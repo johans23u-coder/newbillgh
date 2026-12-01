@@ -296,3 +296,78 @@ describe('every product is for sale (no "available for new orders" option)', () 
     assert.equal((await admin.get(js)).status, 200);
   });
 });
+
+describe('support agent link', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('stock out button, discount price + on/off, public page shows only price and availability', async () => {
+    const A = app.repo.saveProduct({ name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, stock: 9, active: 1 });
+    const B = app.repo.saveProduct({ name: 'Mint Balm', sku: 'MB9', price: 400, cost: 150, stock: 0, active: 1 });
+    // link from the products page
+    const prod = await admin.text('/products');
+    const url = prod.match(/value="[^"]*(\/agent\/[A-Za-z0-9_-]+)"/)[1];
+    let pub = await fetch(app.base + url);
+    assert.equal(pub.status, 200);
+    assert.equal(pub.headers.get('x-robots-tag'), 'noindex, nofollow');
+    let html = await pub.text();
+    const card = (h, name) => h.match(new RegExp(`<li class="[^"]*"[^>]*>(?:(?!</li>)[^])*?${name}(?:(?!</li>)[^])*?</li>`))[0];
+    assert.match(card(html, 'Rose Serum'), /৳1,500[^]*Available/);
+    assert.match(card(html, 'Mint Balm'), /Available/, 'availability follows the button, not the stock number');
+    assert.ok(!html.includes('৳700') && !html.includes('in stock'), 'no cost or stock numbers');
+
+    // red stock out button
+    await admin.post(`/products/${B}/stockout`, { out: '1' });
+    assert.equal(app.repo.getProduct(B).stock_out, 1);
+    assert.match(await admin.text('/products'), /class="so-btn is-out"[^>]*>● Stock out/);
+    html = await (await fetch(app.base + url)).text();
+    assert.match(card(html, 'Mint Balm'), /class="is-out"[^]*Stock out/);
+    await admin.post(`/products/${B}/stockout`, { out: '0' });
+    assert.match(card(await (await fetch(app.base + url)).text(), 'Mint Balm'), /Available/);
+
+    // discount: price set on the product, shown only when switched on
+    assert.equal((await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: 1600 })).status, 400, 'must be lower than price');
+    await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: 1200 });
+    assert.equal(app.repo.getProduct(A).discount_price, 1200);
+    assert.equal(app.repo.getProduct(A).stock, 9, 'stock untouched');
+    html = await (await fetch(app.base + url)).text();
+    assert.ok(!card(html, 'Rose Serum').includes('1,200'), 'discount off → not shown');
+    await admin.post(`/products/${A}/discount`, { on: '1' });
+    assert.equal(app.repo.getProduct(A).discount_on, 1);
+    html = await (await fetch(app.base + url)).text();
+    assert.match(card(html, 'Rose Serum'), /<s>৳1,500<\/s><b class="ag-disc">৳1,200<\/b><small class="ag-save">save ৳300/);
+    await admin.post(`/products/${A}/discount`, { on: '0' });
+    assert.ok(!card(await (await fetch(app.base + url)).text(), 'Rose Serum').includes('1,200'));
+    // can't switch on without a discount price
+    await admin.post(`/products/${B}/discount`, { on: '1' });
+    assert.match(admin.flash().text, /set a discount price/);
+    // clearing the discount price turns it off
+    await admin.post(`/products/${A}/discount`, { on: '1' });
+    await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: '' });
+    assert.equal(app.repo.getProduct(A).discount_price, null); assert.equal(app.repo.getProduct(A).discount_on, 0);
+    // orders keep the normal price
+    const o = await makeOrder(admin, [[A, 1]]);
+    assert.equal(app.repo.getOrder(o).items[0].price, 1500);
+
+    // turn off / new link
+    await admin.post('/products/agent-link', { action: 'off' });
+    assert.equal((await fetch(app.base + url)).status, 404);
+    await admin.post('/products/agent-link', { action: 'on' });
+    assert.equal((await fetch(app.base + url)).status, 200);
+    await admin.post('/products/agent-link', { action: 'new' });
+    assert.equal((await fetch(app.base + url)).status, 404, 'old link stops working');
+    const url2 = (await admin.text('/products')).match(/value="[^"]*(\/agent\/[A-Za-z0-9_-]+)"/)[1];
+    assert.notEqual(url2, url);
+    assert.equal((await fetch(app.base + url2)).status, 200);
+    assert.equal((await fetch(`${app.base}/agent/wrong`)).status, 404);
+    // deleted products don't show
+    app.repo.deleteProduct(B);
+    assert.ok(!(await (await fetch(app.base + url2)).text()).includes('Mint Balm'));
+  });
+});
