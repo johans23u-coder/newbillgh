@@ -250,9 +250,11 @@ describe('HRM', () => {
     const H = app.ctx.hrm;
     const me = app.repo.getUserByUsername('admin');
     const now = H.nowMin();
-    // simulate: worked 10 minutes, 30 min break, worked 5 minutes
-    for (let m = now - 50; m < now - 40; m++) H.upsert.run(me.id, m, 3, 0);
-    for (let m = now - 10; m < now - 5; m++) H.upsert.run(me.id, m, 1, 1);
+    // simulate: worked 10 minutes, 30 min break, worked 5 minutes — all inside today, whatever time the test runs
+    let dayStart = now; while (H.localDay(dayStart - 1) === H.today()) dayStart--;
+    const t = now - 50 >= dayStart ? now : dayStart + 120; // just after midnight: put it later today
+    for (let m = t - 50; m < t - 40; m++) H.upsert.run(me.id, m, 3, 0);
+    for (let m = t - 10; m < t - 5; m++) H.upsert.run(me.id, m, 1, 1);
     const r = await admin.postJson('/hrm/ping', { clicks: 4 });
     assert.equal(r.status, 200);
     const d = H.day(me.id, H.today());
