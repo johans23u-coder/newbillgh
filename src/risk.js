@@ -107,7 +107,7 @@ export function install(ctx) {
     const phone = normalizePhone(req.url_.searchParams.get('phone'));
     if (!phone) return json(res, 200, { valid: false });
     json(res, 200, { valid: true, ...(await check(phone, { fresh: req.url_.searchParams.get('fresh') === '1' })) });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.risk:view' });
 
   on('POST', '/courier/risk', async (req, res) => {
     const b = await formBody(req);

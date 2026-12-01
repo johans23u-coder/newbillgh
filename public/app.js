@@ -648,17 +648,38 @@ if (document.body.dataset.autoprint === '1') {
 // ---------- selects that submit their form on change (sort, product log) ----------
 document.addEventListener('change', (e) => { if (e.target.matches('select[data-autosubmit]')) e.target.form?.requestSubmit(); });
 
-// ---------- users: feature access follows the chosen role ----------
-$$('[data-role-select]').forEach((sel) => {
-  const fs = sel.form?.querySelector('[data-perms]');
-  if (!fs) return;
+// ---------- users: detailed View / Edit access ----------
+$$('[data-perms]').forEach((fs) => {
+  const sel = fs.form?.querySelector('[data-role-select]');
   let defaults = {};
   try { defaults = JSON.parse(fs.dataset.defaults || '{}'); } catch { /* ignore */ }
-  sel.addEventListener('change', () => {
-    fs.disabled = sel.value === 'admin';
-    const on = defaults[sel.value] || [];
-    $$('input[name="perm"]', fs).forEach((cb) => { cb.checked = on.includes(cb.value); });
+  const boxes = (root = fs) => $$('input[name="perm"]', root);
+  const pair = (key) => ({ view: fs.querySelector(`input[data-key="${key}"][data-lvl="view"]`), edit: fs.querySelector(`input[data-key="${key}"][data-lvl="edit"]`) });
+  const count = () => $$('.pgroup', fs).forEach((g) => {
+    const keys = [...new Set(boxes(g).map((b) => b.dataset.key))];
+    const n = keys.filter((k) => boxes(g).some((b) => b.dataset.key === k && b.checked)).length;
+    const c = g.querySelector('[data-count]');
+    c.textContent = `${n}/${keys.length}`; c.className = `pcount ${n === keys.length ? 'full' : n ? 'some' : ''}`;
   });
+  // Edit includes View; removing View removes Edit
+  fs.addEventListener('change', (e) => {
+    const cb = e.target.closest('input[name="perm"]'); if (!cb) return;
+    const p = pair(cb.dataset.key);
+    if (cb.dataset.lvl === 'edit' && cb.checked && p.view) p.view.checked = true;
+    if (cb.dataset.lvl === 'view' && !cb.checked && p.edit) p.edit.checked = false;
+    cb.closest('tr')?.classList.remove('flash-row'); void cb.offsetWidth; cb.closest('tr')?.classList.add('flash-row');
+    count();
+  });
+  const setAll = (root, mode) => boxes(root).forEach((b) => { b.checked = mode === 'edit' || (mode === 'view' && b.dataset.lvl === 'view'); });
+  const applyRole = (role) => { const on = defaults[role] || {}; boxes().forEach((b) => { const l = on[b.dataset.key]; b.checked = b.dataset.lvl === 'view' ? Boolean(l) : l === 'edit'; }); };
+  fs.addEventListener('click', (e) => {
+    const g = e.target.closest('[data-group-all]');
+    if (g) { e.preventDefault(); setAll(g.closest('.pgroup'), g.dataset.groupAll); count(); }
+    const a = e.target.closest('[data-perm-all]');
+    if (a) { e.preventDefault(); if (a.dataset.permAll === 'role') applyRole(sel?.value); else setAll(fs, a.dataset.permAll); count(); }
+  });
+  sel?.addEventListener('change', () => { fs.disabled = sel.value === 'admin'; applyRole(sel.value); count(); });
+  count();
 });
 
 // ---------- thin progress bar while the next page loads ----------
@@ -675,4 +696,20 @@ $$('[data-role-select]').forEach((sel) => {
   });
   document.addEventListener('submit', (e) => { if (!e.defaultPrevented && !e.target.target) go(); });
   window.addEventListener('pageshow', () => bar.classList.remove('go'));
+})();
+
+// ---------- welcome screen: live clock ----------
+(() => {
+  const w = document.querySelector('.welcome[data-tz]');
+  if (!w) return;
+  const tzh = Number(w.dataset.tz) || 0;
+  const clock = w.querySelector('[data-clock]');
+  const date = w.querySelector('[data-date]');
+  const tick = () => {
+    const d = new Date(Date.now() + tzh * 3600e3);
+    const p = (n) => String(n).padStart(2, '0');
+    clock.innerHTML = `${p(d.getUTCHours())}<span class="colon">:</span>${p(d.getUTCMinutes())}`;
+    date.textContent = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  };
+  tick(); setInterval(tick, 1000);
 })();

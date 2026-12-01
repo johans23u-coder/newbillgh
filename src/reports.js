@@ -83,7 +83,7 @@ ${row('Net profit', a.net, b.net, { strong: true, cls: a.net < 0 ? 'loss' : 'pro
 <tr><td>COD received from courier</td><td class="r">${tk(a.cash.received)}</td></tr><tr class="due"><td><b>Still with courier</b></td><td class="r"><b>${tk(Math.max(0, a.cash.cod - a.cash.received))}</b></td></tr></table></section>
 </div></div>`;
     page(req, res, 'Profit & loss', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.pl:view' });
 
   // ------------------------------------------------------------ orders
   on('GET', '/reports/orders', (req, res) => {
@@ -115,7 +115,7 @@ ${C.kpis([
 </div>
 <section class="card"><h2>Busiest hours</h2>${C.bars(Array.from({ length: 24 }, (_, h) => ({ label: String(h).padStart(2, '0'), value: hours.find((x) => x.h === h)?.n || 0 })), { money: false, height: 140 })}</section>`;
     page(req, res, 'Order report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.orders:view' });
 
   // ------------------------------------------------------------ courier
   on('GET', '/reports/courier', (req, res) => {
@@ -156,7 +156,7 @@ ${C.kpis([
 ${rows.map((x) => `<tr><td><a href="/orders?status=${x.status}">${esc(STATUS_LABEL[x.status] || x.status)}</a></td><td class="r">${x.n}</td><td class="r">${tk(x.cod)}</td><td class="r">${tk(x.collected)}</td><td class="r">${tk(x.received)}</td><td class="r">${tk(x.fees)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No parcels in this period.</td></tr>'}
 </tbody></table></section>`;
     page(req, res, 'Courier report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.courier:view' });
 
   // ------------------------------------------------------------ products sold
   function soldProducts(from, to, basis) {
@@ -184,7 +184,7 @@ ${rows.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${x.pid ? `<a href=
 <section class="card"><h2>Most returned</h2>${C.hbars(rows.filter((x) => x.returned).sort((a, b) => b.returned / b.ordered - a.returned / a.ordered).slice(0, 6).map((x) => ({ label: x.name, value: x.returned, sub: `${pct(x.returned, x.ordered)}% of ordered`, color: '#d9644a' })))}</section></div>
 </div>`;
     page(req, res, 'Product report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.products:view' });
 
   on('GET', '/reports/products.csv', (req, res) => {
     const r = range(req);
@@ -192,7 +192,7 @@ ${rows.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${x.pid ? `<a href=
     const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const lines = ['product,sku,sold,returned,orders,revenue,cost,profit,margin_pct', ...rows.map((x) => [x.name, x.sku, x.sold, x.returned, x.orders, x.revenue, x.cost, x.profit, x.margin].map(cell).join(','))];
     send(res, 200, `﻿${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="products-sold-${r.from}-${r.to}.csv"` });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.products:view&export:view' });
 
   // ------------------------------------------------------------ customers
   on('GET', '/reports/customers', (req, res) => {
@@ -224,7 +224,7 @@ ${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · 
 <section class="card"><h2>Returns by customer</h2>${C.hbars(risky.map((c) => ({ label: `${c.name} · ${c.phone}`, value: c.returned, color: '#d9644a', sub: `${c.orders} orders` })))}</section></div>
 </div>`;
     page(req, res, 'Customer report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.customers:view' });
 
   // ------------------------------------------------------------ business (12 months)
   on('GET', '/reports/business', (req, res) => {
@@ -256,7 +256,7 @@ ${[...months].reverse().map((m) => `<tr><td><a href="/reports/pl?from=${m.from}&
 <td class="r ${m.net < 0 ? 'error-text' : 'ok-text'}"><b>${tk(m.net)}</b></td><td class="r">${tk(m.purchases)}</td><td class="r">${m.success === null ? '—' : `${m.success}%`}</td></tr>`).join('')}
 </tbody></table></section>`;
     page(req, res, 'Business report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.business:view' });
 
   // ------------------------------------------------------------ areas
   on('GET', '/reports/areas', (req, res) => {
@@ -286,7 +286,7 @@ ${rows.map((x) => `<tr><td>${esc(x.k)}</td><td><small class="muted">${esc(divisi
 <td class="r">${x.rate === null ? '—' : `<span class="rate ${x.rate >= 80 ? 'good' : x.rate >= 50 ? 'mid' : 'bad'}">${x.rate}%</span>`}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No orders in this period.</td></tr>'}
 </tbody></table></section>`;
     page(req, res, 'Area report', body, { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.areas:view' });
 
   ctx.reports = { pl, soldProducts };
 }

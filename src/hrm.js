@@ -130,7 +130,7 @@ ${rows.map(({ u, st, d: x, a }) => `<tr><td><b>${esc(u.name)}</b><br><small clas
 </tbody></table></section>
 <p class="muted">Time is tracked from real activity: clicks, typing and page actions. A gap longer than ${idleGap()} minutes ends a work session. <b>Worked</b> = time inside sessions; <b>Active</b> = minutes with activity.</p>`;
     page(req, res, 'HRM', body, { active: 'hrm' });
-  }, { perm: 'hrm' });
+  }, { perm: 'hrm:view' });
 
   function sheet(from, to, userId) {
     const users = repo.listUsers().filter((u) => !userId || u.id === userId);
@@ -160,7 +160,7 @@ ${rows.sort((a, b) => b.day.localeCompare(a.day) || a.u.name.localeCompare(b.u.n
 <section class="card"><h2>Totals</h2>${C.hbars([...per.values()].sort((a, b) => b.worked - a.worked).map((p) => ({ label: p.u.name, value: Math.round(p.worked / 60 * 10) / 10, sub: `${p.days} days · avg ${fmtMins(Math.round(p.worked / p.days))}/day · ${p.created} orders · ${p.packed} packed` })))}
 <p class="muted">Bars show hours worked in the period.</p></section></div>`;
     page(req, res, 'Timesheet', body, { active: 'hrm' });
-  }, { perm: 'hrm' });
+  }, { perm: 'hrm:view' });
 
   on('GET', '/hrm/timesheet.csv', (req, res) => {
     const sp = req.url_.searchParams;
@@ -169,7 +169,7 @@ ${rows.sort((a, b) => b.day.localeCompare(a.day) || a.u.name.localeCompare(b.u.n
     const lines = ['date,staff,start,end,worked_minutes,active_minutes,sessions,clicks,orders_created,orders_packed',
       ...rows.map((r) => [r.day, `"${r.u.name.replace(/"/g, '""')}"`, hm(r.start), hm(r.end + 1), r.worked, r.active, r.sessions.length, r.clicks, r.a.created, r.a.packed].join(','))];
     send(res, 200, `﻿${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="timesheet-${from}-${to}.csv"` });
-  }, { perm: 'hrm' });
+  }, { perm: 'hrm:view&export:view' });
 
   on('GET', '/hrm/settings', (req, res) => {
     page(req, res, 'HRM settings', `${tabs('settings')}
@@ -177,13 +177,19 @@ ${rows.sort((a, b) => b.day.localeCompare(a.day) || a.u.name.localeCompare(b.u.n
   <label>Idle limit (minutes) <small class="muted">a gap longer than this ends a work session</small><input type="number" name="idle" min="2" max="120" value="${idleGap()}"></label>
   <button class="btn">Save</button></form>
   <p class="muted">Staff are tracked automatically while they use the app (any click, key press or page action). Nothing to install.</p></section>`, { active: 'hrm' });
-  }, { perm: 'hrm' });
+  }, { perm: 'hrm:edit' });
 
   on('POST', '/hrm/settings', async (req, res) => {
     const n = Math.min(120, Math.max(2, Math.round(Number((await formBody(req)).get('idle')) || 10)));
     repo.setSettings({ hrm_idle_minutes: String(n) });
     redirect(res, '/hrm/settings', { type: 'ok', text: `Idle limit set to ${n} minutes` });
-  }, { perm: 'hrm' });
+  }, { perm: 'hrm:edit' });
 
-  ctx.hrm = { day, sessions, status, upsert, nowMin, localDay, today };
+  /** Today's work for one user: when they started, active time, sessions (for the welcome screen). */
+  function myDay(userId) {
+    const from = dayStartMin(today());
+    const ss = sessions(userId, from, from + 1440);
+    return { start: ss.length ? hm(ss[0].start) : null, active: ss.reduce((a, s) => a + s.mins, 0), sessions: ss.length, last: ss.length ? hm(ss[ss.length - 1].end) : null };
+  }
+  ctx.hrm = { day, sessions, status, upsert, nowMin, localDay, today, myDay };
 }

@@ -232,7 +232,7 @@ ${C.kpis([
   <section class="card"><h2>Expenses this month</h2>${C.donut(exp, { center: tk(exp.reduce((a, x) => a + x.value, 0)), money: true })}</section>
 </div>`;
     page(req, res, 'Purchases', body, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.dashboard:view' });
 
   const newView = (req, res, extra = {}, status = 200) => {
     const prods = repo.listProducts({ includeInactive: false });
@@ -268,7 +268,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <button class="btn block">Save purchase &amp; add stock</button>
 </section></div></div></form>`, { status, active: 'purchases' });
   };
-  on('GET', '/purchases/new', (req, res) => newView(req, res), { perm: 'purchases' });
+  on('GET', '/purchases/new', (req, res) => newView(req, res), { perm: 'purchases.purchases:edit' });
   on('POST', '/purchases', async (req, res) => {
     const b = await formBody(req);
     const values = Object.fromEntries(b);
@@ -281,7 +281,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
       if (!(e instanceof UserError)) throw e;
       newView(req, res, { error: e.message, values }, 400);
     }
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.purchases:edit' });
 
   on('GET', '/purchases/list', (req, res) => {
     const sp = req.url_.searchParams;
@@ -292,7 +292,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <input type="date" name="from" value="${esc(f.from)}"><input type="date" name="to" value="${esc(f.to)}"><button class="btn ghost">Filter</button></form>
 <p class="muted">${rows.length} purchases · ${tk(rows.reduce((a, p) => a + p.total, 0))} · paid ${tk(rows.reduce((a, p) => a + p.paid, 0))}</p>
 <div class="card flush">${purchaseTable(rows)}</div>`, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.purchases:view' });
 
   on('GET', '/purchases/:id', (req, res, { id }) => {
     const p = P.purchase(id);
@@ -312,13 +312,13 @@ ${p.discount ? `<tr><td colspan="5" class="r">Discount</td><td class="r">−${tk
 <section class="card"><h2>Payments</h2>${p.payments.length ? `<ul class="events">${p.payments.map((x) => `<li><time>${esc(x.date)}</time> <b>${tk(x.amount)}</b> ${esc(x.method || '')}${x.note ? ` <small class="muted">${esc(x.note)}</small>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No payments yet.</p>'}
 ${due > 0 ? `<form method="post" action="/purchases/suppliers/${p.supplier_id}/pay" class="inline-form"><input type="hidden" name="purchase_id" value="${p.id}">
   <label>Amount <input type="number" name="amount" min="1" value="${due}"></label><label>Method <select name="method">${methodOpts()}</select></label><button class="btn sm">Record payment</button></form>` : ''}</section>
-${ctx.can(req.user, 'admin') ? `<form method="post" action="/purchases/${p.id}/delete"><button class="btn danger sm" data-confirm="Delete this purchase? Its stock is removed again and its payments deleted.">Delete purchase</button></form>` : ''}
+${ctx.can(req.user, 'purchases.delete:edit') ? `<form method="post" action="/purchases/${p.id}/delete"><button class="btn danger sm" data-confirm="Delete this purchase? Its stock is removed again and its payments deleted.">Delete purchase</button></form>` : ''}
 </div></div>`, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.purchases:view' });
 
   on('POST', '/purchases/:id/delete', async (req, res, { id }) => {
     await attempt(res, `/purchases/${id}`, () => { P.deletePurchase(id, req.user); redirect(res, '/purchases/list', { type: 'ok', text: 'Purchase deleted and its stock removed' }); });
-  }, { perm: 'admin' });
+  }, { perm: 'purchases.delete:edit' });
 
   // ------------------------------------------------------------ suppliers
   on('GET', '/purchases/suppliers', (req, res) => {
@@ -334,12 +334,12 @@ ${sups.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td><a href="/purchase
   <label>Name <input name="name" required></label><label>Phone <input name="phone"></label><label>Address <input name="address"></label>
   <label>Opening balance <small class="muted">(what you already owe them; negative = they owe you / advance)</small><input type="number" name="opening_balance" value="0"></label>
   <label>Note <input name="note"></label><button class="btn">Add supplier</button></form></section></div>`, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.suppliers:view' });
 
   on('POST', '/purchases/suppliers', async (req, res) => {
     const b = await formBody(req);
     await attempt(res, '/purchases/suppliers', () => { const id = P.saveSupplier(Object.fromEntries(b)); redirect(res, `/purchases/suppliers/${id}`, { type: 'ok', text: 'Supplier added' }); });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.suppliers:edit' });
 
   on('GET', '/purchases/suppliers/:id', (req, res, { id }) => {
     const s = P.supplier(id);
@@ -364,12 +364,12 @@ ${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}${r.note ? `<br>
   <label>Opening balance <input type="number" name="opening_balance" value="${s.opening_balance}"></label><label>Note <input name="note" value="${esc(s.note)}"></label>
   <label class="check"><input type="checkbox" name="active" value="1" ${s.active ? 'checked' : ''}> Active</label><button class="btn ghost">Save</button></form></section>
 </div></div>`, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.suppliers:view' });
 
   on('POST', '/purchases/suppliers/:id', async (req, res, { id }) => {
     const b = await formBody(req);
     await attempt(res, `/purchases/suppliers/${id}`, () => { P.saveSupplier({ ...Object.fromEntries(b), id, active: b.get('active') === '1' }); redirect(res, `/purchases/suppliers/${id}`, { type: 'ok', text: 'Saved' }); });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.suppliers:edit' });
 
   on('POST', '/purchases/suppliers/:id/active', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -378,13 +378,13 @@ ${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}${r.note ? `<br>
     const active = b.get('active') === '1';
     q('UPDATE suppliers SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
     redirect(res, back(req, '/purchases/suppliers'), { type: 'ok', text: `${s.name} ${active ? 'activated' : 'deactivated'}` });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.suppliers:edit' });
 
   on('POST', '/purchases/suppliers/:id/pay', async (req, res, { id }) => {
     const b = await formBody(req);
     const to = back(req, `/purchases/suppliers/${id}`);
     await attempt(res, to, () => { P.addPayment({ supplier_id: id, purchase_id: b.get('purchase_id'), amount: b.get('amount'), method: b.get('method'), date: b.get('date'), note: b.get('note') }, req.user); redirect(res, to, { type: 'ok', text: `Payment of ${tk(b.get('amount'))} saved` }); });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.payments:edit' });
 
   // ------------------------------------------------------------ expenses
   on('GET', '/purchases/expenses', (req, res) => {
@@ -395,9 +395,9 @@ ${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}${r.note ? `<br>
     page(req, res, 'Expenses', `${tabs('expenses')}
 <div class="grid2 wide-left"><div>
 <form class="filters" method="get"><input type="date" name="from" value="${from}"><input type="date" name="to" value="${to}"><button class="btn ghost">Show</button></form>
-<section class="card flush">${rows.length ? `<table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Method</th><th class="r">Amount</th>${ctx.can(req.user, 'admin') ? '<th></th>' : ''}</tr></thead><tbody>
+<section class="card flush">${rows.length ? `<table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Method</th><th class="r">Amount</th>${ctx.can(req.user, 'purchases.delete:edit') ? '<th></th>' : ''}</tr></thead><tbody>
 ${rows.map((x) => `<tr><td>${esc(x.date)}</td><td>${esc(x.category)}</td><td><small>${esc(x.note || '')}</small></td><td><small>${esc(x.method || '')}</small></td><td class="r">${tk(x.amount)}</td>
-${ctx.can(req.user, 'admin') ? `<td><form method="post" action="/purchases/expenses/${x.id}/delete"><button class="link danger-text" data-confirm="Delete this expense?">✕</button></form></td>` : ''}</tr>`).join('')}
+${ctx.can(req.user, 'purchases.delete:edit') ? `<td><form method="post" action="/purchases/expenses/${x.id}/delete"><button class="link danger-text" data-confirm="Delete this expense?">✕</button></form></td>` : ''}</tr>`).join('')}
 </tbody><tfoot><tr><td colspan="4" class="r"><b>Total</b></td><td class="r"><b>${tk(rows.reduce((a, x) => a + x.amount, 0))}</b></td></tr></tfoot></table>` : '<p class="muted empty">No expenses in this period.</p>'}</section></div>
 <div><section class="card"><h2>Add expense</h2><form method="post" action="/purchases/expenses">
   <div class="grid2"><label>Date <input type="date" name="date" value="${today()}"></label><label>Amount (৳) <input type="number" name="amount" min="1" required></label></div>
@@ -405,15 +405,15 @@ ${ctx.can(req.user, 'admin') ? `<td><form method="post" action="/purchases/expen
   <div class="grid2"><label>Method <select name="method">${methodOpts()}</select></label><label>Note <input name="note"></label></div>
   <button class="btn">Add expense</button></form></section>
 <section class="card"><h2>By category</h2>${C.donut(totals, { center: tk(totals.reduce((a, x) => a + x.value, 0)), money: true })}</section></div></div>`, { active: 'purchases' });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.expenses:view' });
 
   on('POST', '/purchases/expenses', async (req, res) => {
     const b = await formBody(req);
     await attempt(res, '/purchases/expenses', () => { P.addExpense(Object.fromEntries(b), req.user); redirect(res, back(req, '/purchases/expenses'), { type: 'ok', text: 'Expense added' }); });
-  }, { perm: 'purchases' });
+  }, { perm: 'purchases.expenses:edit' });
 
   on('POST', '/purchases/expenses/:id/delete', (req, res, { id }) => {
     q('DELETE FROM expenses WHERE id = ?').run(id);
     redirect(res, back(req, '/purchases/expenses'), { type: 'ok', text: 'Expense deleted' });
-  }, { perm: 'admin' });
+  }, { perm: 'purchases.delete:edit' });
 }
