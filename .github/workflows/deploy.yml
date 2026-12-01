@@ -1,0 +1,57 @@
+# Auto-deploy to the Contabo server after every merge to main.
+# 1. Runs all tests. 2. If they pass, logs in to the server over SSH, pulls main, restarts the app
+# and checks it answers. Nothing is deployed when a test fails.
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST     – the server IP
+#   DEPLOY_SSH_KEY  – private key whose public half is in the server's /root/.ssh/authorized_keys
+# Until both are set, the deploy step is skipped (tests still run).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # "Run workflow" button for a manual deploy
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to Contabo
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$HOST" ] || [ -z "$KEY" ]; then
+            echo "::warning::DEPLOY_HOST / DEPLOY_SSH_KEY secrets not set — skipping deploy"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes root@"$HOST" 'bash -s' <<'REMOTE'
+          set -e
+          cd /opt/garnish-billing
+          sudo -u garnish git pull --ff-only
+          systemctl restart garnish-billing
+          PORT=$(grep -E "^PORT=" .env 2>/dev/null | cut -d= -f2); PORT=${PORT:-3000}
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz"; then echo "Deployed $(sudo -u garnish git log -1 --format='%h %s')"; exit 0; fi
+            sleep 2
+          done
+          echo "App did not come back after restart:"; journalctl -u garnish-billing -n 40 --no-pager; exit 1
+          REMOTE
