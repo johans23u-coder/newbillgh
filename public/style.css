@@ -811,3 +811,4 @@ body.drawer-lock { overflow: hidden; }
 /* the product search dropdown must not be cut off by its card */
 .card:has(.psearch), .card:has(.psearch) .items { overflow: visible; }
 .psearch-list { z-index: 60; }
+.ptable-card.loading .table-wrap { opacity: .5; transition: opacity .15s; }

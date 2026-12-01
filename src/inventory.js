@@ -114,7 +114,6 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
     <label class="grow">Product photo <small class="muted">(JPG/PNG from your phone or computer)</small><input type="file" accept="image/*" data-photo></label></div>
   <input type="hidden" name="image_data">
   <label>…or image link <small class="muted">(optional)</small><input name="image_url" placeholder="https://…" value="${esc(extra.values?.image_url)}"></label>
-  <label class="check"><input type="checkbox" name="active" value="1" checked> Available for new orders</label>
   <div class="actions"><button class="btn">Add product</button><button class="btn ghost" name="again" value="1">Add &amp; add another</button></div>
 </form></section>
 <section class="card"><h2>Import many (CSV)</h2>
@@ -132,7 +131,7 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
     try {
       if (values.image_data) values.image_url = await ctx.savePhoto(values.image_data);
       delete values.image_data;
-      repo.saveProduct({ ...values, stock: 0, active: b.get('active') === '1' }, req.user); // stock comes in through purchases
+      repo.saveProduct({ ...values, stock: 0, active: true }, req.user); // stock comes in through purchases
       redirect(res, b.get('again') ? '/inventory/add' : '/products', { type: 'ok', text: `Added “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
