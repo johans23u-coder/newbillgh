@@ -4,7 +4,7 @@
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   DEPLOY_HOST     – the server IP
 #   DEPLOY_SSH_KEY  – private key whose public half is in the server's /root/.ssh/authorized_keys
-# Until both are set, the deploy step is skipped (tests still run).
+# If either is missing the run fails (red) so it never looks deployed when it isn't.
 name: Deploy
 
 on:
@@ -36,8 +36,8 @@ jobs:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           if [ -z "$HOST" ] || [ -z "$KEY" ]; then
-            echo "::warning::DEPLOY_HOST / DEPLOY_SSH_KEY secrets not set — skipping deploy"
-            exit 0
+            echo "::error::Not deployed: repository secrets DEPLOY_HOST and/or DEPLOY_SSH_KEY are missing (Settings → Secrets and variables → Actions → Repository secrets)"
+            exit 1
           fi
           mkdir -p ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key
