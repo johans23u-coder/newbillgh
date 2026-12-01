@@ -1061,6 +1061,11 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    /** Units sold per product (all orders except cancelled; returned units not counted) — for "best sellers" suggestions. */
+    soldQtyByProduct() {
+      return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
+        WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL GROUP BY i.product_id`).all().map((r) => [r.id, r.n]));
+    },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
     planLots, fifoCost, refreshCost,
     /** Add a lot for stock that just came in (purchase line). */

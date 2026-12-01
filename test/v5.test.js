@@ -508,3 +508,101 @@ describe('orders open on Pending (no All tab)', () => {
     assert.deepEqual(ids(await admin.text('/orders?status=all')).sort(), [pend, conf].sort());
   });
 });
+
+describe('best-seller suggestions, purchase search box, risk check on the price list', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('catalogues carry units sold (cancelled orders and returns not counted)', async () => {
+    const A = app.repo.saveProduct({ name: 'Top Seller', sku: 'TS1', price: 100, cost: 40, stock: 50, active: 1 });
+    const B = app.repo.saveProduct({ name: 'Slow Seller', sku: 'SS1', price: 100, cost: 40, stock: 50, active: 1 });
+    await makeOrder(admin, [[A, 5]], { status: 'confirmed' });
+    await makeOrder(admin, [[B, 1]]);
+    const c = await makeOrder(admin, [[B, 9]]);
+    await admin.post(`/orders/${c}/status`, { status: 'cancelled' });
+    const cat = JSON.parse((await admin.text('/orders/new')).match(/id="catalog">([^]*?)<\/script>/)[1]);
+    assert.equal(cat.find((p) => p.id === A).sold, 5);
+    assert.equal(cat.find((p) => p.id === B).sold, 1, 'cancelled order not counted');
+    // purchase page: search box instead of the product dropdown / Add product button
+    const ph = await admin.text('/purchases/new');
+    assert.match(ph, /id="pp-search-input"/);
+    assert.ok(!ph.includes('id="p-add"') && !ph.includes('<select name="product_id"'));
+    const pcat = JSON.parse(ph.match(/id="p-catalog">([^]*?)<\/script>/)[1]);
+    assert.deepEqual({ ...pcat.find((p) => p.id === A), img: undefined, cat: undefined }, { id: A, name: 'Top Seller', sku: 'TS1', cost: 40, stock: 45, img: undefined, cat: undefined, sold: 5, low: 0 });
+    // the form still saves the same fields
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Search Sup' });
+    const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+    for (const [k, v] of [['product_id', A], ['qty', 3], ['cost', 45], ['lot_no', 'L1'], ['expiry', ''], ['product_id', A], ['qty', 2], ['cost', 46], ['lot_no', 'L2'], ['expiry', '']]) f.append(k, v);
+    assert.equal((await admin.post('/purchases', f)).status, 303);
+    assert.equal(app.repo.getProduct(A).stock, 50);
+    assert.deepEqual(app.repo.lotsForProduct(A).map((l) => l.lot_no), ['L1', 'L2'], 'same product twice = two lots');
+  });
+
+  test('agents check delivery risk on the price list; admin sees who checked what and how many', async () => {
+    mock.fraud = (url) => (url.includes('01811111111') ? { delivered_count: 9, cancelled_count: 1 } : { delivered_count: 1, cancelled_count: 4 });
+    await admin.post('/inventory/agent/users', { name: 'Rina', username: 'rina', password: 'agent-pass' });
+    let r = await fetch(`${app.base}/prices/login`, { method: 'POST', body: new URLSearchParams({ username: 'rina', password: 'agent-pass' }), redirect: 'manual' });
+    const cookie = r.headers.get('set-cookie').split(';')[0];
+    assert.match(await (await fetch(`${app.base}/prices`, { headers: { cookie } })).text(), /id="ag-risk"/);
+    // not signed in → refused
+    assert.equal((await fetch(`${app.base}/prices/risk`, { method: 'POST', body: new URLSearchParams({ phone: '01811111111' }) })).status, 401);
+    const check = async (phone, c = cookie) => (await fetch(`${app.base}/prices/risk`, { method: 'POST', body: new URLSearchParams({ phone }), headers: { cookie: c } })).json();
+    let d = await check('01811111111');
+    assert.equal(d.courier.level, 'low'); assert.equal(d.courier.delivered, 9);
+    d = await check('+8801922222222');
+    assert.equal(d.courier.level, 'high');
+    await check('01811111111'); // same number again
+    assert.equal((await check('123')).valid, false);
+    // admin log
+    const page = await admin.text('/inventory/agent');
+    assert.match(page, /Delivery risk check log/);
+    assert.match(page, /<b>Rina<\/b><\/a><\/td><td class="r">3<\/td><td class="r"><b>2<\/b><\/td>/, '3 checks, 2 different numbers');
+    assert.match(page, /<code>01922222222<\/code><\/td>\s*<td><span class="rk rk-high">⛔ High<\/span> 1 delivered · 4 cancelled \(20%\)/);
+    const only = await admin.text('/inventory/agent?log=Rina');
+    assert.match(only, /Checks by Rina/);
+    // billing staff can check too and are logged under their name
+    await check('01811111111', '');
+    await admin.post('/prices/risk', { phone: '01811111111' });
+    assert.match(await admin.text('/inventory/agent'), /<b>Admin<\/b><\/a><\/td><td class="r">1<\/td>/);
+    // managers don't see the log
+    await admin.post('/users', { name: 'Mgr', username: 'mgrlog', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgrlog', 'manager-pass');
+    assert.ok(!(await mgr.text('/inventory/agent')).includes('Delivery risk check log'));
+    mock.fraud = null;
+  });
+});
+
+describe('stock adjust: admin only', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('admin adjusts from the product panel (logged); managers and staff can’t', async () => {
+    const P = app.repo.saveProduct({ name: 'Adjust Me', sku: 'AM1', price: 100, cost: 50, stock: 5, active: 1 });
+    const form = await admin.text(`/products?edit=${P}`);
+    assert.match(form, new RegExp(`action="/products/${P}/stock" class="adjust-form" id="adjust"`));
+    assert.match(await admin.text('/products'), new RegExp(`#adjust">± Adjust stock \\(admin\\)`));
+    await admin.post(`/products/${P}/stock`, { delta: '-2', reason: 'damaged', note: 'Broken jar' });
+    assert.match(admin.flash().text, /Adjust Me: stock -2 → 3 \(Damaged \/ lost\)/);
+    const m = app.repo.stockMoves({ productId: P }).rows[0];
+    assert.deepEqual([m.reason, m.delta, m.note, m.user_name], ['Damaged / lost', -2, 'Broken jar', 'Admin']);
+    await admin.post(`/products/${P}/stock`, { delta: '-10', reason: 'count' });
+    assert.match(admin.flash().text, /only 3 in stock/);
+    await admin.post('/users', { name: 'Mgr', username: 'mgradj', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgradj', 'manager-pass');
+    assert.equal((await mgr.post(`/products/${P}/stock`, { delta: '5' })).status, 403);
+    assert.ok(!(await mgr.text(`/products?edit=${P}`)).includes('class="adjust-form"'));
+    assert.equal(app.repo.getProduct(P).stock, 3);
+  });
+});

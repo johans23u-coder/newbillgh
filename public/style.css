@@ -906,3 +906,9 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
   .ambient i, .top::after, .badge::before, .empty, .ag-empty, .dup-count, .fchip span, .pcount { animation: none !important; }
   .reveal-wait { opacity: 1; transform: none; } #nav .nav-pill { transition: none; }
 }
+.psearch-list li.ps-head { cursor: default; padding: 4px 10px 2px; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: none !important; animation: none; }
+.risk-people tr.on td { background: var(--brand-soft); }
+.rk { display: inline-block; font-size: .74rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; margin-right: 4px; }
+.rk-low { background: var(--ok-soft); color: var(--ok); } .rk-medium { background: var(--warn-soft); color: var(--warn); } .rk-high { background: var(--danger-soft); color: var(--danger); } .rk-new { background: #eef2f7; color: #4a5a6b; }
+.adjust-form { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 6px; }
+.adjust-form h3 { margin: 0 0 4px; font-size: 1rem; }

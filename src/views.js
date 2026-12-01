@@ -316,7 +316,7 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
     id: p.id, name: p.name, sku: p.sku || '', price: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
-    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1 }));
+    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0 }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -580,6 +580,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
     <a class="mi" href="/inventory/ledger${qs({ product: p.id })}">📜 Stock history</a>
     <a class="mi" href="/inventory/lots${qs({ product: p.id })}">🏷 Lots & product log</a>
     ${p.sku && !p.deleted_at ? `<a class="mi" href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank">▥ Print barcode (${Math.max(1, p.stock)})</a>` : ''}
+    ${can(user, 'admin') && !p.deleted_at ? `<a class="mi" href="${link({ edit: p.id, page: page > 1 ? page : '' })}#adjust">± Adjust stock (admin)</a>` : ''}
     ${editable && !p.deleted_at ? `<a class="mi" href="/purchases/new">🛒 Buy more (new purchase)</a><hr>
     <form method="post" action="/products/${p.id}/delete"><button class="mi danger" data-confirm="Delete “${esc(p.name)}”? It disappears from products and new orders. Its orders, stock history, lots and purchases are kept, and you can restore it later.">🗑 Delete product</button></form>` : ''}
     ${editable && p.deleted_at ? `<hr><form method="post" action="/products/${p.id}/restore"><button class="mi">↺ Restore product</button></form>` : ''}
@@ -635,12 +636,21 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
-  <div class="grid2"><div class="stock-ro"><span>Stock</span><b>${e.id ? esc(e.stock ?? 0) : 0}</b><small class="muted">${e.id ? 'changes only through purchases' : 'add stock with a purchase'}</small></div>
+  <div class="grid2"><div class="stock-ro"><span>Stock</span><b>${e.id ? esc(e.stock ?? 0) : 0}</b><small class="muted">${e.id ? (can(user, 'admin') ? 'purchases add stock · admin can adjust below' : 'changes only through purchases') : 'add stock with a purchase'}</small></div>
   <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
   <details class="more"><summary>Image link instead of a photo</summary><label>Image link <small class="muted">(https://…)</small><input name="image_url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label></details>
   <div class="drawer-actions"><button class="btn">${e.id ? 'Save changes' : 'Add product'}</button><a href="${link({ page: page > 1 ? page : '' })}" data-drawer-close>Cancel</a>
   ${e.id ? '<a href="/purchases/new" class="btn ghost sm">🛒 Add stock (purchase)</a>' : ''}</div>
-</form></aside></div>` : ''}`;
+</form>
+${e.id && can(user, 'admin') ? `<form method="post" action="/products/${esc(e.id)}/stock" class="adjust-form" id="adjust">
+  <h3>± Adjust stock <small class="muted">admin only</small></h3>
+  <div class="grid2"><label>Change by <input name="delta" type="number" step="1" placeholder="e.g. 5 or -2" required></label>
+  <label>Reason <select name="reason"><option value="count">Stock count correction</option><option value="damaged">Damaged / lost</option><option value="manual">Other adjustment</option></select></label></div>
+  <label>Note <input name="note" maxlength="200" placeholder="optional"></label>
+  <button class="btn ghost sm">Adjust stock</button>
+  <p class="muted small">Logged in the stock ledger with your name. Use purchases for stock you bought.</p>
+</form>` : ''}
+</aside></div>` : ''}`;
 }
 
 // ---------------------------------------------------------------- customers
