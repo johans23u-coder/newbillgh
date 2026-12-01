@@ -10,6 +10,9 @@ const STATUS_NAMES = { partial_delivered: 'partial', pending_return: 'pending re
 const label = (s) => STATUS_NAMES[s] || String(s || '').replace(/_/g, ' ');
 const badge = (s) => `<span class="badge s-${esc(s)}">${esc(label(s))}</span>`;
 const pct = (n) => (n === null || n === undefined ? '—' : `${n}%`);
+// changes on every start, so browsers fetch the new script/styles after an update
+const ASSET_V = Date.now().toString(36);
+
 const qs = (obj) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(obj)) if (v !== undefined && v !== null && v !== '') p.set(k, v);
@@ -51,7 +54,7 @@ export function layout({ title, body, shop, user, flash, active = '', bare = fal
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${esc(title)} · ${esc(shop.name)}</title>
-<link rel="stylesheet" href="/public/style.css">
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}">
 <link rel="icon" href="/public/favicon.svg" type="image/svg+xml">
 </head><body>
 ${user && !bare ? `<header class="top">
@@ -77,7 +80,7 @@ ${user && !bare ? `<header class="top">
 ${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}</div>` : ''}
 ${body}
 </main>
-<script src="/public/app.js" defer></script>
+<script src="/public/app.js?v=${ASSET_V}" defer></script>
 </body></html>`;
 }
 
@@ -121,7 +124,7 @@ export function dashboardPage(d, { steadfastOn, user }) {
   const withCourier = d.byStatus.shipped + d.byStatus.in_transit + d.byStatus.on_hold;
   const alerts = [];
   if (!steadfastOn && can(user, 'admin')) alerts.push('Steadfast isn’t connected — <a href="/courier">connect it on the Courier page</a>.');
-  if (d.shortCount) alerts.push(`<b>${d.shortCount}</b> pending order${d.shortCount > 1 ? 's' : ''} can’t be confirmed — not enough stock. <a href="/orders?cod=short">See which</a>${can(user, 'products') ? ' or <a href="/products">add stock</a>' : ''}.`);
+  if (d.shortCount) alerts.push(`<b>${d.shortCount}</b> pending order${d.shortCount > 1 ? 's' : ''} can’t be confirmed — not enough stock. <a href="/orders?cod=short">See which</a>${can(user, 'purchases.purchases:edit') ? ' or <a href="/purchases/new">buy stock</a>' : ''}.`);
   if (d.pendingReturns) alerts.push(`<b>${d.pendingReturns}</b> parcel${d.pendingReturns > 1 ? 's are' : ' is'} coming back from the courier — <a href="/orders?status=pending_return">receive returns</a> when they arrive.`);
   if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
   if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
@@ -310,9 +313,9 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   // For a confirmed order being edited, the stock it already holds is available to it.
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
-  const catalog = products.filter((p) => p.active || items.some((i) => Number(i.product_id) === p.id)).map((p) => ({
+  const catalog = products.map((p) => ({
     id: p.id, name: p.name, sku: p.sku || '', price: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
-    lot: p.next_lot ? lotText(p.next_lot) : '' }));
+    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1 }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -414,7 +417,7 @@ ${o.status === 'pending_return' ? `<div class="return-alert"><b>↩ Parcel is co
 ${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.return_received_at)}</p>` : ''}
 ${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
   <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
-  ${can(user, 'products') ? '<a href="/products">Add stock</a> · ' : ''}${open && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
+  ${can(user, 'purchases.purchases:edit') ? '<a href="/purchases/new">Buy stock (new purchase)</a> · ' : ''}${open && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
 ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
 <div class="grid3">
   <section class="card"><h2>Customer</h2>
@@ -539,9 +542,9 @@ export function printPage(orders, type, shop) {
     ? `<div class="labels">${orders.map((o) => labelCard(o, shop)).join('')}</div>`
     : orders.map((o) => invoiceSheet(o, shop)).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${type === 'label' ? 'Labels' : 'Invoices'} (${orders.length})</title>
-<link rel="stylesheet" href="/public/style.css"></head><body class="print ${type === 'label' ? 'print-labels' : 'print-invoices'}">
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print ${type === 'label' ? 'print-labels' : 'print-invoices'}">
 <div class="noprint printbar"><b>${orders.length} ${type === 'label' ? 'label' : 'invoice'}${orders.length === 1 ? '' : 's'}</b> <button class="btn" data-print>Print</button></div>
-${body}<script src="/public/app.js" defer></script></body></html>`;
+${body}<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 
 // ---------------------------------------------------------------- products
@@ -553,45 +556,83 @@ const sortTh = (label, key, sort, search) => {
   return `<th class="r sortable ${cur}"><a href="/products${qs({ q: search, sort: next })}" title="Sort by ${label.toLowerCase()} ${cur === 'asc' ? 'high → low' : 'low → high'}">${label}<i class="sort-ic">${cur === 'asc' ? '▲' : cur === 'desc' ? '▼' : '⇅'}</i></a></th>`;
 };
 
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock }) {
+export const PRODUCT_FILTERS = [['', 'All'], ['active', 'Active'], ['hidden', 'Hidden'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
+export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, openForm = false }) {
   const e = edit || {};
-  const editable = can(user, 'products');
-  const value = products.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0);
+  const editable = can(user, 'inventory.products:edit');
+  const showCost = can(user, 'products');
+  const pages = Math.max(1, Math.ceil(total / per));
+  const link = (o) => `/products${qs({ q: search, sort, filter, per: per === 20 ? '' : per, ...o })}`;
+  const from = total ? (page - 1) * per + 1 : 0;
+  const to = Math.min(total, page * per);
+  const stockCls = (p) => (p.stock <= 0 ? 'out' : p.stock <= (p.reorder_level ?? lowStock) ? 'low' : 'ok');
+  const menu = (p) => `<details class="rowmenu"><summary aria-label="Product actions" title="More">⋮</summary><div class="menu">
+    <a class="mi" href="/inventory/ledger${qs({ product: p.id })}">📜 Stock history</a>
+    <a class="mi" href="/inventory/lots${qs({ product: p.id })}">🏷 Lots & product log</a>
+    ${p.sku && !p.deleted_at ? `<a class="mi" href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank">▥ Print barcode (${Math.max(1, p.stock)})</a>` : ''}
+    ${editable && !p.deleted_at ? `<a class="mi" href="/purchases/new">🛒 Buy more (new purchase)</a><hr>
+    <form method="post" action="/products/${p.id}/delete"><button class="mi danger" data-confirm="Delete “${esc(p.name)}”? It disappears from products and new orders. Its orders, stock history, lots and purchases are kept, and you can restore it later.">🗑 Delete product</button></form>` : ''}
+    ${editable && p.deleted_at ? `<hr><form method="post" action="/products/${p.id}/restore"><button class="mi">↺ Restore product</button></form>` : ''}
+  </div></details>`;
+  const row = (p, i) => `<tr class="${p.active ? '' : 'muted'} ${p.deleted_at ? 'row-deleted' : ''}" style="--i:${i}">
+  <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
+    <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${esc(p.name)}</a>` : esc(p.name)}</b>
+    <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
+    ${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill">Hidden</span>'}</span></div></div></td>
+  <td class="r"><b>${tk(p.price)}</b></td>
+  ${showCost ? `<td class="r">${p.cost ? tk(p.cost) : '<span class="muted">—</span>'}</td><td class="r">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
+  <td class="r"><span class="stock-pill ${stockCls(p)}">${p.stock}</span></td>
+  <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
+  <td class="r nowrap">${editable && !p.deleted_at ? `<a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
+  const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
-<div class="row"><h2>Products <small class="muted">${products.length} · stock value ${tk(value)}</small></h2>
-  <form method="get" action="/products/barcodes" target="_blank" class="inline-form barcode-form"><label>Copies each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn ghost">🏷 Print all SKU barcodes</button></form></div>
-<p class="muted">Stock = available to sell. Pending orders don’t take stock; it’s taken when an order is confirmed. “Waiting” shows what pending orders need.</p>
+<div class="row phead"><h2>Products <small class="muted">${counts.all ?? total} · stock value ${tk(stockValue)}</small></h2>
+  <div class="actions">
+    <details class="bc-pop"><summary class="btn ghost">▥ Print barcodes</summary><form method="get" action="/products/barcodes" target="_blank" class="pop"><label>Copies of each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn sm">Print all SKU barcodes</button></form></details>
+  </div></div>
+<p class="muted hint">Stock is changed only by <a href="/purchases/new">purchases</a> (and automatically by orders and returns). Pending orders don’t take stock until confirmed; “Waiting” shows what they need.</p>
+${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
+<section class="card flush ptable-card">
+<form class="ptoolbar" method="get">
+  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search name, SKU or category" value="${esc(search)}" autocomplete="off"></div>
+  <select name="sort" aria-label="Sort" data-autosubmit>${SORT_LABELS.map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+  <label class="per">Show <select name="per" data-autosubmit>${[10, 20, 50, 100].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> per page</label>
+  ${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
+  <button class="btn ghost">Search</button>${search || sort || filter ? '<a href="/products" class="clear">Clear</a>' : ''}
+</form>
+${filter === 'hidden' && editable && counts.hidden ? `<form method="post" action="/products/show-hidden" class="hidden-bar"><span>These ${counts.hidden} product${counts.hidden > 1 ? 's are' : ' is'} hidden — they can’t be added to new orders.</span><button class="btn sm" data-confirm="Make all ${counts.hidden} hidden products available for new orders?">Make all available</button></form>` : ''}
+<nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
+${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
+</tbody></table></div>
+<div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>
+${pages > 1 ? `<nav class="pages">${page > 1 ? `<a href="${link({ page: page - 1, edit: '' })}" aria-label="Previous page">‹</a>` : '<span class="off">‹</span>'}
+${Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 2).map((n, i, arr) => `${i && n - arr[i - 1] > 1 ? '<span class="gap">…</span>' : ''}${n === page ? `<span class="cur">${n}</span>` : `<a href="${link({ page: n, edit: '' })}">${n}</a>`}`).join('')}
+${page < pages ? `<a href="${link({ page: page + 1, edit: '' })}" aria-label="Next page">›</a>` : '<span class="off">›</span>'}</nav>` : ''}</div>
+</section>
+${editable ? `<div class="drawer ${drawerOpen ? 'open' : ''}" data-drawer ${drawerOpen ? '' : 'hidden'}>
+<a class="drawer-bg" href="${link({ page: page > 1 ? page : '' })}" data-drawer-close aria-label="Close"></a>
+<aside class="drawer-panel" role="dialog" aria-label="${e.id ? 'Edit product' : 'Add product'}">
+<div class="drawer-head"><h2>${e.id ? 'Edit product' : 'Add product'}</h2><a href="${link({ page: page > 1 ? page : '' })}" class="drawer-x" data-drawer-close aria-label="Close">✕</a></div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
-<div class="grid2 wide-left">
-<section class="card flush">
-<form class="filters pad" method="get"><input name="q" class="grow" placeholder="Search name, SKU, category" value="${esc(search)}">
-<select name="sort" aria-label="Sort" data-autosubmit>${SORT_LABELS.map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="btn ghost">Search</button></form>
-<table><thead><tr><th>Product</th><th>SKU</th>${sortTh('Price', 'price', sort, search)}${editable ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${editable ? '<th></th>' : ''}</tr></thead><tbody>
-${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td class="prod-cell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="thumb" loading="lazy">` : `<span class="ph">${initials(p.name)}</span>`}<span>${esc(p.name)}${p.active ? '' : ' <small>(hidden)</small>'}${p.category ? `<br><small class="muted">${esc(p.category)}</small>` : ''}</span></td><td><small>${esc(p.sku || '')}</small></td>
-<td class="r">${tk(p.price)}</td>${editable ? `<td class="r">${p.cost ? tk(p.cost) : '—'}</td><td class="r">${p.cost && p.price ? `${Math.round(((p.price - p.cost) / p.price) * 100)}%` : '—'}</td>` : ''}
-<td class="r ${p.stock <= 0 ? 'error-text' : p.stock <= (p.reorder_level ?? lowStock) ? 'warn-text' : ''}"><b>${p.stock}</b></td>
-<td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
-${editable ? `<td class="nowrap"><form method="post" action="/products/${p.id}/stock" class="inline stock-adj"><input type="number" name="delta" placeholder="±" aria-label="Adjust stock" required><button class="btn ghost sm">Adjust</button></form> <a href="/products${qs({ edit: p.id })}">Edit</a> · <a href="/inventory/ledger${qs({ product: p.id })}">History</a>${p.sku ? ` · <a href="/products/barcodes${qs({ ids: p.id, copies: Math.max(1, p.stock) })}" target="_blank" title="Print ${Math.max(1, p.stock)} SKU stickers">Barcode</a>` : ''}</td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="muted empty">No products yet.</td></tr>'}
-</tbody></table></section>
-${editable ? `<section class="card"><h2>${e.id ? 'Edit product' : 'Add product'}</h2>
-<form method="post" action="/products">
+<form method="post" action="/products" class="drawer-form">
   ${e.id ? `<input type="hidden" name="id" value="${esc(e.id)}">` : ''}
-  <label>Name <input name="name" value="${esc(e.name)}" required></label>
+  <div class="photo-field big"><span class="ph-prev" data-photo-preview>${e.image_url ? `<img src="${esc(e.image_url)}" alt="">` : '📷'}</span>
+    <label class="grow">Product photo <small class="muted">(from your phone or computer)</small><input type="file" accept="image/*" data-photo></label></div>
+  <input type="hidden" name="image_data">
+  <label>Name <input name="name" value="${esc(e.name)}" required ${e.id ? '' : 'autofocus'}></label>
   <div class="grid2"><label>SKU <input name="sku" value="${esc(e.sku)}" placeholder="GH-001"></label>
   <label>Category <input name="category" value="${esc(e.category)}" list="cats"></label></div>
   <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
-  <div class="grid2"><label>Stock <input name="stock" type="number" value="${esc(e.stock ?? 0)}" required></label>
+  <div class="grid2"><div class="stock-ro"><span>Stock</span><b>${e.id ? esc(e.stock ?? 0) : 0}</b><small class="muted">${e.id ? 'changes only through purchases' : 'add stock with a purchase'}</small></div>
   <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
-  <div class="photo-field"><span class="ph-prev" data-photo-preview>${e.image_url ? `<img src="${esc(e.image_url)}" alt="">` : '📷'}</span>
-    <label class="grow">Product photo <small class="muted">(JPG/PNG from your phone or computer)</small><input type="file" accept="image/*" data-photo></label></div>
-  <input type="hidden" name="image_data">
-  <label>…or image link <small class="muted">(optional, https://…)</small><input name="image_url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label>
+  <details class="more"><summary>Image link instead of a photo</summary><label>Image link <small class="muted">(https://…)</small><input name="image_url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label></details>
   <label class="check"><input type="checkbox" name="active" value="1" ${e.id && !Number(e.active) ? '' : 'checked'}> Available for new orders</label>
-  <button class="btn">${e.id ? 'Save' : 'Add product'}</button> ${e.id ? '<a href="/products">Cancel</a>' : ''}
-</form></section>` : ''}
-</div>`;
+  <div class="drawer-actions"><button class="btn">${e.id ? 'Save changes' : 'Add product'}</button><a href="${link({ page: page > 1 ? page : '' })}" data-drawer-close>Cancel</a>
+  ${e.id ? '<a href="/purchases/new" class="btn ghost sm">🛒 Add stock (purchase)</a>' : ''}</div>
+</form></aside></div>` : ''}`;
 }
 
 // ---------------------------------------------------------------- customers
@@ -1005,11 +1046,11 @@ export function barcodeSheet(products, copies, shop) {
   const stickers = withSku.flatMap((p) => Array.from({ length: copies }, () => `<div class="sticker">
     <div class="st-name">${esc(p.name)}</div>${barcodeSvg(p.sku, { height: 42 })}<div class="st-foot"><span>${esc(p.sku)}</span><b>${tk(p.price)}</b></div></div>`)).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SKU barcodes</title>
-<link rel="stylesheet" href="/public/style.css"></head><body class="print print-stickers">
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print print-stickers">
 <div class="noprint printbar"><b>${withSku.length * copies} sticker${withSku.length * copies === 1 ? '' : 's'}</b> · ${esc(shop.name)} <button class="btn" data-print>Print</button>
 ${missing.length ? `<span class="warn-text">Skipped (no SKU): ${missing.map((p) => esc(p.name)).join(', ')}</span>` : ''}</div>
 <div class="stickers">${stickers || '<p class="center">No products with a SKU.</p>'}</div>
-<script src="/public/app.js" defer></script></body></html>`;
+<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 
 const splitTagStr = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -1112,16 +1153,16 @@ export { ago, qs, badge, label, initials, STATUS_LABEL };
 
 // ---------------------------------------------------------------- pick list & needed stock (printable)
 const printShell = (title, bar, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>
-<link rel="stylesheet" href="/public/style.css"></head><body class="print print-list">
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print print-list">
 <div class="noprint printbar">${bar} <button class="btn" data-print>Print</button></div>
-<div class="sheet list-sheet">${body}</div><script src="/public/app.js" defer></script></body></html>`;
+<div class="sheet list-sheet">${body}</div><script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 
 export function pickListPage({ orders, lines }) {
   const now = new Date(Date.now() + TZ_HOURS * 3600e3);
   const h = now.getUTCHours();
   const date = `${now.getUTCDate()}/${now.getUTCMonth() + 1}/${now.getUTCFullYear()}, ${h % 12 || 12}:${String(now.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picking List</title>
-<link rel="stylesheet" href="/public/style.css"></head><body class="picking" data-autoprint="${lines.length ? 1 : 0}">
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="picking" data-autoprint="${lines.length ? 1 : 0}">
 <div class="noprint printbar"><b>Picking List</b> · ${orders.length} order${orders.length === 1 ? '' : 's'} <button class="btn" data-print>Print</button></div>
 <div class="pk-sheet">
   <div class="pk-summary">Total Orders: ${orders.length}<br>Total Products: ${lines.length}<br>Date: ${esc(date)}</div>
@@ -1132,7 +1173,7 @@ export function pickListPage({ orders, lines }) {
   <div class="pk-sign"><div><b>Picked By:</b><span></span></div><div><b>Date:</b><span></span></div></div>
   <div class="pk-sign full"><div><b>Signature:</b><span></span></div></div>
 </div>
-<script src="/public/app.js" defer></script></body></html>`;
+<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 
 export function neededPage({ rows, shop }) {
@@ -1147,7 +1188,7 @@ export function neededPage({ rows, shop }) {
   return printShell('Products needed', `<b>Products needed to confirm pending orders</b> · ${short.length} short`, body);
 }
 
-export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add">+ Add product</a></div>
+export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add"${on === 'products' ? ' data-drawer-open' : ''}>+ Add product</a></div>
 <nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 

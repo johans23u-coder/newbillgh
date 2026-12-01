@@ -227,10 +227,15 @@ describe('main app', () => {
     assert.equal((await admin.post('/products', { name: 'Dupe', sku: 'gb1', price: 1, stock: 1, active: '1' })).status, 400);
     gb = app.repo.getProductBySku('GB1');
     hp = app.repo.getProductBySku('HP1');
-    await admin.post(`/products/${hp.id}/stock`, { delta: '7' });
-    assert.equal(app.repo.getProduct(hp.id).stock, 10);
-    await admin.post(`/products/${hp.id}/stock`, { delta: '-5' });
+    // stock typed on the product form is ignored — stock comes in through purchases only
+    assert.equal(gb.stock, 0); assert.equal(hp.stock, 0);
+    assert.equal((await admin.post(`/products/${hp.id}/stock`, { delta: '7' })).status, 404, 'no manual stock adjust');
+    app.repo.adjustStock(gb.id, 10); // test fixture: stock as if purchased
+    app.repo.adjustStock(hp.id, 10);
+    app.repo.adjustStock(hp.id, -5);
     assert.equal(app.repo.getProduct(hp.id).stock, 5);
+    await admin.post('/products', { id: hp.id, name: 'Herb Pack', sku: 'HP1', price: 200, cost: 120, stock: 999, active: '1' });
+    assert.equal(app.repo.getProduct(hp.id).stock, 5, 'editing a product never changes stock');
   });
 
   test('orders: full lifecycle with Steadfast, webhook, COD and profit', async () => {
@@ -367,13 +372,12 @@ describe('main app', () => {
     assert.match(await (await admin.get('/orders')).text(), /⚠ stock/);
     assert.match(await (await admin.get('/products')).text(), /3 ⚠/);
     assert.match(await (await admin.get('/')).text(), /can’t be confirmed — not enough stock/);
-    // 6. manual stock can't go negative
-    await admin.post(`/products/${p.id}/stock`, { delta: '-5' });
+    // 6. stock can't go negative
+    assert.throws(() => app.repo.adjustStock(p.id, -5), /only 2 in stock/);
     assert.equal(app.repo.getProduct(p.id).stock, 2);
-    assert.equal((await admin.post('/products', { id: p.id, name: p.name, sku: 'RS1', price: 900, stock: -1, active: '1' })).status, 400);
 
     // two pending orders competing for the same stock: only the first confirmed wins
-    await admin.post(`/products/${p.id}/stock`, { delta: '2' }); // now 4
+    app.repo.adjustStock(p.id, 2); // now 4
     const other = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Rafi', customer_phone: '01755555555', customer_address: 'Badda, Dhaka 1212' }, [[p.id, 2]])));
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getOrder(id).status, 'confirmed');
@@ -390,7 +394,7 @@ describe('main app', () => {
     await admin.post(`/orders/${other}/status`, { status: 'cancelled' });
     assert.equal(app.repo.getProduct(p.id).stock, 4);
     // reopening a cancelled order straight to confirmed is checked as well
-    await admin.post(`/products/${p.id}/stock`, { delta: '-3' }); // 1 left
+    app.repo.adjustStock(p.id, -3); // 1 left
     await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getOrder(other).status, 'cancelled');
     assert.equal(app.repo.getProduct(p.id).stock, 1);
@@ -524,8 +528,8 @@ describe('main app', () => {
   });
 
   test('packing station: scan invoice, verify SKUs, wrong items block the pack', async () => {
-    await admin.post(`/products/${gb.id}/stock`, { delta: '10' });
-    await admin.post(`/products/${hp.id}/stock`, { delta: '10' });
+    app.repo.adjustStock(gb.id, 10);
+    app.repo.adjustStock(hp.id, 10);
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Packer Test', customer_phone: '01766666666', customer_address: 'Lalmatia Block D, Dhaka' }, [[gb.id, 2], [hp.id, 1]])));
     const inv = app.repo.getOrder(id).invoice_no;
     const look = (code) => admin.get(`/packing/lookup?code=${encodeURIComponent(code)}`);

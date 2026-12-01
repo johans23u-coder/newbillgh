@@ -55,7 +55,7 @@ describe('user access: detailed view / edit per option', () => {
     assert.equal((await viewer.get('/orders')).status, 200);
     assert.equal((await viewer.get('/orders/new')).status, 403, 'no create');
     assert.equal((await viewer.get('/products')).status, 200);
-    assert.equal((await viewer.post(`/products/${P}/stock`, { delta: '5' })).status, 403, 'products view only');
+    assert.equal((await viewer.post('/products', { id: P, name: 'Perm Item', sku: 'PRM1', price: 1, active: '1' })).status, 403, 'products view only');
     assert.equal((await viewer.get('/purchases/suppliers')).status, 200);
     assert.equal((await viewer.post('/purchases/suppliers', { name: 'Nope' })).status, 403, 'suppliers view only');
     assert.equal((await viewer.get('/purchases/list')).status, 403, 'purchases not ticked');
@@ -93,7 +93,7 @@ describe('user access: detailed view / edit per option', () => {
     for (const p of ['orders.list:view', 'orders.status:edit', 'inventory.products:view', 'inventory.products:edit']) e.append('perm', p);
     await admin.post(`/users/${u.id}`, e);
     assert.equal(app.repo.getUserByUsername('viewer').perms, 'orders.list:view,orders.status:edit,inventory.products:edit');
-    assert.equal((await viewer.post(`/products/${P}/stock`, { delta: '2' })).status, 303);
+    assert.equal((await viewer.post('/products', { id: P, name: 'Perm Item', sku: 'PRM1', price: 120, cost: 50, active: '1' })).status, 303);
     assert.match(await viewer.text(`/orders/${id}`), new RegExp(`action="/orders/${id}/status"`));
     assert.equal((await viewer.get('/purchases/suppliers')).status, 403, 'unticked now');
     // form shows the saved ticks

@@ -603,13 +603,32 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'customers:edit' });
 
   // ================================================================ products
+  // products page: filter chips, 10/20/50/100 per page
+  const productsView = (req, { edit = null, error = null, openForm = false } = {}) => {
+    const sp = req.url_.searchParams;
+    const search = (sp.get('q') || '').trim();
+    const sort = sp.get('sort') || '';
+    const filter = ['active', 'hidden', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
+    const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
+    const low = S().lowStock;
+    const live = repo.listProducts({ search, sort });
+    const isLow = (p) => p.active && p.stock > 0 && p.stock <= (p.reorder_level ?? low);
+    const tests = { '': () => true, active: (p) => p.active, hidden: (p) => !p.active, low: isLow, out: (p) => p.active && p.stock <= 0 };
+    const deleted = repo.listProducts({ search, sort, deleted: true });
+    const list = filter === 'deleted' ? deleted : live.filter(tests[filter]);
+    const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', live.filter(t).length]));
+    counts.deleted = deleted.length;
+    const pages = Math.max(1, Math.ceil(list.length / per));
+    const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
+    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts,
+      stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
+      edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
+  };
   on('GET', '/products', (req, res) => {
     const sp = req.url_.searchParams;
     const editId = Number(sp.get('edit'));
-    const search = (sp.get('q') || '').trim();
-    const sort = sp.get('sort') || '';
-    page(req, res, 'Products', V.productsPage({ products: repo.listProducts({ search, sort }), edit: editId ? repo.getProduct(editId) : null,
-      categories: repo.productCategories(), search, sort, user: req.user, lowStock: S().lowStock }), { active: 'products' });
+    const edit = editId ? repo.getProduct(editId) : null;
+    page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products' });
   }, { perm: 'inventory.products:view' });
 
   on('POST', '/products', async (req, res) => {
@@ -618,12 +637,16 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     try {
       if (values.image_data) values.image_url = await savePhoto(values.image_data);
       delete values.image_data;
+      // stock is never changed here — only purchases (and orders/returns) move stock
+      const existing = values.id ? repo.getProduct(Number(values.id)) : null;
+      if (values.id && (!existing || existing.deleted_at)) throw new UserError('Product not found');
+      values.stock = existing ? existing.stock : 0;
       repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' }, req.user);
-      redirect(res, '/products', { type: 'ok', text: `Saved “${values.name}”` });
+      redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
-      page(req, res, 'Products', V.productsPage({ products: repo.listProducts(), edit: { ...values, active: b.get('active') === '1' }, error: e.message,
-        categories: repo.productCategories(), search: '', user: req.user, lowStock: S().lowStock }), { status: 400, active: 'products' });
+      const ex = values.id ? repo.getProduct(Number(values.id)) : null;
+      page(req, res, 'Products', productsView(req, { edit: { ...values, stock: ex?.stock ?? 0, active: b.get('active') === '1' }, error: e.message, openForm: true }), { status: 400, active: 'products' });
     }
   }, { perm: 'inventory.products:edit' });
 
@@ -635,14 +658,21 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     send(res, 200, V.barcodeSheet(products, copies, S().shop));
   }, { perm: 'inventory.barcodes:view' });
 
-  on('POST', '/products/:id/stock', async (req, res, { id }) => {
-    const fb = await formBody(req);
-    const delta = Math.round(Number(fb.get('delta')));
+  // Stock can't be adjusted by hand any more — it comes in through purchases only.
+  on('POST', '/products/:id/delete', async (req, res, { id }) => {
     await attempt(res, back(req, '/products'), () => {
-      if (!delta) throw new UserError('Enter a number like 10 or -2');
-      repo.adjustStock(id, delta, { user: req.user, note: fb.get('note'), reason: fb.get('reason') === 'damaged' ? 'Damaged / lost' : 'Manual adjustment' });
-      const p = repo.getProduct(id);
-      redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock}` });
+      const p = repo.deleteProduct(id, req.user);
+      redirect(res, back(req, '/products'), { type: 'ok', text: `Deleted “${p.name}”. Its orders and history are kept — find it under Deleted to restore.` });
+    });
+  }, { perm: 'inventory.products:edit' });
+  on('POST', '/products/show-hidden', async (req, res) => {
+    const n = repo.showHiddenProducts(req.user);
+    redirect(res, '/products', { type: 'ok', text: `${n} product${n === 1 ? ' is' : 's are'} now available for new orders` });
+  }, { perm: 'inventory.products:edit' });
+  on('POST', '/products/:id/restore', async (req, res, { id }) => {
+    await attempt(res, back(req, '/products?filter=deleted'), () => {
+      const p = repo.restoreProduct(id, req.user);
+      redirect(res, back(req, '/products?filter=deleted'), { type: 'ok', text: `Restored “${p.name}”` });
     });
   }, { perm: 'inventory.products:edit' });
 

@@ -82,7 +82,7 @@ describe('returns', () => {
 
   test('stock ledger records manual adjustments, corrections, opening stock', async () => {
     const id = app.repo.saveProduct({ name: 'Gamma', sku: 'GM1', price: 100, cost: 50, stock: 5, active: 1 }, { name: 'Admin' });
-    await admin.post(`/products/${id}/stock`, { delta: '-2', reason: 'damaged', note: 'Broken in transit' });
+    app.repo.adjustStock(id, -2, { reason: 'Damaged / lost', note: 'Broken in transit' }); // internal only now — no screen adjusts stock
     app.repo.saveProduct({ id, name: 'Gamma', sku: 'GM1', price: 100, cost: 50, stock: 10, active: 1 }, { name: 'Admin' });
     const moves = app.repo.stockMoves({ productId: id }).rows.map((m) => [m.reason, m.delta, m.balance, m.note]);
     assert.deepEqual(moves, [['Stock count corrected', 7, 10, null], ['Damaged / lost', -2, 3, 'Broken in transit'], ['Opening stock', 5, 5, null]]);
@@ -147,6 +147,8 @@ describe('inventory', () => {
     assert.equal(r.status, 303);
     const dt = app.repo.getProductBySku('DT1');
     assert.equal(dt.reorder_level, 5);
+    assert.equal(dt.stock, 0, 'add product never sets stock — purchases do');
+    app.repo.adjustStock(dt.id, 3, { reason: 'Opening stock' }); // fixture
     assert.equal((await admin.post('/inventory/add', { name: 'Dupe', sku: 'dt1', price: 1 })).status, 400);
     const html = await admin.text('/inventory/import'.replace('import', 'add'));
     assert.match(html, /Import many/);
@@ -156,14 +158,14 @@ describe('inventory', () => {
     assert.match(out, /Line 3: Product name is required/);
     assert.equal(app.repo.getProductBySku('EC1').name, 'Echo, Large');
     assert.equal(app.repo.getProductBySku('DT1').price, 450);
-    assert.equal(app.repo.getProductBySku('DT1').stock, 3, 'stock unchanged unless asked');
+    assert.equal(app.repo.getProductBySku('DT1').stock, 3, 'import never changes stock');
+    assert.equal(app.repo.getProductBySku('EC1').stock, 0, 'new products from import start at 0');
     await admin.post('/inventory/import', { csv: 'Delta Tea,DT1,450,250,4', update_stock: '1' });
-    assert.equal(app.repo.getProductBySku('DT1').stock, 4);
+    assert.equal(app.repo.getProductBySku('DT1').stock, 3);
     const low = await admin.text('/inventory/low-stock');
     assert.match(low, /Delta Tea/);
     assert.match(await admin.text(`/purchases/new?pick=${dt.id}:7`), new RegExp(`&quot;product_id&quot;:${dt.id},&quot;qty&quot;:7`));
     const led = await admin.text(`/inventory/ledger?product=${dt.id}`);
-    assert.match(led, /Stock count corrected/);
     assert.match(led, /Opening stock/);
     assert.match(await (await admin.get('/inventory/ledger.csv')).text(), /time,product,sku,reason/);
   });
