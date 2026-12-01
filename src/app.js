@@ -68,6 +68,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     };
   };
   const repo = createRepo(db, { settings: S, tz });
+  for (const p of repo.listProducts()) repo.refreshCost(p.id); // cost price follows FIFO from the start
 
   // Courier settings: values saved on the Courier page override .env
   const sfConfig = () => {

@@ -170,7 +170,7 @@ describe('inventory', () => {
 });
 
 describe('purchases', () => {
-  test('purchase adds stock, sets average cost, tracks supplier due, payments, credit, ledger, delete', async () => {
+  test('purchase adds stock, FIFO cost, tracks supplier due, payments, credit, ledger, delete', async () => {
     const before = app.repo.getProduct(A);  // stock 20, cost 300
     let r = await admin.post('/purchases', new URLSearchParams([['new_supplier', 'Dhaka Wholesale'], ['new_supplier_phone', '01811111111'], ['date', '2026-11-20'],
       ['product_id', String(A)], ['qty', '10'], ['cost', '330'], ['product_id', String(B)], ['qty', '5'], ['cost', '100'], ['shipping', '200'], ['discount', '0'], ['paid', '1000'], ['method', 'bKash']]));
@@ -178,8 +178,10 @@ describe('purchases', () => {
     const pid = Number(r.headers.get('location').split('/').pop());
     const a = app.repo.getProduct(A);
     assert.equal(a.stock, before.stock + 10);
-    // subtotal 3800 + 200 shipping = 4000; landed cost 330 × 4000/3800 = 347 → avg (20×300 + 10×347)/30 = 316
-    assert.equal(a.cost, 316);
+    // FIFO: the 20 older units (cost 300) sell first, so the cost price stays 300 until they're gone;
+    // the new lot's landed cost is 330 × 4000/3800 = 347
+    assert.equal(a.cost, 300);
+    assert.equal(app.repo.lotsForProduct(A).at(-1).cost, 347);
     const P = app.ctx.purchases;
     const p = P.purchase(pid);
     assert.equal(p.total, 4000);
