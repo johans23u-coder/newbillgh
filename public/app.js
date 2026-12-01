@@ -155,7 +155,13 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
       info.textContent = `${d.blocked ? '⛔ BLOCKED · ' : ''}Returning customer — ${s.orders} orders, ${s.delivered} delivered, ${s.returned} returned (${s.returnRate}% returns)${d.note ? ` · Note: ${d.note}` : ''}`;
       blockedBox.hidden = !d.blocked;
       if (!form.elements.customer_name.value) form.elements.customer_name.value = d.name || '';
-      if (!form.elements.customer_address.value) form.elements.customer_address.value = d.address || '';
+      if (d.address) { // previous address is offered, not filled in
+        const use = document.createElement('button');
+        use.type = 'button'; use.className = 'link use-addr';
+        use.textContent = `Use previous address: ${d.address}`;
+        use.addEventListener('click', () => { form.elements.customer_address.value = d.address; form.elements.customer_address.dispatchEvent(new Event('input', { bubbles: true })); });
+        info.append(document.createElement('br'), use);
+      }
     } catch { /* offline: ignore */ }
   }
   phone?.addEventListener('blur', lookup);

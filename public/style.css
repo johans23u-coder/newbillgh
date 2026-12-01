@@ -915,3 +915,5 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .source-table { width: 100%; } .source-table td { vertical-align: top; }
 .order-trace-form { align-items: flex-end; } .order-trace-form label { margin: 0; font-weight: 600; }
 .trace-card .source-table { margin: 0; }
+.inv-totals { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; } .inv-totals > div { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; display: flex; flex-direction: column; min-width: 180px; } .inv-totals span { font-size: .8rem; color: var(--muted); } .inv-totals b { font-size: 1.25rem; }
+.use-addr { text-align: left; margin-top: 4px; }

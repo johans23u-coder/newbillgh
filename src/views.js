@@ -77,7 +77,7 @@ ${user && !bare ? `<header class="top">
   </nav>
 </header>` : ''}
 <main class="${bare ? 'bare' : ''}${wide ? ' wide' : ''}">
-${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}</div>` : ''}
+${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}${flash.link && String(flash.link.href).startsWith('/') ? ` <a href="${esc(flash.link.href)}">${esc(flash.link.label)}</a>` : ''}</div>` : ''}
 ${body}
 </main>
 <script src="/public/app.js?v=${ASSET_V}" defer></script>
@@ -590,7 +590,7 @@ const sortTh = (label, key, sort, search) => {
 };
 
 export const PRODUCT_FILTERS = [['', 'All'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, openForm = false }) {
+export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false }) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -620,10 +620,11 @@ export function productsPage({ products, edit, error, categories, search, sort =
   <td class="r nowrap">${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
-<div class="row phead"><h2>Products <small class="muted">${counts.all ?? total} · stock value ${tk(stockValue)}</small></h2>
+<div class="row phead"><h2>Products <small class="muted">${counts.all ?? total}${can(user, 'admin') ? '' : ` · stock value ${tk(stockValue)}`}</small></h2>
   <div class="actions">
     <details class="bc-pop"><summary class="btn ghost">▥ Print barcodes</summary><form method="get" action="/products/barcodes" target="_blank" class="pop"><label>Copies of each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn sm">Print all SKU barcodes</button></form></details>
   </div></div>
+${can(user, 'admin') ? `<div class="inv-totals" id="inv-totals"><div><span>Total inventory cost</span><b>${tk(stockCost)}</b></div><div><span>Total inventory price</span><b>${tk(stockPrice)}</b></div></div>` : ''}
 <p class="muted hint">Stock is changed only by <a href="/purchases/new">purchases</a> (and automatically by orders and returns). Pending orders don’t take stock until confirmed; “Waiting” shows what they need.</p>
 ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 <section class="card flush ptable-card" data-live-results>

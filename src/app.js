@@ -345,7 +345,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       autoSmsOnCreate(id, req.user, req);
       runHooks('orderCreated', id, req.user);
       const smsNote = S().sms.autoOnCreate && smsReady() ? ' · SMS sending to customer' : '';
-      redirect(res, `/orders/${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}${smsNote}` });
+      redirect(res, `/orders/new?created=${id}`, { type: 'ok', text: `Order ${o.invoice_no} created — collect ${V.tk(o.cod)}${smsNote}`, link: { href: `/orders/${id}`, label: 'View order →' } });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       formPage(req, res, { values, error: e.message, status: 400 });
@@ -635,6 +635,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
     return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts,
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
+      stockCost: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
+      stockPrice: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
   on('GET', '/products', (req, res) => {
