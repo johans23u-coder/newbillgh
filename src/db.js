@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { hashPassword, sha256, newToken, ROLES, FEATURES } from './auth.js';
+import { hashPassword, sha256, newToken, ROLES, serializePerms } from './auth.js';
 
 export const STATUSES = [
   'pending',          // new order, not yet confirmed with the customer
@@ -203,8 +203,8 @@ export const PRODUCT_SORTS = {
   name_asc: 'name COLLATE NOCASE ASC', name_desc: 'name COLLATE NOCASE DESC',
 };
 
-// perms: array of feature keys → 'orders,courier' ('' = no features); undefined/null → role defaults
-const cleanPerms = (perms) => (Array.isArray(perms) ? perms.filter((k) => FEATURES.some((f) => f[0] === k)).join(',') : null);
+// perms: form values ['orders.list:view', 'orders.list:edit', …] → 'orders.list:edit,…' ('-' = nothing); not an array → role defaults
+const cleanPerms = (perms) => (Array.isArray(perms) ? serializePerms(perms) : null);
 
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });

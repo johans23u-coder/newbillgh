@@ -159,10 +159,32 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (flash) headers['Set-Cookie'] = cookie('flash', Buffer.from(JSON.stringify(flash)).toString('base64url'), 60);
     send(res, 303, '', headers);
   };
+  // Can this user open this page? (same permission as the GET route behind the link)
+  const canOpen = (user, href) => {
+    const path = String(href).split(/[?#]/)[0];
+    if (path === '/') return true;
+    const r = routes.find((x) => x.method === 'GET' && x.re.test(path));
+    return !r || !r.perm || can(user, r.perm);
+  };
+  // Hide tabs and buttons that lead to pages the user can't open
+  const hideForbidden = (user, body) => {
+    if (!user || user.role === 'admin') return body;
+    const keep = (a) => { const h = /href="(\/[^"]*)"/.exec(a); return !h || canOpen(user, h[1].replace(/&amp;/g, '&')) ? a : ''; };
+    const keepForm = (f) => { const h = /action="(\/[^"]*)"/.exec(f); if (!h || /class="[^"]*\b(tag|stag|bulkbar)\b/.test(f.slice(0, 200))) return f; const path = h[1]; const r = routes.find((x) => x.method === 'POST' && x.re.test(path)); return !r || !r.perm || can(user, r.perm) ? f : ''; };
+    if (!can(user, 'orders.list:edit')) { // tags: show them, but no add / remove
+      body = body.replace(/<details class="tagadd">[\s\S]*?<\/details>/g, '')
+        .replace(/<button aria-label="Remove[^"]*"[^>]*>×<\/button>/g, '');
+    }
+    return body
+      .replace(/<form\b[^>]*method="post"[^>]*>[\s\S]*?<\/form>/g, keepForm)
+      .replace(/<a\b[^>]*class="mi"[^>]*>[\s\S]*?<\/a>/g, keep)
+      .replace(/<nav class="tabs">([\s\S]*?)<\/nav>/g, (m, inner) => `<nav class="tabs">${inner.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, keep)}</nav>`)
+      .replace(/<a\b[^>]*class="btn[^"]*"[^>]*>[\s\S]*?<\/a>/g, keep);
+  };
   const page = (req, res, title, body, { status = 200, active = '', wide = false } = {}) => {
     const headers = { 'Cache-Control': 'no-store' };
     if (req.flash) headers['Set-Cookie'] = cookie('flash', '', 0);
-    send(res, status, V.layout({ title, body, shop: S().shop, user: req.user, flash: req.flash, active, wide }), headers);
+    send(res, status, V.layout({ title, body: hideForbidden(req.user, body), shop: S().shop, user: req.user, flash: req.flash, active, wide, allow: (href) => canOpen(req.user, href) }), headers);
   };
   const barePage = (res, title, body, status = 200) => send(res, status, V.layout({ title, body, shop: S().shop, bare: true }), { 'Cache-Control': 'no-store' });
   const back = (req, fallback) => {
@@ -260,7 +282,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     send(res, 303, '', { Location: '/login', 'Set-Cookie': cookie('sid', '', 0) });
   });
 
-  on('GET', '/', (req, res) => page(req, res, 'Dashboard', V.dashboardPage(repo.dashboard(), { steadfastOn: courier.configured, user: req.user }), { active: 'dash' }));
+  on('GET', '/', (req, res) => {
+    if (!can(req.user, 'dashboard:view')) { // no dashboard access → welcome screen with today's work start
+      const shortcuts = [['/orders/new', '＋', 'New order'], ['/orders', '🧾', 'Orders'], ['/packing', '📦', 'Packing'], ['/customers', '👥', 'Customers'], ['/products', '🏷', 'Products'],
+        ['/purchases/list', '🛒', 'Purchases'], ['/courier', '🚚', 'Courier'], ['/reports', '📊', 'Reports'], ['/hrm', '⏱', 'HRM']].filter(([h]) => canOpen(req.user, h));
+      return page(req, res, 'Welcome', V.welcomePage({ user: req.user, work: ctx.hrm?.myDay(req.user.id) || {}, shortcuts, shop: S().shop, tzHours: Number(tz.match(/-?\d+/)[0]) }), { active: 'dash' });
+    }
+    page(req, res, 'Dashboard', V.dashboardPage(repo.dashboard(), { steadfastOn: courier.configured, user: req.user }), { active: 'dash' });
+  });
 
   // ================================================================ orders
   on('GET', '/orders', (req, res) => {
@@ -274,7 +303,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
     page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured,
       statusTags: S().statusTags, allTags: repo.allTags(), panelUrl: S().panelUrl, smsReady: smsReady() }), { active: 'orders', wide: true });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:view' });
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
@@ -292,7 +321,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       values = c ? { customer_phone: c.phone, customer_name: c.name, customer_address: c.address } : { customer_phone: sp.get('phone') };
     }
     formPage(req, res, { values });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.create:edit' });
 
   const orderInput = (b) => {
     const pids = b.getAll('product_id');
@@ -316,7 +345,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       if (!(e instanceof UserError)) throw e;
       formPage(req, res, { values, error: e.message, status: 400 });
     }
-  }, { perm: 'orders' });
+  }, { perm: 'orders.create:edit' });
 
   on('GET', '/orders/export.csv', (req, res) => {
     const sp = req.url_.searchParams;
@@ -330,7 +359,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const rows = repo.exportOrders({ from: sp.get('from'), to: sp.get('to'), status: sp.get('status') });
     const lines = [cols.join(','), ...rows.map((o) => cols.map((c) => csvCell(c === 'created_at' ? V.fmtDate(o[c]) : o[c])).join(','))];
     send(res, 200, `\uFEFF${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="orders-${daysAgo(0, tz)}.csv"` });
-  }, { perm: 'export' });
+  }, { perm: 'orders.list:view&export:view' });
 
   on('GET', '/orders/print', (req, res) => {
     const ids = (req.url_.searchParams.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 200);
@@ -339,16 +368,16 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!orders.length) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     repo.markPrinted(orders.map((o) => o.id), type, req.user);
     send(res, 200, V.printPage(orders, type, S().shop));
-  }, { perm: 'orders' });
+  }, { perm: 'orders.print:view' });
 
   on('GET', '/orders/picklist', (req, res) => {
     const sp = req.url_.searchParams;
     const ids = (sp.get('ids') || '').split(',').map(Number).filter(Boolean).slice(0, 500);
     const status = ['pending', 'confirmed'].includes(sp.get('status')) ? sp.get('status') : 'pending';
     send(res, 200, V.pickListPage({ ...repo.pickList({ ids, status }), status, ids, shop: S().shop }), { 'Cache-Control': 'no-store' });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.print:view' });
 
-  on('GET', '/orders/needed', (req, res) => send(res, 200, V.neededPage({ rows: repo.neededStock(), shop: S().shop })), { perm: 'orders' });
+  on('GET', '/orders/needed', (req, res) => send(res, 200, V.neededPage({ rows: repo.neededStock(), shop: S().shop })), { perm: 'orders.print:view' });
 
   on('POST', '/orders/bulk', async (req, res) => {
     const b = await formBody(req);
@@ -356,13 +385,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const ids = b.getAll('order_id').map(Number).filter(Boolean).slice(0, 200);
     const to = back(req, '/orders');
     if (!ids.length) return redirect(res, to, { type: 'error', text: 'Select at least one order' });
+    if (action.startsWith('print_') && !can(req.user, 'orders.print:view')) return redirect(res, to, { type: 'error', text: 'You don’t have access to printing' });
     if (action === 'print_picklist') return redirect(res, `/orders/picklist?ids=${ids.join(',')}`);
     if (action === 'print_invoices' || action === 'print_labels') {
       return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
     }
-    const perms = { send: 'courier', cod_received: 'cod', confirm: 'orders', cancel: 'orders' };
+    const perms = { send: 'courier.page:edit', cod_received: 'courier.cod:edit', confirm: 'orders.status:edit', cancel: 'orders.status:edit' };
     if (!perms[action]) return redirect(res, to, { type: 'error', text: 'Choose an action' });
-    if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'Your role can’t do that' });
+    if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'You don’t have access to do that' });
     let ok = 0;
     const failed = [];
     for (const id of ids) {
@@ -388,7 +418,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     const verb = { confirm: 'Confirmed', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
     redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}` });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:view' });
 
   on('GET', '/orders/:id', (req, res, { id }) => {
     const o = repo.getOrder(id);
@@ -397,14 +427,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [],
       smsReady: smsReady(), smsLog: repo.orderSms(id), panelUrl: S().panelUrl, statusTags: S().statusTags,
       smsDraft: renderTemplate(S().sms.template, orderVars(o, { shop: S().shop, trackingBase: S().publicUrl || baseUrl(req) })) }), { active: 'orders' });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:view' });
 
   on('GET', '/orders/:id/edit', (req, res, { id }) => {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     if (o.consignment_id || !['pending', 'confirmed'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order can no longer be edited' });
     formPage(req, res, { mode: 'edit', order: o });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.edit:edit' });
 
   on('POST', '/orders/:id/edit', async (req, res, { id }) => {
     const values = orderInput(await formBody(req));
@@ -418,7 +448,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
       formPage(req, res, { mode: 'edit', order: o, values, error: e.message, status: 400 });
     }
-  }, { perm: 'orders' });
+  }, { perm: 'orders.edit:edit' });
 
   on('POST', '/orders/:id/status', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -426,7 +456,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const changed = repo.setStatus(id, b.get('status'), { user: req.user });
       redirect(res, `/orders/${id}`, { type: 'ok', text: changed ? `Marked ${String(b.get('status')).replace(/_/g, ' ')}` : 'No change' });
     });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.status:edit' });
 
   on('POST', '/orders/:id/payment', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -434,7 +464,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       repo.recordPayment(id, b.get('paid'), req.user);
       redirect(res, `/orders/${id}`, { type: 'ok', text: 'Advance payment updated' });
     });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.edit:edit' });
 
   on('POST', '/orders/:id/cod', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -442,20 +472,20 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       repo.markCodReceived(id, b.get('received') === '1', req.user);
       redirect(res, `/orders/${id}`, { type: 'ok', text: 'COD status updated' });
     });
-  }, { perm: 'cod' });
+  }, { perm: 'courier.cod:edit' });
 
   on('POST', '/orders/:id/note', async (req, res, { id }) => {
     const msg = String((await formBody(req)).get('message') || '').trim().slice(0, 300);
     if (msg && repo.getOrder(id)) repo.addEvent(id, 'note', msg, req.user.name);
     redirect(res, `/orders/${id}`);
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:edit' });
 
   on('GET', '/orders/:id/return', (req, res, { id }) => {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     if (!o.stock_held || !['pending_return', 'shipped', 'in_transit', 'on_hold', 'partial_delivered'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order has nothing waiting to be received' });
     page(req, res, `Receive return ${o.invoice_no}`, V.returnPage(o), { active: 'orders' });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.returns:edit' });
 
   on('POST', '/orders/:id/return', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -465,7 +495,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const st = repo.receiveReturn(id, received, req.user);
       redirect(res, `/orders/${id}`, { type: 'ok', text: `Return received — items back in stock. Order is now ${st === 'returned' ? 'Returned' : 'Partial'}` });
     });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.returns:edit' });
 
   on('POST', '/orders/:id/tags', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -474,7 +504,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       repo.changeTag(id, b.get('kind') === 'status_tags' ? 'status_tags' : 'tags', b.get('tag'), b.get('action') !== 'remove', req.user);
       redirect(res, to);
     });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:edit' });
 
   on('POST', '/orders/:id/sms', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -484,7 +514,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const msg = (b.get('message') || '').trim();
     const r = await sendOrderSms(id, { kind: msg ? 'manual' : 'order_created', message: msg || undefined, user: req.user, trackingBase: baseUrl(req) });
     redirect(res, to, { type: r.ok ? 'ok' : 'error', text: r.ok ? 'SMS sent' : `SMS failed: ${String(r.response).slice(0, 150)}` });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.sms:edit' });
 
   on('POST', '/orders/:id/send', async (req, res, { id }) => {
     try {
@@ -494,7 +524,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       repo.addEvent(id, 'error', `Send to Steadfast failed: ${e.message}`, req.user.name);
       redirect(res, `/orders/${id}`, { type: 'error', text: e.message });
     }
-  }, { perm: 'courier' });
+  }, { perm: 'courier.page:edit' });
 
   on('POST', '/orders/:id/refresh', async (req, res, { id }) => {
     try {
@@ -503,7 +533,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     } catch (e) {
       redirect(res, `/orders/${id}`, { type: 'error', text: e.message });
     }
-  }, { perm: 'courier' });
+  }, { perm: 'courier.page:edit' });
 
   // ================================================================ packing station
   const packingJson = (o) => ({
@@ -513,7 +543,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     lines: repo.packingList(o),
   });
 
-  on('GET', '/packing', (req, res) => page(req, res, 'Packing', V.packingPage({ requirePacking: S().requirePacking }), { active: 'packing' }), { perm: 'orders' });
+  on('GET', '/packing', (req, res) => page(req, res, 'Packing', V.packingPage({ requirePacking: S().requirePacking }), { active: 'packing' }), { perm: 'orders.packing:view' });
 
   on('GET', '/packing/lookup', (req, res) => {
     const code = (req.url_.searchParams.get('code') || '').trim();
@@ -522,7 +552,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const problem = repo.packingProblem(o);
     if (problem) return json(res, 409, { error: problem, order: { id: o.id, invoice_no: o.invoice_no, status: o.status } });
     json(res, 200, { order: packingJson(o) });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.packing:view' });
 
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
@@ -534,7 +564,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       if (!(e instanceof UserError)) throw e;
       json(res, 422, { error: e.message });
     }
-  }, { perm: 'orders' });
+  }, { perm: 'orders.packing:edit' });
 
   // ================================================================ customers
   on('GET', '/customers', (req, res) => {
@@ -545,7 +575,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listCustomers({ search, filter, limit: pageSize, offset: (pg - 1) * pageSize });
     page(req, res, 'Customers', V.customersPage({ ...r, search, filter, page: pg, pageSize }), { active: 'customers' });
-  }, { perm: 'customers' });
+  }, { perm: 'customers:view' });
 
   on('GET', '/customers/lookup', (req, res) => {
     const phone = normalizePhone(req.url_.searchParams.get('phone'));
@@ -555,13 +585,13 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const st = repo.customerStats(phone);
     json(res, 200, { found: true, valid: true, id: c.id, name: c.name, address: c.address, blocked: !!c.blocked, note: c.note,
       stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk } });
-  }, { perm: 'orders' });
+  }, { perm: 'orders.list:view' });
 
   on('GET', '/customers/:id', (req, res, { id }) => {
     const c = repo.getCustomer(id);
     if (!c) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     page(req, res, c.name, V.customerPage({ c, stats: repo.customerStats(c.phone), orders: repo.customerOrders(c.phone) }), { active: 'customers' });
-  }, { perm: 'customers' });
+  }, { perm: 'customers:view' });
 
   on('POST', '/customers/:id', async (req, res, { id }) => {
     const b = await formBody(req);
@@ -569,7 +599,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       repo.updateCustomer(id, { name: b.get('name'), address: b.get('address'), note: b.get('note'), blocked: b.get('blocked') === '1' });
       redirect(res, `/customers/${id}`, { type: 'ok', text: 'Customer saved' });
     });
-  }, { perm: 'customers' });
+  }, { perm: 'customers:edit' });
 
   // ================================================================ products
   on('GET', '/products', (req, res) => {
@@ -579,7 +609,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sort = sp.get('sort') || '';
     page(req, res, 'Products', V.productsPage({ products: repo.listProducts({ search, sort }), edit: editId ? repo.getProduct(editId) : null,
       categories: repo.productCategories(), search, sort, user: req.user, lowStock: S().lowStock }), { active: 'products' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.products:view' });
 
   on('POST', '/products', async (req, res) => {
     const b = await formBody(req, 4e6);
@@ -594,7 +624,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       page(req, res, 'Products', V.productsPage({ products: repo.listProducts(), edit: { ...values, active: b.get('active') === '1' }, error: e.message,
         categories: repo.productCategories(), search: '', user: req.user, lowStock: S().lowStock }), { status: 400, active: 'products' });
     }
-  }, { perm: 'products' });
+  }, { perm: 'inventory.products:edit' });
 
   on('GET', '/products/barcodes', (req, res) => {
     const sp = req.url_.searchParams;
@@ -602,7 +632,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const copies = Math.min(200, Math.max(1, Number(sp.get('copies')) || 1));
     const products = ids.length ? ids.map((i) => repo.getProduct(i)).filter(Boolean) : repo.listProducts({ includeInactive: false });
     send(res, 200, V.barcodeSheet(products, copies, S().shop));
-  }, { perm: 'orders' });
+  }, { perm: 'inventory.barcodes:view' });
 
   on('POST', '/products/:id/stock', async (req, res, { id }) => {
     const fb = await formBody(req);
@@ -613,7 +643,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const p = repo.getProduct(id);
       redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock}` });
     });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.products:edit' });
 
   // ================================================================ reports
   on('GET', '/reports', (req, res) => {
@@ -625,7 +655,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(to || '')) to = daysAgo(0, tz);
     if (from > to) [from, to] = [to, from];
     page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to }), { active: 'reports' });
-  }, { perm: 'reports' });
+  }, { perm: 'reports.sales:view' });
 
   // ================================================================ settings, users, account
   const settingsView = (req, res, extra = {}, status = 200) =>
@@ -789,7 +819,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }), { status, active: 'courier' });
   };
 
-  on('GET', '/courier', (req, res) => courierView(req, res), { perm: 'courier' });
+  on('GET', '/courier', (req, res) => courierView(req, res), { perm: 'courier.page:view' });
 
   on('POST', '/courier/settings', async (req, res) => {
     const b = await formBody(req);
@@ -835,7 +865,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     } catch (e) {
       redirect(res, '/courier', { type: 'error', text: e.message });
     }
-  }, { perm: 'courier' });
+  }, { perm: 'courier.page:edit' });
 
   on('POST', '/courier/send', async (req, res) => {
     const ids = (await formBody(req)).getAll('order_id').map(Number).filter(Boolean);
@@ -853,7 +883,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     const text = `Sent ${ok} order${ok === 1 ? '' : 's'} to Steadfast${failed.length ? `. Failed ${failed.length} — ${failed.slice(0, 3).join('; ')}` : ''}`;
     redirect(res, '/courier', { type: failed.length ? 'error' : 'ok', text });
-  }, { perm: 'courier' });
+  }, { perm: 'courier.page:edit' });
 
   // ================================================================ Steadfast webhook
   on('POST', '/webhooks/steadfast', async (req, res) => {

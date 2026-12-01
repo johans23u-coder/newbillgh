@@ -39,34 +39,108 @@ describe('suppliers', () => {
   });
 });
 
-describe('user feature access', () => {
-  test('admin ticks which features a user can open', async () => {
-    const f = new URLSearchParams({ name: 'Packer', username: 'packer', password: 'packer-pass-1', role: 'staff', perms_set: '1' });
-    f.append('perm', 'orders'); f.append('perm', 'products');
+describe('user access: detailed view / edit per option', () => {
+  const addUser = async (username, role, perms) => {
+    const f = new URLSearchParams({ name: username, username, password: `${username}-pass-1`, role, perms_set: '1' });
+    for (const p of perms) f.append('perm', p);
     assert.equal((await admin.post('/users', f)).status, 303);
-    const u = app.repo.getUserByUsername('packer');
-    assert.equal(u.perms, 'orders,products');
-    const staff = browser(app.base);
-    await staff.login('packer', 'packer-pass-1');
-    assert.equal((await staff.get('/products')).status, 200, 'inventory ticked');
-    assert.equal((await staff.get('/customers')).status, 403, 'customers unticked (staff default had it)');
-    assert.equal((await staff.get('/settings')).status, 403);
-    const nav = await staff.text('/orders');
-    assert.match(nav, /href="\/inventory"/); assert.ok(!nav.includes('href="/customers"'));
-    // edit: untick everything except reports
-    const e = new URLSearchParams({ name: 'Packer', role: 'staff', active: '1', perms_set: '1' }); e.append('perm', 'reports');
+    const u = browser(app.base); await u.login(username, `${username}-pass-1`);
+    return u;
+  };
+
+  test('view-only vs edit, per sub-option', async () => {
+    const P = app.repo.saveProduct({ name: 'Perm Item', sku: 'PRM1', price: 100, cost: 50, stock: 5, active: 1 });
+    const viewer = await addUser('viewer', 'staff', ['orders.list:view', 'inventory.products:view', 'purchases.suppliers:view']);
+    assert.equal(app.repo.getUserByUsername('viewer').perms, 'orders.list:view,inventory.products:view,purchases.suppliers:view');
+    assert.equal((await viewer.get('/orders')).status, 200);
+    assert.equal((await viewer.get('/orders/new')).status, 403, 'no create');
+    assert.equal((await viewer.get('/products')).status, 200);
+    assert.equal((await viewer.post(`/products/${P}/stock`, { delta: '5' })).status, 403, 'products view only');
+    assert.equal((await viewer.get('/purchases/suppliers')).status, 200);
+    assert.equal((await viewer.post('/purchases/suppliers', { name: 'Nope' })).status, 403, 'suppliers view only');
+    assert.equal((await viewer.get('/purchases/list')).status, 403, 'purchases not ticked');
+    assert.equal((await viewer.get('/purchases')).status, 403, 'purchase dashboard not ticked');
+    assert.equal((await viewer.get('/customers')).status, 403);
+    assert.equal((await viewer.get('/settings')).status, 403);
+    // the order page hides what they can't do
+    const id = await makeOrder(admin, [[P, 1]]);
+    const op = await viewer.text(`/orders/${id}`);
+    assert.ok(!op.includes(`action="/orders/${id}/status"`), 'no status buttons');
+    assert.ok(!op.includes(`href="/orders/${id}/edit"`), 'no edit link');
+    assert.ok(!op.includes(`action="/orders/${id}/note"`), 'no note form');
+    const list = await viewer.text('/orders');
+    assert.ok(!list.includes('<option value="confirm">'), 'no bulk confirm');
+    assert.ok(!list.includes('href="/orders/new"'), 'no new order button');
+    assert.ok(!list.includes('data-picklist'), 'no pick list (print not ticked)');
+    // bulk action is refused server-side too
+    const bf = new URLSearchParams({ action: 'confirm' }); bf.append('order_id', id);
+    await viewer.post('/orders/bulk', bf);
+    assert.match(viewer.flash().text, /don’t have access/);
+    // menu: Inventory goes to Products (no inventory dashboard), Purchases goes to Suppliers
+    const nav = list.match(/<nav id="nav">[^]*?<\/nav>/)[0];
+    assert.match(nav, /<a href="\/products" class="">Inventory<\/a>/);
+    assert.match(nav, /<a href="\/purchases\/suppliers" class="">Purchases<\/a>/);
+    assert.ok(!nav.includes('>Customers<') && !nav.includes('>Reports<'));
+    // tabs only show allowed pages
+    const sup = await viewer.text('/purchases/suppliers');
+    const tabs = sup.match(/<nav class="tabs">[^]*?<\/nav>/)[0];
+    assert.ok(tabs.includes('/purchases/suppliers') && !tabs.includes('/purchases/list') && !tabs.includes('/purchases/expenses'));
+    assert.ok(!sup.includes('href="/purchases/new"'));
+
+    // edit level
+    const u = app.repo.getUserByUsername('viewer');
+    const e = new URLSearchParams({ name: 'viewer', role: 'staff', active: '1', perms_set: '1' });
+    for (const p of ['orders.list:view', 'orders.status:edit', 'inventory.products:view', 'inventory.products:edit']) e.append('perm', p);
     await admin.post(`/users/${u.id}`, e);
-    assert.equal((await staff.get('/products')).status, 403);
-    assert.equal((await staff.get('/reports')).status, 200);
-    // user form shows the checkboxes
+    assert.equal(app.repo.getUserByUsername('viewer').perms, 'orders.list:view,orders.status:edit,inventory.products:edit');
+    assert.equal((await viewer.post(`/products/${P}/stock`, { delta: '2' })).status, 303);
+    assert.match(await viewer.text(`/orders/${id}`), new RegExp(`action="/orders/${id}/status"`));
+    assert.equal((await viewer.get('/purchases/suppliers')).status, 403, 'unticked now');
+    // form shows the saved ticks
     const form = await admin.text(`/users?edit=${u.id}`);
-    assert.match(form, /name="perm" value="reports" checked/);
-    assert.match(form, /name="perm" value="orders" >/);
-    // users without custom access keep their role defaults
+    assert.match(form, /value="orders\.status:edit" data-lvl="edit" data-key="orders\.status" checked/);
+    assert.match(form, /value="inventory\.products:view" data-lvl="view" data-key="inventory\.products" checked/);
+    assert.match(form, /value="customers:view" data-lvl="view" data-key="customers" >/);
+    assert.match(await admin.text('/users'), /Custom: 3 of \d+ options · 2 with edit · no dashboard/);
+  });
+
+  test('no dashboard access → welcome screen with work start time', async () => {
+    const u = await addUser('packer2', 'staff', ['orders.packing:edit']);
+    await u.get('/packing'); // activity
+    const html = await u.text('/');
+    assert.match(html, /class="welcome"/);
+    assert.match(html, /Started work today<\/span><strong>\d\d:\d\d<\/strong>/);
+    assert.match(html, /<a href="\/packing"[^>]*><span>📦<\/span>Packing<\/a>/);
+    assert.ok(!html.includes('Sales — last 14 days'));
+    assert.match(html, />Home<\/a>/);
+    // with dashboard ticked they get the dashboard
+    const d = await addUser('dashy', 'staff', ['dashboard:view']);
+    assert.match(await d.text('/'), /Sales — last 14 days/);
+  });
+
+  test('nothing ticked = no access; old saved formats and role defaults keep working', async () => {
+    const none = await addUser('nobody', 'staff', []);
+    assert.equal(app.repo.getUserByUsername('nobody').perms, '-');
+    assert.equal((await none.get('/orders')).status, 403);
+    assert.match(await none.text('/'), /don’t have access to any pages yet/);
+    // last version's one-tick format
+    app.repo.updateUser(app.repo.getUserByUsername('nobody').id, { name: 'nobody', role: 'staff', active: 1 });
+    app.ctx.db.prepare("UPDATE users SET perms = 'orders,products' WHERE username = 'nobody'").run();
+    assert.equal((await none.get('/orders/new')).status, 200);
+    assert.equal((await none.get('/inventory/lots')).status, 200);
+    assert.equal((await none.get('/customers')).status, 403);
+    // never edited → role default, same as before
     await admin.post('/users', { name: 'Old Style', username: 'oldstyle', password: 'old-style-pass', role: 'staff' });
     assert.equal(app.repo.getUserByUsername('oldstyle').perms, null);
     const old = browser(app.base); await old.login('oldstyle', 'old-style-pass');
-    assert.equal((await old.get('/customers')).status, 200);
+    for (const [url, code] of [['/', 200], ['/orders', 200], ['/orders/new', 200], ['/customers', 200], ['/courier', 200], ['/packing', 200], ['/products', 403], ['/reports', 403], ['/purchases', 403], ['/hrm', 403]]) {
+      assert.equal((await old.get(url)).status, code, url);
+    }
+    assert.match(await old.text('/'), /Sales — last 14 days/, 'staff keep the dashboard');
+    await admin.post('/users', { name: 'Mgr', username: 'mgr', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgr', 'manager-pass');
+    for (const [url, code] of [['/products', 200], ['/reports/pl', 200], ['/purchases', 200], ['/inventory/lots', 200], ['/hrm', 403], ['/settings', 403]]) assert.equal((await mgr.get(url)).status, code, url);
+    assert.ok(!(await mgr.text('/purchases/list')).includes('Delete purchase'));
   });
 });
 

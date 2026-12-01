@@ -94,7 +94,7 @@ ${C.kpis([
   <section class="card"><h2>Latest stock moves</h2><ul class="events">${t.recent.map((m) => `<li><time>${ago(m.created_at)}</time> <b class="${m.delta > 0 ? 'ok-text' : 'error-text'}">${m.delta > 0 ? '+' : ''}${m.delta}</b> ${esc(m.name)} <small class="muted">${esc(m.reason)}</small></li>`).join('') || '<li class="muted">No moves yet.</li>'}</ul></section>
 </div>`;
     page(req, res, 'Inventory', body, { active: 'products' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.dashboard:view' });
 
   const addView = (req, res, extra = {}, status = 200) => page(req, res, 'Add products', `${inventoryTabs('add')}
 ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
@@ -126,7 +126,7 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
 </form></section>
 </div>`, { status, active: 'products' });
 
-  on('GET', '/inventory/add', (req, res) => addView(req, res), { perm: 'products' });
+  on('GET', '/inventory/add', (req, res) => addView(req, res), { perm: 'inventory.products:edit' });
   on('POST', '/inventory/add', async (req, res) => {
     const b = await formBody(req, 4e6);
     const values = Object.fromEntries(b);
@@ -139,12 +139,12 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
       if (!(e instanceof UserError)) throw e;
       addView(req, res, { error: e.message, values }, 400);
     }
-  }, { perm: 'products' });
+  }, { perm: 'inventory.products:edit' });
   on('POST', '/inventory/import', async (req, res) => {
     const b = await formBody(req);
     if (!String(b.get('csv') || '').trim()) return addView(req, res, { error: 'Paste at least one line' }, 400);
     addView(req, res, { result: importCsv(b.get('csv'), { updateStock: b.get('update_stock') === '1' }, req.user) });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.products:edit' });
 
   // ------------------------------------------------------------ stock ledger
   const refLink = (m) => (m.ref_type === 'order' ? `<a href="/orders/${m.ref_id}">${esc(m.note || `Order #${m.ref_id}`)}</a>`
@@ -173,7 +173,7 @@ ${rows.map((m) => `<tr><td><small>${fmtDate(m.created_at)}</small></td><td><a hr
 </tbody></table>` : '<p class="muted empty">No stock moves found.</p>'}</div>
 ${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...f, page: pg - 1 })}">← Prev</a>` : ''} Page ${pg} of ${pages} ${pg < pages ? `<a href="/inventory/ledger${qs({ ...f, page: pg + 1 })}">Next →</a>` : ''}</p>` : ''}`;
     page(req, res, 'Stock ledger', body, { active: 'products' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.ledger:view' });
 
   on('GET', '/inventory/ledger.csv', (req, res) => {
     const sp = req.url_.searchParams;
@@ -181,7 +181,7 @@ ${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...
     const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const lines = ['time,product,sku,reason,reference,change,balance,user', ...rows.map((m) => [fmtDate(m.created_at), m.name, m.sku, m.reason, m.note, m.delta, m.balance, m.user_name].map(cell).join(','))];
     send(res, 200, `﻿${lines.join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stock-ledger.csv"' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.ledger:view&export:view' });
 
   // ------------------------------------------------------------ lots & expiry (product log)
   const today = () => new Date(Date.now() + Number(tz.match(/-?\d+/)[0]) * 3600e3).toISOString().slice(0, 10);
@@ -235,7 +235,7 @@ ${lots.map((l) => `<tr class="${l.qty_left ? '' : 'muted'}"><td><a href="/invent
 </div>`;
     }
     page(req, res, 'Lots & expiry', body, { active: 'products' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.lots:view' });
 
   // ------------------------------------------------------------ low stock
   on('GET', '/inventory/low-stock', (req, res) => {
@@ -253,7 +253,7 @@ ${rows.map((p) => `<tr class="${p.stock <= 0 ? 'row-short' : ''}"><td><input typ
 <div class="pad actions"><button class="btn">🛒 Create purchase for selected</button><a class="btn ghost" href="/orders/needed" target="_blank">Products needed for pending orders</a></div>
 </form>` : '<div class="card empty-state"><h2>✓ All stocked up</h2><p class="muted">No product is at or below its alert level.</p></div>'}`;
     page(req, res, 'Low stock', body, { active: 'products' });
-  }, { perm: 'products' });
+  }, { perm: 'inventory.low:view' });
 
   ctx.inventoryStats = stats;
 }

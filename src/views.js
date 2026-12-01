@@ -1,5 +1,5 @@
 import { STATUSES, OPEN_STATUSES } from './db.js';
-import { can, ROLES, ROLE_INFO, FEATURES, parsePerms, rolePerms } from './auth.js';
+import { can, ROLES, ROLE_INFO, PERM_GROUPS, PERM_ITEMS, parsePerms, rolePerms } from './auth.js';
 import { barcodeSvg } from './barcode.js';
 
 // ---------------------------------------------------------------- helpers
@@ -38,9 +38,14 @@ const ago = (d) => {
 const waLink = (phone) => `https://wa.me/88${esc(phone)}`;
 
 // ---------------------------------------------------------------- layout
-export function layout({ title, body, shop, user, flash, active = '', bare = false, wide = false }) {
-  const link = (href, text, key, perm) => (!perm || can(user, perm)
+export function layout({ title, body, shop, user, flash, active = '', bare = false, wide = false, allow = null }) {
+  const link = (href, text, key, perm) => ((allow ? allow(href) : !perm || can(user, perm))
     ? `<a href="${href}" class="${active === key ? 'on' : ''}">${text}</a>` : '');
+  // a menu section links to the first of its pages this user may open
+  const section = (text, key, hrefs, perm) => {
+    const href = allow ? hrefs.find((h) => allow(h)) : can(user, perm) ? hrefs[0] : null;
+    return href ? `<a href="${href}" class="${active === key ? 'on' : ''}">${text}</a>` : '';
+  };
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -53,17 +58,17 @@ ${user && !bare ? `<header class="top">
   <a class="brand" href="/">${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="">` : ''}${esc(shop.name)}</a>
   <button class="menu-toggle" type="button" aria-label="Menu" data-toggle="nav">☰</button>
   <nav id="nav">
-    ${link('/', 'Dashboard', 'dash')}
-    ${link('/orders', 'Orders', 'orders', 'orders')}
-    ${link('/packing', 'Packing', 'packing', 'orders')}
-    ${link('/customers', 'Customers', 'customers', 'customers')}
-    ${link('/inventory', 'Inventory', 'products', 'products')}
-    ${link('/purchases', 'Purchases', 'purchases', 'purchases')}
-    ${link('/courier', 'Courier', 'courier', 'courier')}
-    ${link('/reports', 'Reports', 'reports', 'reports')}
-    ${link('/hrm', 'HRM', 'hrm', 'hrm')}
+    ${link('/', can(user, 'dashboard:view') ? 'Dashboard' : 'Home', 'dash')}
+    ${section('Orders', 'orders', ['/orders'], 'orders')}
+    ${section('Packing', 'packing', ['/packing'], 'orders')}
+    ${section('Customers', 'customers', ['/customers'], 'customers')}
+    ${section('Inventory', 'products', ['/inventory', '/products', '/inventory/ledger', '/inventory/lots', '/inventory/low-stock', '/inventory/add'], 'products')}
+    ${section('Purchases', 'purchases', ['/purchases', '/purchases/list', '/purchases/suppliers', '/purchases/expenses', '/purchases/new'], 'purchases')}
+    ${section('Courier', 'courier', ['/courier'], 'courier')}
+    ${section('Reports', 'reports', ['/reports', '/reports/pl', '/reports/orders', '/reports/courier', '/reports/products', '/reports/customers', '/reports/business', '/reports/areas'], 'reports')}
+    ${section('HRM', 'hrm', ['/hrm'], 'hrm')}
     ${link('/settings', 'Settings', 'settings', 'admin')}
-    <a href="/orders/new" class="btn sm new">+ New order</a>
+    ${(allow ? allow('/orders/new') : can(user, 'orders')) ? '<a href="/orders/new" class="btn sm new">+ New order</a>' : ''}
     <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
@@ -120,20 +125,20 @@ export function dashboardPage(d, { steadfastOn, user }) {
   if (d.pendingReturns) alerts.push(`<b>${d.pendingReturns}</b> parcel${d.pendingReturns > 1 ? 's are' : ' is'} coming back from the courier — <a href="/orders?status=pending_return">receive returns</a> when they arrive.`);
   if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
   if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
-  if (d.codDue.n && can(user, 'cod')) alerts.push(`${tk(d.codDue.amt)} COD from <b>${d.codDue.n}</b> delivered orders not yet marked received — <a href="/orders?cod=due">reconcile</a>.`);
+  if (d.codDue.n && can(user, 'courier.cod:view')) alerts.push(`${tk(d.codDue.amt)} COD from <b>${d.codDue.n}</b> delivered orders not yet marked received — <a href="/orders?cod=due">reconcile</a>.`);
   return `<h1>Dashboard</h1>
 ${alerts.map((a) => `<p class="warn">${a}</p>`).join('')}
 <div class="tiles">
   ${tile("Today", tk(d.today.amt), '/orders', `${d.today.n} orders`)}
-  ${tile('This month', tk(d.month.amt), can(user, 'reports') ? '/reports' : '/orders', `${d.month.n} orders`)}
+  ${tile('This month', tk(d.month.amt), can(user, 'reports.sales:view') ? '/reports' : '/orders', `${d.month.n} orders`)}
   ${tile('Pending', d.byStatus.pending, '/orders?status=pending', 'to confirm', d.byStatus.pending ? 'hot' : '')}
   ${tile('To pack', d.toPack, '/packing', 'confirmed, not packed', d.toPack ? 'hot' : '')}
   ${tile('Ready to ship', d.byStatus.confirmed, '/courier', 'confirmed')}
   ${tile('With courier', withCourier, '/orders?status=with_courier', `${tk(d.codWithCourier)} COD`)}
-  ${tile('Delivery success', pct(d.r30.successRate), can(user, 'reports') ? '/reports' : '/orders', 'last 30 days')}
+  ${tile('Delivery success', pct(d.r30.successRate), can(user, 'reports.sales:view') ? '/reports' : '/orders', 'last 30 days')}
 </div>
 <div class="grid2 wide-left">
-  <section class="card"><div class="row"><h2>Sales — last 14 days</h2>${can(user, 'reports') ? '<a href="/reports">Full report →</a>' : ''}</div>${barChart(d.series)}</section>
+  <section class="card"><div class="row"><h2>Sales — last 14 days</h2>${can(user, 'reports.sales:view') ? '<a href="/reports">Full report →</a>' : ''}</div>${barChart(d.series)}</section>
   <section class="card"><h2>Orders by status</h2>
     <ul class="statuslist">${STATUSES.map((s) => `<li><a href="/orders?status=${s}">${badge(s)}</a><b>${d.byStatus[s]}</b></li>`).join('')}</ul>
   </section>
@@ -254,13 +259,13 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
   <div class="actions">
-    <button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>
+    ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
     ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
 <nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
   <a href="/orders${qs({ cod: 'to_pack' })}" class="${f.cod === 'to_pack' ? 'on' : ''}">To pack</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
-  ${can(user, 'cod') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
+  ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
@@ -275,13 +280,13 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   <span class="muted" data-selected-count>0 selected</span>
   <select name="action" required>
     <option value="">Bulk action…</option>
-    <option value="confirm">Mark confirmed</option>
-    ${steadfastOn ? '<option value="send">Send to Steadfast</option>' : ''}
-    <option value="print_invoices">Print invoices</option>
+    ${can(user, 'orders.status:edit') ? '<option value="confirm">Mark confirmed</option>' : ''}
+    ${steadfastOn && can(user, 'courier.page:edit') ? '<option value="send">Send to Steadfast</option>' : ''}
+    ${can(user, 'orders.print:view') ? `<option value="print_invoices">Print invoices</option>
     <option value="print_labels">Print shipping labels</option>
-    <option value="print_picklist">Print pick list</option>
-    ${can(user, 'cod') ? '<option value="cod_received">Mark COD received</option>' : ''}
-    <option value="cancel">Cancel orders</option>
+    <option value="print_picklist">Print pick list</option>` : ''}
+    ${can(user, 'courier.cod:edit') ? '<option value="cod_received">Mark COD received</option>' : ''}
+    ${can(user, 'orders.status:edit') ? '<option value="cancel">Cancel orders</option>' : ''}
   </select>
   <button class="btn sm">Apply</button>
 </form>
@@ -406,7 +411,7 @@ ${o.status === 'pending_return' ? `<div class="return-alert"><b>↩ Parcel is co
 ${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.return_received_at)}</p>` : ''}
 ${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
   <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
-  ${can(user, 'products') ? '<a href="/products">Add stock</a> · ' : ''}${open ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
+  ${can(user, 'products') ? '<a href="/products">Add stock</a> · ' : ''}${open && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
 ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
 <div class="grid3">
   <section class="card"><h2>Customer</h2>
@@ -722,14 +727,33 @@ Content-Type: application/json
 </div></div>`;
 }
 
-// Feature access checkboxes; pre-ticked from saved perms or the role's defaults
+// Detailed access: every area → sub-options → View / Edit. Pre-ticked from saved perms or the role's defaults.
 const permsField = (role, perms) => {
   const on = parsePerms(perms) || rolePerms(role);
-  const defaults = Object.fromEntries(ROLES.map((r) => [r, rolePerms(r)]));
-  return `<fieldset class="perms" data-perms data-defaults='${esc(JSON.stringify(defaults))}' ${role === 'admin' ? 'disabled' : ''}><legend>Feature access</legend><p class="muted perm-hint">Tick what this user can open.</p>
+  const defaults = Object.fromEntries(ROLES.map((r) => [r, Object.fromEntries(rolePerms(r))]));
+  const box = (key, lvl, levels) => (levels.includes(lvl)
+    ? `<label class="pbox" title="${lvl === 'view' ? 'Can open and see' : 'Can add, change and delete'}"><input type="checkbox" name="perm" value="${key}:${lvl}" data-lvl="${lvl}" data-key="${key}" ${(lvl === 'view' ? on.has(key) : on.get(key) === 'edit') ? 'checked' : ''}><span></span></label>`
+    : '<span class="pna" title="Not needed for this option">—</span>');
+  return `<fieldset class="perms" data-perms data-defaults='${esc(JSON.stringify(defaults))}' ${role === 'admin' ? 'disabled' : ''}>
+  <legend>Access</legend>
   <input type="hidden" name="perms_set" value="1">
-  <div class="perm-grid">${FEATURES.map(([k, label, hint]) => `<label class="check perm"><input type="checkbox" name="perm" value="${k}" ${on.includes(k) ? 'checked' : ''}> <span><b>${label}</b><small class="muted">${hint}</small></span></label>`).join('')}</div>
-  <p class="muted admin-note">Admins can open everything, including settings and users.</p></fieldset>`;
+  <div class="perm-tools"><span class="muted">Tick what this user can <b>view</b> and <b>edit</b>. Edit includes view.</span>
+    <span class="perm-quick"><button type="button" class="link" data-perm-all="view">All view</button> · <button type="button" class="link" data-perm-all="edit">Everything</button> · <button type="button" class="link" data-perm-all="none">Nothing</button> · <button type="button" class="link" data-perm-all="role">Role default</button></span></div>
+  <div class="perm-matrix">
+  ${PERM_GROUPS.map((g) => `<details class="pgroup" open data-group="${g.key}"><summary><b>${esc(g.label)}</b><span class="pcount" data-count></span>
+    <span class="pg-all"><button type="button" class="link" data-group-all="view">view all</button><button type="button" class="link" data-group-all="edit">edit all</button><button type="button" class="link" data-group-all="none">none</button></span></summary>
+    <table class="ptable"><thead><tr><th>Option</th><th class="c">View</th><th class="c">Edit</th></tr></thead><tbody>
+    ${g.items.map(([key, label, hint, levels]) => `<tr><td><b>${esc(label)}</b>${hint ? `<small class="muted">${esc(hint)}</small>` : ''}</td><td class="c">${box(key, 'view', levels)}</td><td class="c">${box(key, 'edit', levels)}</td></tr>`).join('')}
+    </tbody></table></details>`).join('')}
+  </div>
+  <p class="muted admin-note">Admins can open and change everything, including settings and users.</p></fieldset>`;
+};
+// short summary for the users table
+const permSummary = (u) => {
+  const g = parsePerms(u.perms);
+  if (u.role === 'admin' || !g) return '';
+  const edits = [...g.values()].filter((l) => l === 'edit').length;
+  return `<br><small class="muted">Custom: ${g.size} of ${PERM_ITEMS.length} options${edits ? ` · ${edits} with edit` : ''}${g.has('dashboard') ? '' : ' · no dashboard'}</small>`;
 };
 
 export function usersPage({ users, edit, error, me }) {
@@ -740,7 +764,7 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <div class="grid2 wide-left">
 <section class="card flush"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Last login</th><th></th></tr></thead><tbody>
 ${users.map((u) => `<tr class="${u.active ? '' : 'muted'}"><td>${esc(u.name)}${u.id === me.id ? ' <small>(you)</small>' : ''}${u.active ? '' : ' <small>(disabled)</small>'}</td><td>${esc(u.username)}</td>
-<td>${badge(u.role)}${u.role !== 'admin' && parsePerms(u.perms) ? `<br><small class="muted">${parsePerms(u.perms).map((k) => FEATURES.find((f) => f[0] === k)[1]).join(', ') || 'no features'}</small>` : ''}</td><td><small>${u.last_login_at ? ago(u.last_login_at) : 'never'}</small></td><td><a href="/users${qs({ edit: u.id })}">Edit</a></td></tr>`).join('')}
+<td>${badge(u.role)}${permSummary(u)}</td><td><small>${u.last_login_at ? ago(u.last_login_at) : 'never'}</small></td><td><a href="/users${qs({ edit: u.id })}">Edit</a></td></tr>`).join('')}
 </tbody></table></section>
 <section class="card">${e.id ? `<h2>Edit ${esc(e.name)}</h2>
 <form method="post" action="/users/${e.id}">
@@ -876,6 +900,44 @@ export function trackPage({ order, error, invoice, phone, shop }) {
   ${result}
   ${shop.phone ? `<p class="muted center">Need help? Call <a href="tel:${esc(shop.phone)}">${esc(shop.phone)}</a></p>` : ''}
 </div>`;
+}
+
+// ---------------------------------------------------------------- welcome (users without dashboard access)
+export function welcomePage({ user, work, shortcuts, shop, tzHours }) {
+  const now = new Date(Date.now() + tzHours * 3600e3);
+  const h = now.getUTCHours();
+  const greet = h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const first = esc(String(user.name || '').split(' ')[0]);
+  const hrs = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`);
+  return `<section class="welcome" data-tz="${tzHours}">
+  <div class="wl-art" aria-hidden="true">
+    <svg viewBox="0 0 400 400" class="wl-svg">
+      <defs>
+        <radialGradient id="wlg" cx="50%" cy="45%" r="55%"><stop offset="0" stop-color="#9fdcb5"/><stop offset=".6" stop-color="#4aa872"/><stop offset="1" stop-color="#2f7d4f"/></radialGradient>
+        <linearGradient id="wlr" x1="0" x2="1"><stop offset="0" stop-color="#4aa872" stop-opacity="0"/><stop offset="1" stop-color="#4aa872"/></linearGradient>
+      </defs>
+      <circle class="wl-halo" cx="200" cy="200" r="150"/>
+      <g class="wl-orbit o1"><circle cx="200" cy="200" r="120" class="wl-ring"/><circle cx="320" cy="200" r="7" class="wl-dot"/></g>
+      <g class="wl-orbit o2"><circle cx="200" cy="200" r="92" class="wl-ring dash"/><circle cx="200" cy="108" r="5" class="wl-dot b"/></g>
+      <g class="wl-orbit o3"><circle cx="200" cy="200" r="150" class="wl-ring faint"/><rect x="343" y="193" width="14" height="14" rx="4" class="wl-dot c"/></g>
+      <path class="wl-sweep" d="M200 200 L200 80 A120 120 0 0 1 304 140 Z" fill="url(#wlr)"/>
+      <circle class="wl-core" cx="200" cy="200" r="62" fill="url(#wlg)"/>
+      <g class="wl-box"><path d="M178 196 l22-11 22 11-22 11z" fill="#fff" opacity=".95"/><path d="M178 196 v24 l22 11 v-24z" fill="#e8f5ec"/><path d="M222 196 v24 l-22 11 v-24z" fill="#cfe9d8"/></g>
+      ${[0, 1, 2, 3, 4, 5].map((i) => `<circle class="wl-spark" style="--i:${i}" cx="${200 + Math.round(170 * Math.cos(i * 1.05))}" cy="${200 + Math.round(170 * Math.sin(i * 1.05))}" r="3"/>`).join('')}
+    </svg>
+  </div>
+  <div class="wl-text">
+    <p class="wl-hello">${greet}, <b>${first}</b> 👋</p>
+    <h1 class="wl-clock" data-clock>${String(h).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}</h1>
+    <p class="muted wl-date" data-date>${now.toISOString().slice(0, 10)}</p>
+    <div class="wl-stats">
+      <div class="wl-stat"><span>Started work today</span><strong>${work.start ? esc(work.start) : '—'}</strong>${work.start ? '' : '<small>starts with your first click</small>'}</div>
+      <div class="wl-stat"><span>Active time</span><strong>${hrs(work.active || 0)}</strong><small>${work.sessions || 0} session${work.sessions === 1 ? '' : 's'}</small></div>
+      <div class="wl-stat"><span>Last active</span><strong>${work.last ? esc(work.last) : '—'}</strong></div>
+    </div>
+    ${shortcuts.length ? `<div class="wl-links">${shortcuts.map(([href, ic, t], i) => `<a href="${href}" style="--i:${i}"><span>${ic}</span>${esc(t)}</a>`).join('')}</div>` : '<p class="muted">You don’t have access to any pages yet. Ask an admin.</p>'}
+  </div>
+</section>`;
 }
 
 export const notFoundPage = () => '<div class="card empty-state"><h1>Not found</h1><p><a href="/">Back to the dashboard</a></p></div>';
