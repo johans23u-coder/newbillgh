@@ -536,7 +536,7 @@ export function createRepo(db, opts) {
         return p;
       });
     },
-    /** Make every hidden (not deleted) product available for new orders. */
+    /** Every product that isn't deleted is available for new orders (there is no 'hidden' option). */
     showHiddenProducts() { return Number(q('UPDATE products SET active = 1 WHERE active = 0 AND deleted_at IS NULL').run().changes); },
     restoreProduct(id, user = null) {
       return tx(db, () => {

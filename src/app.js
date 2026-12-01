@@ -69,6 +69,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   const repo = createRepo(db, { settings: S, tz });
   for (const p of repo.listProducts()) repo.refreshCost(p.id); // cost price follows FIFO from the start
+  repo.showHiddenProducts(); // there is no 'hidden' any more: every product that isn't deleted is for sale
 
   // Courier settings: values saved on the Courier page override .env
   const sfConfig = () => {
@@ -608,12 +609,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const search = (sp.get('q') || '').trim();
     const sort = sp.get('sort') || '';
-    const filter = ['active', 'hidden', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
+    const filter = ['low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const low = S().lowStock;
     const live = repo.listProducts({ search, sort });
-    const isLow = (p) => p.active && p.stock > 0 && p.stock <= (p.reorder_level ?? low);
-    const tests = { '': () => true, active: (p) => p.active, hidden: (p) => !p.active, low: isLow, out: (p) => p.active && p.stock <= 0 };
+    const isLow = (p) => p.stock > 0 && p.stock <= (p.reorder_level ?? low);
+    const tests = { '': () => true, low: isLow, out: (p) => p.stock <= 0 };
     const deleted = repo.listProducts({ search, sort, deleted: true });
     const list = filter === 'deleted' ? deleted : live.filter(tests[filter]);
     const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', live.filter(t).length]));
@@ -641,12 +642,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const existing = values.id ? repo.getProduct(Number(values.id)) : null;
       if (values.id && (!existing || existing.deleted_at)) throw new UserError('Product not found');
       values.stock = existing ? existing.stock : 0;
-      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: b.get('active') === '1' }, req.user);
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: true }, req.user); // every product that isn't deleted is for sale
       redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       const ex = values.id ? repo.getProduct(Number(values.id)) : null;
-      page(req, res, 'Products', productsView(req, { edit: { ...values, stock: ex?.stock ?? 0, active: b.get('active') === '1' }, error: e.message, openForm: true }), { status: 400, active: 'products' });
+      page(req, res, 'Products', productsView(req, { edit: { ...values, stock: ex?.stock ?? 0, active: 1 }, error: e.message, openForm: true }), { status: 400, active: 'products' });
     }
   }, { perm: 'inventory.products:edit' });
 
@@ -664,10 +665,6 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const p = repo.deleteProduct(id, req.user);
       redirect(res, back(req, '/products'), { type: 'ok', text: `Deleted “${p.name}”. Its orders and history are kept — find it under Deleted to restore.` });
     });
-  }, { perm: 'inventory.products:edit' });
-  on('POST', '/products/show-hidden', async (req, res) => {
-    const n = repo.showHiddenProducts(req.user);
-    redirect(res, '/products', { type: 'ok', text: `${n} product${n === 1 ? ' is' : 's are'} now available for new orders` });
   }, { perm: 'inventory.products:edit' });
   on('POST', '/products/:id/restore', async (req, res, { id }) => {
     await attempt(res, back(req, '/products?filter=deleted'), () => {

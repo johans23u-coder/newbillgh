@@ -218,7 +218,7 @@ describe('products page: paging, delete with history, no manual stock', () => {
     h = await admin.text('/products?filter=out');
     assert.equal(rows(h), 3);
     assert.match(h, /Out of stock <span>3<\/span>/);
-    assert.match(h, /Hidden <span>1<\/span>/);
+    assert.ok(!h.includes('>Hidden <') && !h.includes('Available for new orders'), 'no hidden filter / option');
     // no stock adjust anywhere on the page; add form has no stock input
     assert.ok(!h.includes('name="delta"') && !h.includes('name="stock"'));
     assert.match(await admin.text('/products?new=1'), /class="drawer open"/);
@@ -263,7 +263,7 @@ describe('products page: paging, delete with history, no manual stock', () => {
   });
 });
 
-describe('new order search with hidden products', () => {
+describe('every product is for sale (no "available for new orders" option)', () => {
   let mock; let app; let admin;
   before(async () => {
     mock = await startMock();
@@ -273,24 +273,24 @@ describe('new order search with hidden products', () => {
   });
   after(() => { app.server.close(); mock.server.close(); });
 
-  test('hidden products appear in search (flagged, not addable); one click makes them all available', async () => {
-    const H = app.repo.saveProduct({ name: 'Hidden Serum', sku: 'HS1', price: 500, stock: 3, active: 0 });
-    const A = app.repo.saveProduct({ name: 'Shown Serum', sku: 'SS1', price: 400, stock: 3, active: 1 });
-    const D = app.repo.saveProduct({ name: 'Gone Serum', sku: 'GS1', price: 400, stock: 0, active: 1 });
+  test('no option on the forms; saved products are always available; hidden ones become available on start', async () => {
+    assert.ok(!(await admin.text('/products?new=1')).includes('Available for new orders'));
+    assert.ok(!(await admin.text('/inventory/add')).includes('Available for new orders'));
+    await admin.post('/products', { name: 'Always On', sku: 'AO1', price: 100 }); // no active field sent
+    const p = app.repo.getProductBySku('AO1');
+    assert.equal(p.active, 1);
+    await admin.post('/products', { id: p.id, name: 'Always On', sku: 'AO1', price: 120 });
+    assert.equal(app.repo.getProduct(p.id).active, 1);
+    const cat = JSON.parse((await admin.text('/orders/new')).match(/id="catalog">([^]*?)<\/script>/)[1]);
+    assert.ok(cat.some((x) => x.id === p.id));
+    // older hidden products are switched on when the app starts; deleted ones stay out
+    app.repo.showHiddenProducts();
+    const H = app.repo.saveProduct({ name: 'Was Hidden', sku: 'WH1', price: 1, stock: 0, active: 0 });
+    const D = app.repo.saveProduct({ name: 'Was Deleted', sku: 'WD1', price: 1, stock: 0, active: 1 });
     app.repo.deleteProduct(D);
-    const cat = (h) => JSON.parse(h.match(/id="catalog">([^]*?)<\/script>/)[1]);
-    let c = cat(await admin.text('/orders/new'));
-    assert.equal(c.find((p) => p.id === H).off, 1);
-    assert.equal(c.find((p) => p.id === A).off, 0);
-    assert.ok(!c.some((p) => p.id === D), 'deleted products never show');
-    const hid = await admin.text('/products?filter=hidden');
-    assert.match(hid, /Make all available/);
-    await admin.post('/products/show-hidden');
-    assert.match(admin.flash().text, /now available for new orders/);
+    app.repo.showHiddenProducts();
     assert.equal(app.repo.getProduct(H).active, 1);
-    assert.equal(app.repo.getProduct(D).active, 0, 'deleted stay deleted');
-    c = cat(await admin.text('/orders/new'));
-    assert.equal(c.find((p) => p.id === H).off, 0);
+    assert.equal(app.repo.getProduct(D).active, 0);
     // versioned assets load
     const js = (await admin.text('/orders/new')).match(/\/public\/app\.js\?v=[a-z0-9]+/)[0];
     assert.equal((await admin.get(js)).status, 200);

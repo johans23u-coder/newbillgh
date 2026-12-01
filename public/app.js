@@ -84,9 +84,9 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   };
   function search() {
     const words = norm(sInput.value).split(/\s+/).filter(Boolean);
-    if (!words.length) { sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
+    if (words.join('').length < 2) { /* results start after 2 letters */ sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
     hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
-      .sort((a, b) => a.off - b.off || (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
+      .sort((a, b) => (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
       .slice(0, 12);
     active = 0;
     sList.innerHTML = hits.length ? hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''} ${p.off ? 'off' : ''}" ${p.off ? 'aria-disabled="true" title="Hidden product — make it available in Inventory → Products"' : ''} style="--i:${i}">
@@ -730,4 +730,36 @@ $$('[data-perms]').forEach((fs) => {
   document.querySelector('[data-drawer-open]')?.addEventListener('click', (e) => { if (d.querySelector('input[name="id"]')) return; e.preventDefault(); open(); });
   d.querySelectorAll('[data-drawer-close]').forEach((a) => a.addEventListener('click', close));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !d.hidden) { const a = d.querySelector('[data-drawer-close]'); if (d.querySelector('input[name="id"]') || d.querySelector('.error')) location.href = a.href; else close(); } });
+})();
+
+// ---------- products: search updates the list by itself after 2 letters ----------
+(() => {
+  const input = document.querySelector('input[data-live-search]');
+  const box = document.querySelector('[data-live-results]');
+  if (!input || !box) return;
+  let timer; let last = input.value.trim(); let ctrl;
+  const run = async () => {
+    const q = input.value.trim();
+    if (q === last || (q.length > 0 && q.length < 2)) return; // wait for 2 letters (empty = show all again)
+    last = q;
+    const url = new URL(location.href);
+    if (q) url.searchParams.set('q', q); else url.searchParams.delete('q');
+    url.searchParams.delete('page');
+    ctrl?.abort(); ctrl = new AbortController();
+    box.classList.add('loading');
+    try {
+      const html = await (await fetch(url, { signal: ctrl.signal, headers: { Accept: 'text/html' } })).text();
+      const fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-live-results]');
+      if (!fresh) return;
+      const caret = input.selectionStart;
+      // swap everything except the search box itself so typing isn't interrupted
+      [...box.children].forEach((el) => { if (!el.contains(input)) el.remove(); });
+      [...fresh.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) box.appendChild(document.importNode(el, true)); });
+      const toolbar = box.querySelector('.ptoolbar');
+      if (toolbar) box.prepend(toolbar);
+      input.focus(); input.setSelectionRange(caret, caret);
+      history.replaceState(null, '', url);
+    } catch { /* aborted by the next keystroke */ } finally { box.classList.remove('loading'); }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
 })();
