@@ -190,3 +190,109 @@ describe('FIFO cost price', () => {
     assert.match(await admin.text('/purchases/new'), /first in, first out/);
   });
 });
+
+describe('products page: paging, delete with history, no manual stock', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('10/20/50/100 per page with pager; filters with counts', async () => {
+    for (let i = 1; i <= 25; i++) app.repo.saveProduct({ name: `Pager ${String(i).padStart(2, '0')}`, sku: `PG${i}`, price: 100 + i, cost: 50, stock: i <= 3 ? 0 : i, active: i === 25 ? 0 : 1 });
+    const rows = (h) => (h.match(/<tr class="[^"]*" style="--i:/g) || []).length;
+    let h = await admin.text('/products?per=10');
+    assert.equal(rows(h), 10);
+    assert.match(h, /Showing <b>1–10<\/b> of <b>25<\/b>/);
+    assert.match(h, /<option selected>10<\/option>/);
+    assert.match(h, /href="\/products\?per=10&amp;page=3"|href="\/products\?per=10&page=3"/);
+    h = await admin.text('/products?per=10&page=3');
+    assert.equal(rows(h), 5);
+    assert.match(h, /Showing <b>21–25<\/b> of <b>25<\/b>/);
+    assert.equal(rows(await admin.text('/products')), 20, 'default 20');
+    assert.equal(rows(await admin.text('/products?per=50')), 25);
+    assert.equal(rows(await admin.text('/products?per=7')), 20, 'only 10/20/50/100');
+    h = await admin.text('/products?filter=out');
+    assert.equal(rows(h), 3);
+    assert.match(h, /Out of stock <span>3<\/span>/);
+    assert.match(h, /Hidden <span>1<\/span>/);
+    // no stock adjust anywhere on the page; add form has no stock input
+    assert.ok(!h.includes('name="delta"') && !h.includes('name="stock"'));
+    assert.match(await admin.text('/products?new=1'), /class="drawer open"/);
+    assert.ok(!(await admin.text('/inventory/add')).includes('name="stock"'));
+  });
+
+  test('delete keeps history, hides the product, can be restored; blocked while in open orders', async () => {
+    const P = app.repo.saveProduct({ name: 'Old Candle', sku: 'OC1', price: 300, cost: 100, stock: 6, active: 1 });
+    const id = await makeOrder(admin, [[P, 2]], { status: 'confirmed' });
+    // in an open order → blocked
+    await admin.post(`/products/${P}/delete`);
+    assert.match(admin.flash().text, /in open orders/);
+    assert.equal(app.repo.getProduct(P).deleted_at, null);
+    app.repo.setStatus(id, 'delivered', { force: true });
+    await admin.post(`/products/${P}/delete`);
+    assert.match(admin.flash().text, /Deleted “Old Candle”/);
+    const p = app.repo.getProduct(P);
+    assert.ok(p.deleted_at); assert.equal(p.deleted_by, 'Admin'); assert.equal(p.active, 0);
+    // history kept
+    assert.equal(app.repo.getOrder(id).items[0].name, 'Old Candle');
+    const moves = app.repo.stockMoves({ productId: P }).rows.map((m) => m.reason);
+    assert.equal(moves[0], 'Product deleted');
+    assert.ok(moves.includes('Order confirmed') || moves.some((m) => m.startsWith('Order')));
+    assert.match(await admin.text(`/inventory/ledger?product=${P}`), /Product deleted/);
+    // hidden from products, order search and purchases; shown under Deleted
+    assert.ok(!(await admin.text('/products?per=100')).includes('Old Candle'));
+    assert.ok(!(await admin.text('/orders/new')).includes('Old Candle'));
+    assert.ok(!(await admin.text('/purchases/new')).includes('Old Candle'));
+    const del = await admin.text('/products?filter=deleted');
+    assert.match(del, /Old Candle[^]*?Deleted \d{4}-\d\d-\d\d by Admin/);
+    assert.match(del, new RegExp(`action="/products/${P}/restore"`));
+    // can't be ordered; SKU reuse points to restore
+    assert.equal((await admin.post('/orders', new URLSearchParams([['customer_name', 'X'], ['customer_phone', '01711112222'], ['customer_address', 'Dhaka road 5'], ['product_id', String(P)], ['qty', '1']]))).status, 400);
+    const r = await admin.post('/products', { name: 'New Candle', sku: 'oc1', price: 1, active: '1' });
+    assert.equal(r.status, 400); assert.match(await r.text(), /deleted product “Old Candle” — restore it/);
+    // restore
+    await admin.post(`/products/${P}/restore`);
+    assert.equal(app.repo.getProduct(P).deleted_at, null);
+    assert.equal(app.repo.getProduct(P).active, 1);
+    assert.match(await admin.text('/products?per=100'), /Old Candle/);
+    assert.equal(app.repo.stockMoves({ productId: P }).rows[0].reason, 'Product restored');
+  });
+});
+
+describe('new order search with hidden products', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('hidden products appear in search (flagged, not addable); one click makes them all available', async () => {
+    const H = app.repo.saveProduct({ name: 'Hidden Serum', sku: 'HS1', price: 500, stock: 3, active: 0 });
+    const A = app.repo.saveProduct({ name: 'Shown Serum', sku: 'SS1', price: 400, stock: 3, active: 1 });
+    const D = app.repo.saveProduct({ name: 'Gone Serum', sku: 'GS1', price: 400, stock: 0, active: 1 });
+    app.repo.deleteProduct(D);
+    const cat = (h) => JSON.parse(h.match(/id="catalog">([^]*?)<\/script>/)[1]);
+    let c = cat(await admin.text('/orders/new'));
+    assert.equal(c.find((p) => p.id === H).off, 1);
+    assert.equal(c.find((p) => p.id === A).off, 0);
+    assert.ok(!c.some((p) => p.id === D), 'deleted products never show');
+    const hid = await admin.text('/products?filter=hidden');
+    assert.match(hid, /Make all available/);
+    await admin.post('/products/show-hidden');
+    assert.match(admin.flash().text, /now available for new orders/);
+    assert.equal(app.repo.getProduct(H).active, 1);
+    assert.equal(app.repo.getProduct(D).active, 0, 'deleted stay deleted');
+    c = cat(await admin.text('/orders/new'));
+    assert.equal(c.find((p) => p.id === H).off, 0);
+    // versioned assets load
+    const js = (await admin.text('/orders/new')).match(/\/public\/app\.js\?v=[a-z0-9]+/)[0];
+    assert.equal((await admin.get(js)).status, 200);
+  });
+});

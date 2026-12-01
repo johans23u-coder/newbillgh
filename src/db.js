@@ -180,6 +180,8 @@ const MIGRATIONS = [
   ['products', 'image_url', 'TEXT'],
   ['users', 'perms', 'TEXT'],
   ['products', 'untracked_cost', 'INTEGER'],
+  ['products', 'deleted_at', 'TEXT'],
+  ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
   ['orders', 'cod_collected', 'INTEGER'],
@@ -346,6 +348,7 @@ export function createRepo(db, opts) {
       else if (i.sku) p = repo.getProductBySku(String(i.sku));
       else continue;
       if (!p) throw new UserError(`Product ${i.sku ? `SKU "${i.sku}"` : `#${i.product_id}`} not found`);
+      if (p.deleted_at) throw new UserError(`${p.name} was deleted — restore it in Inventory → Products → Deleted to sell it again`);
       const prev = merged.get(p.id);
       merged.set(p.id, { p, qty: (prev?.qty || 0) + qty });
     }
@@ -506,9 +509,11 @@ export function createRepo(db, opts) {
 
   const repo = {
     // ================= products =================
-    listProducts({ includeInactive = true, search = '', sort = '' } = {}) {
+    listProducts({ includeInactive = true, search = '', sort = '', deleted = false } = {}) {
       const where = [];
       const args = [];
+      // deleted: false = live products only (default), true = only deleted ones, 'all' = both
+      if (deleted === true) where.push('deleted_at IS NOT NULL'); else if (deleted !== 'all') where.push('deleted_at IS NULL');
       if (!includeInactive) where.push('active = 1');
       if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
       return q(`SELECT p.*, COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
@@ -516,6 +521,33 @@ export function createRepo(db, opts) {
         FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${PRODUCT_SORTS[sort] || 'active DESC, category, name'}`).all(...args);
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
+    /** Delete = hide everywhere; orders, stock ledger, lots and purchases keep their history. Can be restored. */
+    deleteProduct(id, user = null) {
+      return tx(db, () => {
+        const p = q('SELECT * FROM products WHERE id = ?').get(id);
+        if (!p) throw new UserError('Product not found');
+        if (p.deleted_at) throw new UserError(`${p.name} is already deleted`);
+        const open = q(`SELECT o.invoice_no FROM order_items i JOIN orders o ON o.id = i.order_id
+          WHERE i.product_id = ? AND o.status IN ('pending','confirmed','shipped','in_transit','on_hold','pending_return') GROUP BY o.id ORDER BY o.id LIMIT 5`).all(id);
+        if (open.length) throw new UserError(`Can’t delete ${p.name}: it’s in open orders (${open.map((o) => o.invoice_no).join(', ')}). Finish or cancel them first.`);
+        q("UPDATE products SET deleted_at = datetime('now'), deleted_by = ?, active = 0 WHERE id = ?").run(user?.name || null, id);
+        q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,0,?,?,?,?,?,?)')
+          .run(id, p.stock, 'Product deleted', 'product', id, p.stock ? `${p.stock} still in stock` : null, user?.name || null);
+        return p;
+      });
+    },
+    /** Make every hidden (not deleted) product available for new orders. */
+    showHiddenProducts() { return Number(q('UPDATE products SET active = 1 WHERE active = 0 AND deleted_at IS NULL').run().changes); },
+    restoreProduct(id, user = null) {
+      return tx(db, () => {
+        const p = q('SELECT * FROM products WHERE id = ?').get(id);
+        if (!p?.deleted_at) throw new UserError('Product not found in deleted products');
+        q('UPDATE products SET deleted_at = NULL, deleted_by = NULL, active = 1 WHERE id = ?').run(id);
+        q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,0,?,?,?,?,?,?)')
+          .run(id, p.stock, 'Product restored', 'product', id, null, user?.name || null);
+        return p;
+      });
+    },
     getProductBySku(sku) { return q('SELECT * FROM products WHERE sku = ? COLLATE NOCASE').get(sku); },
     saveProduct({ id, name, sku, price, cost, stock, category, active, image_url, reorder_level }, user = null) {
       name = String(name || '').trim();
@@ -529,7 +561,8 @@ export function createRepo(db, opts) {
       image_url = String(image_url || '').trim() || null;
       if (image_url && !/^https:\/\/\S+$/.test(image_url) && !/^\/uploads\/[\w.-]+$/.test(image_url)) throw new UserError('Image URL must start with https://');
       if (sku) {
-        const clash = q('SELECT id FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
+        const clash = q('SELECT id, name, deleted_at FROM products WHERE sku = ? COLLATE NOCASE AND id != ?').get(sku, id || 0);
+        if (clash?.deleted_at) throw new UserError(`SKU ${sku} belongs to the deleted product “${clash.name}” — restore it instead (Products → Deleted)`);
         if (clash) throw new UserError(`SKU "${sku}" is already used by another product`);
       }
       try {
