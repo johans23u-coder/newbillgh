@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const row = (p) => {
       const v = agentView(p);
       const hasDisc = p.discount_price > 0 && p.discount_price < p.price;
-      return `<tr class="${p.stock_out ? 'row-so' : ''}">
+      return `<tr class="${p.stock_out ? 'row-so' : ''}" data-pid="${p.id}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
     <div class="pinfo"><b class="pname">${esc(p.name)}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}</span></div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
