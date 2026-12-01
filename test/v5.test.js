@@ -399,17 +399,13 @@ describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', 
     assert.equal((await fetch(`${app.base}/prices`)).status, 200);
   });
 
-  test('on gh.etechs.net only the price list is reachable', async () => {
-    let r = await rawGet('/', { Host: 'gh.etechs.net' });
-    assert.equal(r.status, 303); assert.equal(r.headers.location, '/prices');
-    r = await rawGet('/login', { Host: 'gh.etechs.net' });
-    assert.equal(r.headers.location, '/prices', 'billing login not reachable on the agent domain');
-    r = await rawGet('/settings', { Host: 'gh.etechs.net' });
-    assert.equal(r.headers.location, '/prices');
+  test('billing keeps working on the same domain as the price list (e.g. gh.etechs.net)', async () => {
+    let r = await rawGet('/login', { Host: 'gh.etechs.net' });
+    assert.equal(r.status, 200, 'billing login reachable');
+    assert.ok(!r.body.includes('action="/prices/login"'));
+    r = await rawGet('/', { Host: 'gh.etechs.net' });
+    assert.equal(r.headers.location, '/login', 'billing pages ask for the billing login, not the price list');
     r = await rawGet('/prices', { Host: 'gh.etechs.net' });
     assert.equal(r.status, 200); assert.match(r.body, /action="\/prices\/login"/);
-    assert.equal((await rawGet('/public/style.css', { Host: 'gh.etechs.net' })).status, 200);
-    // billing domain unaffected
-    assert.equal((await rawGet('/login')).status, 200);
   });
 });
