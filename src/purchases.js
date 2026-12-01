@@ -102,11 +102,8 @@ export function install(ctx) {
         const at = `${date} ${new Date().toISOString().slice(11, 19)}`;
         for (const { p, qty, cost, lot_no, expiry } of lines) {
           const itemId = Number(q('INSERT INTO purchase_items (purchase_id, product_id, name, qty, cost, lot_no, expiry) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, qty, cost, lot_no || null, expiry || null).lastInsertRowid);
-          const fresh = repo.getProduct(p.id);
-          const landed = Math.round(cost * factor);
-          const oldUnits = Math.max(0, fresh.stock);
-          const avg = oldUnits + qty ? Math.round((oldUnits * (fresh.cost || landed) + qty * landed) / (oldUnits + qty)) : landed;
-          q('UPDATE products SET cost = ? WHERE id = ?').run(avg, p.id);
+          const landed = Math.round(cost * factor); // product cost follows FIFO (see repo.fifoCost), not an average
+          repo.refreshCost(p.id); // freeze the cost of older stock without a lot before this purchase arrives
           repo.moveStock(p.id, qty, 'Purchase received', { refType: 'purchase', refId: id, note: lot_no ? `${ref} · Lot ${lot_no}` : ref, user });
           repo.addLot({ product_id: p.id, lot_no, expiry, supplier_id: supplierId, purchase_id: id, purchase_item_id: itemId, qty, cost: landed, received_at: at });
         }
@@ -257,7 +254,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
     <td><input type="number" name="qty" min="1" value="1"></td>
     <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <button type="button" class="btn ghost sm" id="p-add">+ Add product</button>
-  <p class="muted">Stock goes up as soon as you save. Product cost updates to the weighted average, including shipping and discount. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
+  <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
 </section></div>
 <div><section class="card sticky"><h2>Payment</h2>
   <div class="grid2"><label>Discount <input type="number" name="discount" min="0" value="${esc(v.discount ?? 0)}"></label><label>Shipping / carriage <input type="number" name="shipping" min="0" value="${esc(v.shipping ?? 0)}"></label></div>

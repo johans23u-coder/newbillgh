@@ -179,6 +179,7 @@ const MIGRATIONS = [
   ['orders', 'printed_at', 'TEXT'],
   ['products', 'image_url', 'TEXT'],
   ['users', 'perms', 'TEXT'],
+  ['products', 'untracked_cost', 'INTEGER'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
   ['orders', 'cod_collected', 'INTEGER'],
@@ -408,12 +409,40 @@ export function createRepo(db, opts) {
     }
     return plan;
   }
-  /** Take units for an order line from lots, first in first out. Call before the stock leaves. */
+  // ---------------- FIFO cost ----------------
+  // Cost of stock without a lot (older stock): frozen the first time lots change the product's cost.
+  const untrackedCost = (p) => (p.untracked_cost ?? p.cost ?? 0);
+  /** FIFO cost price = cost of the units that will be sold next: older stock without a lot first, then the oldest lot.
+   *  With no stock left it is the latest purchase cost, so a new purchase sets the cost when the shelf is empty. */
+  function fifoCost(productId) {
+    const p = q('SELECT stock, cost, untracked_cost FROM products WHERE id = ?').get(productId);
+    if (!p) return 0;
+    if (Math.max(0, p.stock) - lotsLeft(productId) > 0) return untrackedCost(p);
+    const head = fifoLots(productId)[0];
+    if (head) return head.cost;
+    const latest = q('SELECT cost FROM lots WHERE product_id = ? ORDER BY received_at DESC, id DESC LIMIT 1').get(productId);
+    return latest ? latest.cost : p.cost;
+  }
+  /** Keep products.cost on the FIFO cost. */
+  function refreshCost(productId) {
+    const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(productId);
+    if (!p) return;
+    if (p.untracked_cost === null || p.untracked_cost === undefined) q('UPDATE products SET untracked_cost = cost WHERE id = ?').run(productId);
+    const c = fifoCost(productId);
+    if (c !== p.cost) q('UPDATE products SET cost = ? WHERE id = ?').run(c, productId);
+  }
+  /** Take units for an order line from lots, first in first out, and cost the line from the same lots. Call before the stock leaves. */
   function allocateLots(orderId, itemId, productId, qty) {
-    for (const { lot, n } of planLots(productId, qty)) {
+    const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(productId);
+    const plan = planLots(productId, qty);
+    const fromLots = plan.reduce((a, x) => a + x.n, 0);
+    let total = (qty - fromLots) * untrackedCost(p || {}); // older stock without a lot is sold first
+    for (const { lot, n } of plan) {
       q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(n, lot.id);
       q('INSERT INTO lot_allocations (lot_id, order_id, order_item_id, qty) VALUES (?,?,?,?)').run(lot.id, orderId, itemId, n);
+      total += n * lot.cost;
     }
+    if (qty > 0) q('UPDATE order_items SET cost = ? WHERE id = ?').run(Math.round(total / qty), itemId);
   }
   /** Units of an order line coming back (cancel, edit, return): put them back into the lots they came from, newest lot first. */
   function releaseLots(itemId, qty) {
@@ -453,6 +482,7 @@ export function createRepo(db, opts) {
     const { stock } = q('SELECT stock FROM products WHERE id = ?').get(productId) || { stock: 0 };
     q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
       .run(productId, delta, stock, reason, refType, refId, note, user?.name || (typeof user === 'string' ? user : null));
+    refreshCost(productId);
   }
 
   /** Put back (+1) or take out (-1) the units an order holds (ordered minus already returned). */
@@ -506,7 +536,9 @@ export function createRepo(db, opts) {
         const rl = reorder_level === undefined || reorder_level === null || reorder_level === '' ? null : Math.max(0, toInt(reorder_level));
         if (id) {
           const old = q('SELECT stock FROM products WHERE id = ?').get(id);
+          const before = q('SELECT cost FROM products WHERE id = ?').get(id);
           q('UPDATE products SET name=?, sku=?, price=?, cost=?, category=?, active=?, image_url=?, reorder_level=? WHERE id=?').run(name, sku, price, cost, category, active, image_url, rl, id);
+          if (before && before.cost !== cost) q('UPDATE products SET untracked_cost = ? WHERE id = ?').run(cost, id); // a typed cost is the cost of stock without a lot
           if (old && old.stock !== stock) moveStock(Number(id), stock - old.stock, 'Stock count corrected', { refType: 'product', refId: Number(id), user });
           return Number(id);
         }
@@ -965,11 +997,14 @@ export function createRepo(db, opts) {
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
-    planLots,
+    planLots, fifoCost, refreshCost,
     /** Add a lot for stock that just came in (purchase line). */
     addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
-      return Number(q('INSERT INTO lots (product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty_in, qty_left, cost, received_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, datetime(\'now\')))')
+      refreshCost(product_id); // freezes the cost of older stock before this lot counts
+      const lotId = Number(q('INSERT INTO lots (product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty_in, qty_left, cost, received_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, datetime(\'now\')))')
         .run(product_id, String(lot_no || '').trim().slice(0, 60) || null, isDate(expiry) ? expiry : null, supplier_id || null, purchase_id || null, purchase_item_id || null, qty, qty, cost || 0, received_at || null).lastInsertRowid);
+      refreshCost(product_id);
+      return lotId;
     },
     lotsForProduct(productId) {
       return q(`SELECT l.*, (SELECT COALESCE(SUM(qty),0) FROM lot_allocations WHERE lot_id = l.id) AS sold FROM lots l WHERE product_id = ? ORDER BY received_at, id`).all(productId);
