@@ -1,5 +1,6 @@
 // Inventory: dashboard, add products (form + CSV import), stock ledger, low-stock alerts.
-import { esc, tk, fmtDate, ago, qs, initials, inventoryTabs } from './views.js';
+import { esc, tk, fmtDate, ago, qs, initials, inventoryTabs, productSourceTable } from './views.js';
+import { normalizePhone } from './db.js';
 import * as C from './charts.js';
 
 export function install(ctx) {
@@ -194,12 +195,22 @@ ${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...
     const sp = req.url_.searchParams;
     const pid = Number(sp.get('product')) || null;
     const lotId = Number(sp.get('lot')) || null;
+    const orderQ = (sp.get('order') || '').trim().slice(0, 40);
     const prods = repo.listProducts({ deleted: 'all' });
     const supName = new Map((ctx.purchases?.suppliers({ includeInactive: true }) || []).map((s) => [s.id, s.name]));
     const soon = q(`SELECT l.*, p.name FROM lots l JOIN products p ON p.id = l.product_id WHERE l.qty_left > 0 AND l.expiry IS NOT NULL AND l.expiry <= date(?, '+30 days') ORDER BY l.expiry`).all(today());
     let body = `${inventoryTabs('lots')}
 <form class="filters" method="get"><select name="product" data-autosubmit><option value="">Choose a product to see its log…</option>${prods.map((p) => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</select><button class="btn ghost">Show</button>${pid ? '<a href="/inventory/lots">All lots</a>' : ''}</form>
-<p class="muted">Every purchase line is a lot. Orders take stock from the oldest lot first (first in, first out). Stock from before lots were used (opening stock, manual adjustments) counts as the oldest.</p>`;
+<p class="muted">Every purchase line is a lot. Orders take stock from the oldest lot first (first in, first out). Stock from before lots were used (opening stock, manual adjustments) counts as the oldest.</p>
+<form class="filters order-trace-form" method="get" id="order-trace"><label class="grow">🔎 Order product log — which supplier and batch did the customer get?
+  <input name="order" value="${esc(orderQ)}" placeholder="Invoice number (e.g. GH00012) or customer phone" autocomplete="off"></label><button class="btn ghost">Find order</button>${orderQ ? '<a href="/inventory/lots">Clear</a>' : ''}</form>`;
+    if (orderQ) {
+      const phone = normalizePhone(orderQ);
+      const orders = q(`SELECT id FROM orders WHERE invoice_no = ? COLLATE NOCASE ${phone ? 'OR customer_phone = ?' : ''} ORDER BY id DESC LIMIT 20`).all(...(phone ? [orderQ, phone] : [orderQ])).map((r) => repo.getOrder(r.id));
+      body += orders.length ? orders.map((o) => `<section class="card flush trace-card"><div class="row pad"><h2><a href="/orders/${o.id}">${esc(o.invoice_no)}</a> <small class="muted">${esc(o.customer_name)} · ${esc(o.customer_phone)} · ${fmtDate(o.created_at)}</small></h2><span class="badge s-${esc(o.status)}">${esc(String(o.status).replace(/_/g, ' '))}</span></div>
+${productSourceTable(o, repo.orderTrace(o.id))}</section>`).join('') : `<p class="warn">No order found for “${esc(orderQ)}”. Use the full invoice number or the customer’s phone.</p>`;
+      return page(req, res, 'Lots & expiry', body, { active: 'products' });
+    }
     if (!pid) {
       const lots = q(`SELECT l.*, p.name, p.sku, (SELECT COALESCE(SUM(qty),0) FROM lot_allocations WHERE lot_id = l.id) AS sold FROM lots l JOIN products p ON p.id = l.product_id ORDER BY l.received_at DESC, l.id DESC LIMIT 300`).all();
       body += `${soon.length ? `<section class="card warn-card"><h2>⚠ Expired or expiring within 30 days</h2><table><thead><tr><th>Product</th><th>Lot</th><th>Expiry</th><th class="r">Left</th></tr></thead><tbody>

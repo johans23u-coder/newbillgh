@@ -912,3 +912,6 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .rk-low { background: var(--ok-soft); color: var(--ok); } .rk-medium { background: var(--warn-soft); color: var(--warn); } .rk-high { background: var(--danger-soft); color: var(--danger); } .rk-new { background: #eef2f7; color: #4a5a6b; }
 .adjust-form { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 6px; }
 .adjust-form h3 { margin: 0 0 4px; font-size: 1rem; }
+.source-table { width: 100%; } .source-table td { vertical-align: top; }
+.order-trace-form { align-items: flex-end; } .order-trace-form label { margin: 0; font-weight: 600; }
+.trace-card .source-table { margin: 0; }

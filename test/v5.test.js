@@ -606,3 +606,48 @@ describe('stock adjust: admin only', () => {
     assert.equal(app.repo.getProduct(P).stock, 3);
   });
 });
+
+describe('order product log (supplier & batch per order)', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('order page and lookup by invoice or phone show supplier, lot, expiry, purchase', async () => {
+    const s1 = app.ctx.purchases.saveSupplier({ name: 'Dhaka Wholesale' });
+    const s2 = app.ctx.purchases.saveSupplier({ name: 'Ctg Traders' });
+    const P = app.repo.saveProduct({ name: 'Trace Cream', sku: 'TC1', price: 500, cost: 200, stock: 1, active: 1 }); // 1 older unit
+    const buy = (sid, qty, lot, exp, date) => {
+      const f = new URLSearchParams({ supplier_id: sid, date, paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', qty], ['cost', 210], ['lot_no', lot], ['expiry', exp]]) f.append(k, v);
+      return admin.post('/purchases', f);
+    };
+    await buy(s1, 2, 'DW-01', '2027-03-31', '2026-10-01');
+    await buy(s2, 5, 'CT-77', '2027-09-30', '2026-10-10');
+    const id = await makeOrder(admin, [[P, 4]], { status: 'confirmed' }); // 1 older + 2 DW-01 + 1 CT-77
+    const o = app.repo.getOrder(id);
+    const card = (await admin.text(`/orders/${id}`)).match(/📦 Product source[^]*?<\/section>/)[0];
+    assert.match(card, /<td class="r">2<\/td>\s*<td><a href="\/purchases\/suppliers\/\d+">Dhaka Wholesale<\/a><\/td>\s*<td><b>DW-01<\/b><\/td><td>2027-03-31<\/td>/);
+    assert.match(card, /<td class="r">1<\/td>\s*<td><a href="\/purchases\/suppliers\/\d+">Ctg Traders<\/a><\/td>\s*<td><b>CT-77<\/b><\/td><td>2027-09-30<\/td>/);
+    assert.match(card, /<td class="r">1<\/td><td colspan="4">older stock/);
+    assert.match(card, /PO-\d{4}/);
+    // lookup by invoice and by phone
+    let h = await admin.text(`/inventory/lots?order=${o.invoice_no.toLowerCase()}`);
+    assert.match(h, new RegExp(`<a href="/orders/${id}">${o.invoice_no}</a>`));
+    assert.match(h, /Dhaka Wholesale[^]*DW-01[^]*Ctg Traders[^]*CT-77/);
+    h = await admin.text(`/inventory/lots?order=${encodeURIComponent('+88' + o.customer_phone)}`);
+    assert.match(h, new RegExp(`${o.invoice_no}`));
+    assert.match(await admin.text('/inventory/lots?order=NOPE999'), /No order found/);
+    // pending order: batch chosen at confirm
+    const pend = await makeOrder(admin, [[P, 1]]);
+    assert.match((await admin.text(`/orders/${pend}`)).match(/📦 Product source[^]*?<\/section>/)[0], /not taken from stock yet/);
+    // staff without lots access don't get the card
+    await admin.post('/users', { name: 'Staff', username: 'stafftrace', password: 'staff-pass-1', role: 'staff' });
+    const st = browser(app.base); await st.login('stafftrace', 'staff-pass-1');
+    assert.ok(!(await st.text(`/orders/${id}`)).includes('📦 Product source'));
+  });
+});
