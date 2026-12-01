@@ -695,3 +695,70 @@ describe('stay on New order after create; inventory totals for admin', () => {
     assert.ok(!m.includes('inv-totals') && !m.includes('Total inventory cost'));
   });
 });
+
+describe('batch choice: order form, packing, returns', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('choose batch at order, re-pick at packing, return goes back to the packed batch and is logged', async () => {
+    const s1 = app.ctx.purchases.saveSupplier({ name: 'Batch Sup' });
+    const P = app.repo.saveProduct({ name: 'Two Batch Oil', sku: 'TBO1', price: 400, cost: 0, stock: 0, active: 1 });
+    const One = app.repo.saveProduct({ name: 'One Batch Oil', sku: 'OBO1', price: 300, cost: 0, stock: 0, active: 1 });
+    const buy = (pid, qty, lot, exp, date) => {
+      const f = new URLSearchParams({ supplier_id: s1, date, paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', pid], ['qty', qty], ['cost', 200], ['lot_no', lot], ['expiry', exp]]) f.append(k, v);
+      return admin.post('/purchases', f);
+    };
+    await buy(P, 3, 'A1', '2027-01-31', '2026-09-01');
+    await buy(P, 4, 'B2', '2027-12-31', '2026-11-01');
+    await buy(One, 5, 'C3', '2027-06-30', '2026-11-01');
+    // order form: only the product with two batches carries a batch list
+    const form = await admin.text('/orders/new');
+    const cat = JSON.parse(form.match(/<script type="application\/json" id="catalog">([^]*?)<\/script>/)[1]);
+    assert.deepEqual(cat.find((p) => p.id === P).batches.map((b) => [b.k, b.label, b.qty]), [['A1|2027-01-31', 'Lot A1 · Exp 2027-01-31', 3], ['B2|2027-12-31', 'Lot B2 · Exp 2027-12-31', 4]]);
+    assert.deepEqual(cat.find((p) => p.id === One).batches, [], 'one batch → no popup');
+    assert.match(form, /name="lot_key"/);
+    // create with batch B2 (FIFO would take A1)
+    const f = orderForm({ customer_name: 'Batch Buyer', customer_phone: '01712121212', customer_address: 'Road 3, Banani, Dhaka' }, [[P, 2], [One, 1]]);
+    f.append('lot_key', 'B2|2027-12-31'); f.append('lot_key', '');
+    const id = Number((await admin.post('/orders', f)).headers.get('location').match(/created=(\d+)/)[1]);
+    await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
+    let o = app.repo.getOrder(id);
+    assert.deepEqual(o.items.find((i) => i.product_id === P).lots.map((l) => [l.lot_no, l.qty]), [['B2', 2]]);
+    // packing: the two-batch product asks for the batch; the one-batch product doesn't
+    const look = await (await admin.get(`/packing/lookup?code=${o.invoice_no}`)).json();
+    const line = look.order.lines.find((l) => l.sku === 'TBO1');
+    assert.equal(line.batches.length, 2);
+    assert.deepEqual(line.batches.map((b) => b.qty), [3, 4], 'own held units count as available');
+    assert.deepEqual(line.booked, [{ key: 'B2|2027-12-31', n: 2 }]);
+    assert.ok(!look.order.lines.find((l) => l.sku === 'OBO1').batches);
+    const pack = (scans) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans }) });
+    let r = await pack(['TBO1', 'TBO1', 'OBO1']);
+    assert.equal(r.status, 422);
+    assert.match((await r.json()).error, /choose the batch/);
+    r = await pack([{ sku: 'TBO1', batch: 'A1|2027-01-31' }, { sku: 'TBO1', batch: 'A1|2027-01-31' }, 'OBO1']);
+    assert.equal(r.status, 200);
+    o = app.repo.getOrder(id);
+    assert.deepEqual(o.items.find((i) => i.product_id === P).lots.map((l) => [l.lot_no, l.qty]), [['A1', 2]], 're-booked on the packed batch');
+    assert.equal(app.repo.getProduct(P).stock, 5, 'stock unchanged by re-booking');
+    assert.deepEqual(app.repo.lotsForProduct(P).map((l) => l.qty_left), [1, 4]);
+    assert.match(o.events.map((e) => e.message).join('\n'), /Batch picked at packing — Two Batch Oil: Lot A1 · Exp 2027-01-31 ×2/);
+    // parcel comes back
+    await admin.post(`/orders/${id}/send`);
+    o = app.repo.getOrder(id);
+    await app.hook({ notification_type: 'delivery_status', consignment_id: o.consignment_id, status: 'cancelled', cod_amount: 0, delivery_charge: 60 });
+    const it = o.items.find((i) => i.product_id === P);
+    await admin.post(`/orders/${id}/return`, { [`qty_${it.id}`]: '2' });
+    o = app.repo.getOrder(id);
+    assert.match(o.events.map((e) => e.message).join('\n'), /Two Batch Oil ×2 \(back to Lot A1 · Exp 2027-01-31\)/);
+    assert.deepEqual(app.repo.lotsForProduct(P).map((l) => l.qty_left), [3, 4], 'back into lot A1, not mixed into B2');
+    const card = (await admin.text(`/orders/${id}`)).match(/📦 Product source[^]*?<\/section>/)[0];
+    assert.match(card, /↩ Two Batch Oil[^]*?<td class="r">2<\/td>[^]*?<b>A1<\/b>[^]*?back in stock/);
+  });
+});
