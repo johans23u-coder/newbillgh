@@ -502,7 +502,7 @@ describe('main app', () => {
 
   test('courier page: keys override .env, test, sync, token rotation', async () => {
     const html = await (await admin.get('/courier')).text();
-    assert.match(html, /Steadfast connected/);
+    assert.match(html, /Steadfast API connected/);
     assert.ok(!html.includes('value="k"'), 'keys not echoed');
     await admin.post('/courier/test');
     assert.match(admin.flash().text, /Connected/);
