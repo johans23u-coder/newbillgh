@@ -355,7 +355,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
 <form class="ag-risk" id="ag-risk" autocomplete="off">
   <b>🚚 Delivery risk check</b>
-  <div class="ag-risk-row"><input name="phone" id="ag-phone" inputmode="tel" placeholder="Customer number 01XXXXXXXXX" maxlength="20"><button>Check</button></div>
+  <div class="ag-risk-row"><input name="phone" id="ag-phone" inputmode="numeric" placeholder="Customer number 01XXXXXXXXX" maxlength="20"><button>Check</button></div>
   <div class="ag-risk-out" id="ag-risk-out" hidden></div>
 </form>
 <div class="ag-tools">
@@ -421,7 +421,10 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 ${list ? `<script>
 (()=>{const f=document.getElementById('ag-risk');if(!f)return;const out=document.getElementById('ag-risk-out');const btn=f.querySelector('button');
 const e=(t)=>String(t??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=f.phone.value.trim();if(!phone)return;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
+// keep only digits; +880 / 880 / 88 in front is dropped so the number starts with 0
+const clean=(v)=>{let d=String(v||'').replace(/\\D/g,'');if(d.startsWith('880'))d=d.slice(2);else if(d.startsWith('88')&&d.length>=13)d=d.slice(2);return d.slice(0,11);};
+f.phone.addEventListener('input',()=>{const v=clean(f.phone.value);if(v!==f.phone.value){f.phone.value=v;f.phone.setSelectionRange(v.length,v.length);}});
+f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.phone.value);f.phone.value=phone;if(!phone)return;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
 try{const r=await fetch('/prices/risk',{method:'POST',body:new URLSearchParams({phone}),headers:{Accept:'application/json'}});const d=await r.json();
 if(r.status===401){location.reload();return;}
 if(!d.valid||!d.courier){out.innerHTML=e(d.error||'Couldn’t check this number');}

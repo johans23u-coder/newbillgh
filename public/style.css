@@ -943,3 +943,4 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .disc-all { display: flex; align-items: center; gap: 12px; margin: 4px 20px 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: #faf9f5; }
 .disc-all.on { background: #fdf0ef; border-color: #f2c9c4; } .disc-all small { display: block; }
 .ag-pill-note { display: block; margin-top: 4px; font-size: .78rem; color: #8a5a00; }
+.req { color: var(--danger, #c0392b); font-weight: 700; }

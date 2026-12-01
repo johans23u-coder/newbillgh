@@ -155,7 +155,7 @@ describe('FIFO cost price', () => {
 
   const buy = (supplier, product, qty, cost, date) => {
     const f = new URLSearchParams({ supplier_id: supplier, date, paid: '0', discount: '0', shipping: '0' });
-    f.append('product_id', product); f.append('qty', qty); f.append('cost', cost); f.append('lot_no', ''); f.append('expiry', '');
+    f.append('product_id', product); f.append('qty', qty); f.append('cost', cost); f.append('lot_no', `F-${date}-${qty}`); f.append('expiry', '2030-12-31');
     return admin.post('/purchases', f);
   };
 
@@ -544,7 +544,7 @@ describe('best-seller suggestions, purchase search box, risk check on the price 
     // the form still saves the same fields
     const sid = app.ctx.purchases.saveSupplier({ name: 'Search Sup' });
     const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
-    for (const [k, v] of [['product_id', A], ['qty', 3], ['cost', 45], ['lot_no', 'L1'], ['expiry', ''], ['product_id', A], ['qty', 2], ['cost', 46], ['lot_no', 'L2'], ['expiry', '']]) f.append(k, v);
+    for (const [k, v] of [['product_id', A], ['qty', 3], ['cost', 45], ['lot_no', 'L1'], ['expiry', '2030-12-31'], ['product_id', A], ['qty', 2], ['cost', 46], ['lot_no', 'L2'], ['expiry', '2030-12-31']]) f.append(k, v);
     assert.equal((await admin.post('/purchases', f)).status, 303);
     assert.equal(app.repo.getProduct(A).stock, 50);
     assert.deepEqual(app.repo.lotsForProduct(A).map((l) => l.lot_no), ['L1', 'L2'], 'same product twice = two lots');
@@ -779,5 +779,42 @@ describe('agent price list search', () => {
     assert.match(html, /\.ag-list li\[hidden\]\{display:none!important\}/);
     assert.match(html, /const norm=/);
     assert.match(html, /li\._c\.includes\(compact\)/, 'matches without spaces too');
+  });
+});
+
+describe('purchase lot / expiry required; risk check number clean-up', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('a purchase line without lot / batch or expiry is refused', async () => {
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Req Sup' });
+    const P = app.repo.saveProduct({ name: 'Req Item', sku: 'RQ1', price: 300, cost: 0, stock: 0, active: 1 });
+    const post = (lot, exp) => {
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 2], ['cost', 100], ['lot_no', lot], ['expiry', exp]]) f.append(k, v);
+      return admin.post('/purchases', f);
+    };
+    let r = await post('', '2027-05-01');
+    assert.equal(r.status, 400); assert.match(await r.text(), /enter the lot \/ batch no\./);
+    r = await post('B1', '');
+    assert.equal(r.status, 400); assert.match(await r.text(), /enter the expiry date/);
+    assert.equal(app.repo.getProduct(P).stock, 0);
+    assert.equal((await post('B1', '2027-05-01')).status, 303);
+    assert.equal(app.repo.getProduct(P).stock, 2);
+    const form = await admin.text('/purchases/new');
+    assert.match(form, /name="lot_no"[^>]*required/);
+    assert.match(form, /name="expiry" required/);
+  });
+  test('risk check accepts +880 / 880 / spaces / dashes and checks 01XXXXXXXXX', async () => {
+    const html = await admin.text('/prices');
+    assert.match(html, /const clean=/);
+    mock.fraud = { total_parcels: 0, total_delivered: 0, total_cancelled: 0 };
+    const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+    for (const raw of ['+880 1712-345678', '8801712345678', '01712 345 678']) {
+      const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone: raw }) })).json();
+      assert.equal(d.phone, '01712345678');
+    }
+    assert.ok(mock.fraudCalls.length >= 1, 'checked with the courier');
+    assert.ok(mock.fraudCalls.every((c) => c.url.endsWith('/01712345678')), 'sends the number starting with 0, never 880 / 88');
   });
 });

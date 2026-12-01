@@ -175,7 +175,7 @@ describe('purchases', () => {
   test('purchase adds stock, FIFO cost, tracks supplier due, payments, credit, ledger, delete', async () => {
     const before = app.repo.getProduct(A);  // stock 20, cost 300
     let r = await admin.post('/purchases', new URLSearchParams([['new_supplier', 'Dhaka Wholesale'], ['new_supplier_phone', '01811111111'], ['date', '2026-11-20'],
-      ['product_id', String(A)], ['qty', '10'], ['cost', '330'], ['product_id', String(B)], ['qty', '5'], ['cost', '100'], ['shipping', '200'], ['discount', '0'], ['paid', '1000'], ['method', 'bKash']]));
+      ['product_id', String(A)], ['qty', '10'], ['cost', '330'], ['lot_no', 'DW-1'], ['expiry', '2030-12-31'], ['product_id', String(B)], ['qty', '5'], ['cost', '100'], ['lot_no', 'DW-2'], ['expiry', '2030-12-31'], ['shipping', '200'], ['discount', '0'], ['paid', '1000'], ['method', 'bKash']]));
     assert.equal(r.status, 303);
     const pid = Number(r.headers.get('location').split('/').pop());
     const a = app.repo.getProduct(A);
