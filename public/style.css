@@ -812,3 +812,21 @@ body.drawer-lock { overflow: hidden; }
 .card:has(.psearch), .card:has(.psearch) .items { overflow: visible; }
 .psearch-list { z-index: 60; }
 .ptable-card.loading .table-wrap { opacity: .5; transition: opacity .15s; }
+
+/* ================= agent link (stock out / discount) ================= */
+.agent-box { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.so-btn { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 8px; border: 1.5px solid #e5a9a2; background: #fff; color: #c62828; font: 700 .76rem/1.2 inherit; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s, transform .12s; }
+.so-btn:hover { background: #fdecea; } .so-btn:active { transform: scale(.96); }
+.so-btn.is-out { background: #c62828; border-color: #c62828; color: #fff; box-shadow: 0 2px 8px rgba(198,40,40,.3); }
+.so-btn.is-out:hover { background: #a61f1f; }
+.products-table tr.row-so > td { background: #fdf3f2; }
+.switch.disc { font-size: .78rem; } .switch.disc span { font-weight: 700; }
+.switch.disc.on { color: #c62828; } .switch.disc.on i { background: #c62828; }
+.add-disc { font-size: .76rem; color: var(--muted); } .add-disc:hover { color: var(--brand); }
+.disc-on { color: #c62828; font-weight: 700; }
+.disc-note { align-self: center; font-size: .8rem; padding-top: 14px; }
+.agent-pop .pop.wide { width: 360px; }
+.agent-pop .copy { display: flex; gap: 6px; } .agent-pop .copy input { flex: 1; font-size: .8rem; }
+.agent-actions { display: flex; align-items: center; gap: 12px; }
+.agent-actions form { margin: 0; }
+.link.danger { color: var(--danger); }
