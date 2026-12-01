@@ -830,3 +830,16 @@ body.drawer-lock { overflow: hidden; }
 .agent-actions { display: flex; align-items: center; gap: 12px; }
 .agent-actions form { margin: 0; }
 .link.danger { color: var(--danger); }
+/* agent prices page */
+.agent-top .copy { display: flex; gap: 6px; } .agent-top .copy input { flex: 1; font-size: .85rem; }
+.agent-add { display: grid; grid-template-columns: 1.2fr 1fr 1fr auto; gap: 6px; margin-top: 10px; }
+.agent-add input { margin: 0; }
+@media (max-width: 700px) { .agent-add { grid-template-columns: 1fr 1fr; } }
+.agents-table { width: 100%; } .agents-table td { vertical-align: middle; }
+.pw-form { display: flex; gap: 4px; padding: 4px 6px; } .pw-form input { margin: 0; font-size: .82rem; padding: 6px 8px; width: 140px; }
+.disc-form { display: flex; gap: 4px; align-items: center; } .disc-form input { width: 96px; margin: 0; padding: 6px 8px; }
+.agent-table td { vertical-align: middle; }
+.ag-pill { font-size: .72rem; font-weight: 700; padding: 3px 8px; border-radius: 99px; margin-right: 4px; }
+.ag-pill.in { background: var(--ok-soft); color: var(--ok); } .ag-pill.out { background: #c62828; color: #fff; }
+.agent-sees { white-space: nowrap; font-size: .88rem; }
+.agent-table tr.row-so > td { background: #fdf3f2; }
