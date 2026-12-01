@@ -1082,6 +1082,15 @@ export function createRepo(db, opts) {
     /** FIFO lot that the next sale of this product will come from (for the order search box). */
     nextLot(productId) { const p = planLots(productId, 1)[0]; return p ? p.lot : null; },
     /** Who received units from which lot. */
+    /** Where each item of an order came from: supplier, lot / batch, expiry, purchase. */
+    orderTrace(orderId) {
+      const hasSup = q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'suppliers'").get();
+      return q(`SELECT i.id AS item_id, i.name, i.qty, i.returned_qty, a.qty AS lot_qty, l.id AS lot_id, l.lot_no, l.expiry, l.product_id,
+          l.purchase_id, l.received_at, l.cost AS lot_cost, l.supplier_id, ${hasSup ? 's.name' : 'NULL'} AS supplier_name
+        FROM order_items i LEFT JOIN lot_allocations a ON a.order_item_id = i.id LEFT JOIN lots l ON l.id = a.lot_id
+        ${hasSup ? 'LEFT JOIN suppliers s ON s.id = l.supplier_id' : ''}
+        WHERE i.order_id = ? ORDER BY i.id, l.received_at, l.id`).all(orderId);
+    },
     lotTrace({ productId, lotId } = {}) {
       const where = []; const args = [];
       if (productId) { where.push('l.product_id = ?'); args.push(productId); }

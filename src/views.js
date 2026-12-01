@@ -385,6 +385,28 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
 }
 
 // ---------------------------------------------------------------- order detail
+// Product source: which supplier and which lot / batch each item of this order came from
+export function productSourceTable(o, trace, { links = true } = {}) {
+  const byItem = new Map();
+  for (const r of trace) { if (!byItem.has(r.item_id)) byItem.set(r.item_id, { ...r, lots: [] }); if (r.lot_id) byItem.get(r.item_id).lots.push(r); }
+  const rows = [...byItem.values()];
+  const held = o.stock_held || ['delivered', 'partial_delivered', 'returned'].includes(o.status);
+  return `<table class="source-table"><thead><tr><th>Product</th><th class="r">Qty</th><th>Supplier</th><th>Lot / batch</th><th>Expiry</th><th>Purchase</th></tr></thead><tbody>
+${rows.map((it) => {
+    const fromLots = it.lots.reduce((a, l) => a + l.lot_qty, 0);
+    const units = it.qty - (it.returned_qty || 0);
+    const lines = it.lots.map((l) => `<tr><td>${esc(it.name)}${links && l.product_id ? ` <a class="muted small" href="/inventory/lots?product=${l.product_id}&amp;lot=${l.lot_id}" title="Who else got this lot">log</a>` : ''}</td><td class="r">${l.lot_qty}</td>
+      <td>${l.supplier_name ? (links ? `<a href="/purchases/suppliers/${l.supplier_id}">${esc(l.supplier_name)}</a>` : esc(l.supplier_name)) : '<span class="muted">—</span>'}</td>
+      <td><b>${esc(l.lot_no || '—')}</b></td><td>${l.expiry ? esc(l.expiry) : '<span class="muted">—</span>'}</td>
+      <td>${l.purchase_id ? (links ? `<a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a>` : `PO-${String(l.purchase_id).padStart(4, '0')}`) : '—'}${l.received_at ? `<br><small class="muted">${esc(String(l.received_at).slice(0, 10))}</small>` : ''}</td></tr>`);
+    const rest = units - fromLots;
+    if (rest > 0) lines.push(`<tr class="muted"><td>${esc(it.name)}</td><td class="r">${rest}</td><td colspan="4">${held ? 'older stock (from before lots were recorded — no supplier / batch)' : 'not taken from stock yet — the batch is chosen when the order is confirmed'}</td></tr>`);
+    return lines.join('');
+  }).join('')}
+</tbody></table>`;
+}
+const productSourceCard = (o) => (o.trace ? `<section class="card"><h2>📦 Product source <small class="muted">supplier &amp; batch the customer received</small></h2>${productSourceTable(o, o.trace)}</section>` : '');
+
 export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortages = [], smsReady = false, smsLog = [], panelUrl = '', smsDraft = '', statusTags = [] }) {
   const open = OPEN_STATUSES.includes(o.status) && !o.consignment_id;
   const short = shortages.length > 0;
@@ -491,6 +513,7 @@ ${can(user, 'admin') && o.status !== 'cancelled' ? `<section class="card danger-
   </form>
 </section>` : ''}
 ${o.force_cancelled_at ? `<p class="warn">⛔ Force-cancelled ${fmtDate(o.force_cancelled_at)} — courier updates no longer change this order.</p>` : ''}
+${productSourceCard(o)}
 <section class="card"><h2>History</h2>
   <ul class="events">${o.events.map((e) => `<li class="ev-${esc(e.kind)}"><time title="${fmtDate(e.created_at)}">${fmtDate(e.created_at)}</time> ${esc(e.message)}${e.user_name ? ` <small class="muted">— ${esc(e.user_name)}</small>` : ''}</li>`).join('')}</ul>
 </section>

@@ -429,6 +429,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     const customer = repo.getCustomerByPhone(o.customer_phone);
+    if (can(req.user, 'inventory.lots:view')) o.trace = repo.orderTrace(id); // product source card
     page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [],
       smsReady: smsReady(), smsLog: repo.orderSms(id), panelUrl: S().panelUrl, statusTags: S().statusTags,
       smsDraft: renderTemplate(S().sms.template, orderVars(o, { shop: S().shop, trackingBase: S().publicUrl || baseUrl(req) })) }), { active: 'orders' });
