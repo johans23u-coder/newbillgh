@@ -1,6 +1,7 @@
-# Auto-deploy to the Contabo server after every merge to main.
-# 1. Runs all tests. 2. If they pass, logs in to the server over SSH, pulls main, restarts the app
-# and checks it answers. Nothing is deployed when a test fails.
+# Automatic deploy is OFF. On every merge to main only the tests run.
+# Deploying happens only when someone presses "Run workflow" (Actions → Deploy) — and only then
+# are the SSH secrets needed. To deploy by hand on the server instead:
+#   cd /opt/garnish-billing && sudo -u garnish git pull && sudo systemctl restart garnish-billing
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   DEPLOY_HOST     – the server IP
 #   DEPLOY_SSH_KEY  – private key whose public half is in the server's /root/.ssh/authorized_keys
@@ -28,6 +29,7 @@ jobs:
 
   deploy:
     needs: test
+    if: github.event_name == 'workflow_dispatch' # auto deploy turned off: only on the manual "Run workflow" button
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to Contabo
