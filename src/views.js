@@ -259,7 +259,7 @@ function orderRow(o, ctx) {
 export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const statusTabs = [['', 'All'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const statusTabs = [['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
   <div class="actions">

@@ -297,9 +297,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('GET', '/orders', (req, res) => {
     const sp = req.url_.searchParams;
     const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '' };
-    if (f.status && f.status !== 'with_courier' && !STATUSES.includes(f.status)) {
-      return redirect(res, `/orders${V.qs({ ...f, status: '' })}`, { type: 'error', text: `Unknown status filter "${f.status.slice(0, 40)}" — showing all orders` });
+    if (f.status === 'all') f.status = ''; // every status (no tab for it; used by links and searches)
+    else if (f.status && f.status !== 'with_courier' && !STATUSES.includes(f.status)) {
+      return redirect(res, `/orders${V.qs({ ...f, status: '' })}`, { type: 'error', text: `Unknown status filter "${f.status.slice(0, 40)}" — showing pending orders` });
     }
+    // No "All" tab: the list opens on Pending. A search, tag, source, date or special filter still looks through every status.
+    else if (!f.status && !f.q && !f.cod && !f.tag && !f.source && !f.from && !f.to) f.status = 'pending';
     const pageSize = 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });

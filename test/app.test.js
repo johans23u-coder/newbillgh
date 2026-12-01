@@ -565,7 +565,7 @@ describe('main app', () => {
     assert.equal(o.packed_by, 'Admin');
     assert.ok(o.events.some((e) => /Packed — 3 items scanned and verified/.test(e.message)));
     assert.match(await (await admin.get(`/orders/${id}`)).text(), /📦 Packed by Admin/);
-    assert.match(await (await admin.get('/orders')).text(), /📦 packed/);
+    assert.match(await (await admin.get('/orders?status=all')).text(), /📦 packed/);
     assert.ok(!(await (await admin.get('/orders?cod=to_pack')).text()).includes(inv), 'leaves the To-pack list');
 
     // re-scan is allowed and flagged as re-pack; looking it up by tracking code also works after sending
@@ -615,7 +615,7 @@ describe('main app', () => {
   });
 
   test('orders list: EcomDrive-style columns, tags, status tags, print tracking', async () => {
-    const html = await (await admin.get('/orders')).text();
+    const html = await (await admin.get('/orders?status=all')).text();
     for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'Total', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>${col}</th>`), col);
     const shipped = app.repo.ordersWithCourier()[0] || app.repo.listOrders({ status: 'delivered' }).rows[0];
     assert.ok(html.includes(`✓ ${shipped.consignment_id}`), 'parcel id shown');

@@ -54,7 +54,7 @@ describe('returns', () => {
     let x = app.repo.getOrder(id);
     assert.equal(x.status, 'pending_return');
     assert.equal(x.cod_collected, 560);
-    assert.match(await admin.text('/orders'), /Paid partial ৳560/);
+    assert.match(await admin.text('/orders?status=all'), /Paid partial ৳560/);
     // can't receive more than was sent
     await admin.post(`/orders/${id}/return`, { [`qty_${x.items[0].id}`]: '5' });
     assert.equal(admin.flash().type, 'error');

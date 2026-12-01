@@ -763,3 +763,55 @@ $$('[data-perms]').forEach((fs) => {
   };
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
 })();
+
+// ---------- motion graphics ----------
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!document.querySelector('header.top')) return;
+  // ambient background
+  const amb = document.createElement('div'); amb.className = 'ambient'; amb.setAttribute('aria-hidden', 'true');
+  amb.innerHTML = '<i></i><i></i><i></i>'; document.body.prepend(amb);
+  if (reduce) return;
+  // sliding pill behind the active menu item (slides from the last page's item)
+  const nav = document.getElementById('nav');
+  const on = nav?.querySelector('a.on');
+  if (nav && on && getComputedStyle(nav).display !== 'none' && on.offsetWidth) {
+    const pill = document.createElement('span'); pill.className = 'nav-pill'; nav.prepend(pill); nav.classList.add('has-pill');
+    const place = (el, animate) => { if (!animate) pill.style.transition = 'none'; pill.style.left = `${el.offsetLeft}px`; pill.style.width = `${el.offsetWidth}px`; if (!animate) { void pill.offsetWidth; pill.style.transition = ''; } };
+    let prev = null; try { prev = JSON.parse(sessionStorage.getItem('nav-pill') || 'null'); } catch { /* ignore */ }
+    if (prev) { pill.style.transition = 'none'; pill.style.left = `${prev.l}px`; pill.style.width = `${prev.w}px`; void pill.offsetWidth; pill.style.transition = ''; requestAnimationFrame(() => place(on, true)); } else place(on, false);
+    nav.querySelectorAll('a').forEach((a) => { a.addEventListener('mouseenter', () => place(a, true)); });
+    nav.addEventListener('mouseleave', () => place(on, true));
+    window.addEventListener('beforeunload', () => { try { sessionStorage.setItem('nav-pill', JSON.stringify({ l: on.offsetLeft, w: on.offsetWidth })); } catch { /* ignore */ } });
+    window.addEventListener('resize', () => place(on, false));
+  }
+  // reveal cards / tiles that start below the fold
+  if ('IntersectionObserver' in window) {
+    const els = [...document.querySelectorAll('main .card, main .kpi, main .wl-stat')].filter((el) => el.getBoundingClientRect().top > window.innerHeight);
+    const io = new IntersectionObserver((entries) => entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      const el = en.target; io.unobserve(el);
+      el.classList.add('reveal-go'); el.classList.remove('reveal-wait');
+      el.addEventListener('transitionend', () => el.classList.remove('reveal-go'), { once: true }); // leave no transform behind
+    }), { rootMargin: '0px 0px -40px 0px' });
+    els.forEach((el) => { el.classList.add('reveal-wait'); io.observe(el); });
+  }
+  // ripple on buttons
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.btn, .so-btn, .act-btn, .fchip');
+    if (!b || b.disabled) return;
+    const r = b.getBoundingClientRect(); const s = Math.max(r.width, r.height);
+    const span = document.createElement('span'); span.className = 'ripple';
+    span.style.cssText = `width:${s}px;height:${s}px;left:${e.clientX - r.left - s / 2}px;top:${e.clientY - r.top - s / 2}px`;
+    b.appendChild(span); setTimeout(() => span.remove(), 600);
+  });
+  // soft fade while the next page loads
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || a.target || a.hasAttribute('download')) return;
+    const href = a.getAttribute('href');
+    if (!href || href.startsWith('#') || a.origin !== location.origin || /\.csv(\?|$)/.test(href) || a.hasAttribute('data-drawer-open') || a.hasAttribute('data-drawer-close')) return;
+    document.body.classList.add('leaving');
+  });
+  window.addEventListener('pageshow', () => document.body.classList.remove('leaving'));
+})();
