@@ -993,7 +993,6 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     req.url_ = new URL(req.url, 'http://local');
     const path = req.url_.pathname;
     req.cookies = parseCookies(req.headers.cookie);
-    if (ctx.agentHostGate?.(req, res)) return; // agent domain (gh.etechs.net): only the price list
     if (req.cookies.flash) {
       try { req.flash = JSON.parse(Buffer.from(req.cookies.flash, 'base64url').toString()); } catch { /* ignore */ }
     }

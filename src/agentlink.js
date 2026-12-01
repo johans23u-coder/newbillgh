@@ -80,19 +80,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   ctx.agents = A;
   const agentCookie = (value, days) => `agent_sid=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.round(days * 86400)}${ctx.config.cookieSecure ? '; Secure' : ''}`;
 
-  // On the agent domain (gh.etechs.net) only the price list is reachable — never billing.
-  ctx.agentHostGate = (req, res) => {
-    const { host } = cfg();
-    const reqHost = String(req.headers.host || '').toLowerCase();
-    if (!host || reqHost !== host) return false;
-    let billingHost = '';
-    try { billingHost = new URL(S().publicUrl).host.toLowerCase(); } catch { /* not set */ }
-    if (billingHost === host) return false; // agent link on the billing domain itself: nothing to fence off
-    const path = req.url_.pathname;
-    if (path === '/prices' || path.startsWith('/prices/') || path.startsWith('/public/') || path.startsWith('/uploads/') || path === '/healthz') return false;
-    redirect(res, '/prices');
-    return true;
-  };
+  // No domain fencing: the price list lives at /prices on whatever domain billing uses (e.g. gh.etechs.net/prices).
+  // Billing pages stay safe because they need a billing login; an agent login only opens /prices.
 
   // -------- billing: Inventory → Agent prices --------
   const editPerm = 'inventory.products:edit';
@@ -205,7 +194,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   ${editable ? `<details class="more"><summary>Change link / turn off</summary>
   <form method="post" action="/inventory/agent/settings" class="mt"><label>Link <input name="agent_url" value="${esc(c.url)}"></label>
   <label class="check"><input type="hidden" name="on" value="0"><input type="checkbox" name="on" value="1" ${c.on ? 'checked' : ''}> Agent price list is on</label><button class="btn sm">Save</button></form>
-  <p class="muted small">The domain must point to this server. The same page also works at <code>${esc(ctx.baseUrl(req))}/prices</code>.</p></details>` : ''}
+  <p class="muted small">This page is <code>${esc(ctx.baseUrl(req))}/prices</code> on this server. Billing keeps working on the same domain — it needs a billing login.</p></details>` : ''}
 </section>
 <section class="card" id="agents">
   <h2>Agent logins <small class="muted">${agents.length}</small></h2>
