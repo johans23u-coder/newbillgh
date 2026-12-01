@@ -622,7 +622,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     counts.deleted = deleted.length;
     const pages = Math.max(1, Math.ceil(list.length / per));
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
-    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, agentPanel: can(req.user, 'inventory.products:edit') ? ctx.agentLinkPanel(req) : '',
+    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts,
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
@@ -643,9 +643,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const existing = values.id ? repo.getProduct(Number(values.id)) : null;
       if (values.id && (!existing || existing.deleted_at)) throw new UserError('Product not found');
       values.stock = existing ? existing.stock : 0;
-      if (b.has('discount_price') && String(values.discount_price).trim() !== '' && !(Number(values.discount_price) > 0 && Number(values.discount_price) < Number(values.price))) throw new UserError('Discount price must be above 0 and lower than the selling price');
-      const savedId = repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: true }, req.user); // every product that isn't deleted is for sale
-      if (b.has('discount_price')) ctx.saveDiscountPrice(savedId, values.discount_price, values.price);
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: true }, req.user); // every product that isn't deleted is for sale
       redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -995,6 +993,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     req.url_ = new URL(req.url, 'http://local');
     const path = req.url_.pathname;
     req.cookies = parseCookies(req.headers.cookie);
+    if (ctx.agentHostGate?.(req, res)) return; // agent domain (gh.etechs.net): only the price list
     if (req.cookies.flash) {
       try { req.flash = JSON.parse(Buffer.from(req.cookies.flash, 'base64url').toString()); } catch { /* ignore */ }
     }

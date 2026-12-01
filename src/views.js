@@ -557,7 +557,7 @@ const sortTh = (label, key, sort, search) => {
 };
 
 export const PRODUCT_FILTERS = [['', 'All'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, openForm = false, agentPanel = '' }) {
+export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, openForm = false }) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -574,17 +574,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
     <form method="post" action="/products/${p.id}/delete"><button class="mi danger" data-confirm="Delete “${esc(p.name)}”? It disappears from products and new orders. Its orders, stock history, lots and purchases are kept, and you can restore it later.">🗑 Delete product</button></form>` : ''}
     ${editable && p.deleted_at ? `<hr><form method="post" action="/products/${p.id}/restore"><button class="mi">↺ Restore product</button></form>` : ''}
   </div></details>`;
-  // agent link: red Stock out button + discount on/off (what support agents see)
-  const agentCell = (p) => {
-    if (p.deleted_at) return '';
-    const hasDisc = p.discount_price > 0 && p.discount_price < p.price;
-    const so = editable ? `<form method="post" action="/products/${p.id}/stockout" class="inline"><input type="hidden" name="out" value="${p.stock_out ? 0 : 1}"><button class="so-btn ${p.stock_out ? 'is-out' : ''}" title="${p.stock_out ? 'Agents see Stock out — click to show Available' : 'Agents see Available — click to mark Stock out'}">${p.stock_out ? '● Stock out' : 'Stock out'}</button></form>`
-      : `<span class="so-btn ${p.stock_out ? 'is-out' : ''}">${p.stock_out ? '● Stock out' : 'Available'}</span>`;
-    const disc = hasDisc ? (editable ? `<form method="post" action="/products/${p.id}/discount" class="inline"><input type="hidden" name="on" value="${p.discount_on ? 0 : 1}"><button class="switch disc ${p.discount_on ? 'on' : ''}" title="${p.discount_on ? 'Discount shown on the agent link — click to hide' : 'Discount hidden — click to show it on the agent link'}"><i></i><span>${tk(p.discount_price)}</span></button></form>` : (p.discount_on ? `<small class="disc-on">${tk(p.discount_price)}</small>` : ''))
-      : editable ? `<a class="add-disc" href="${link({ edit: p.id, page: page > 1 ? page : '' })}#discount">+ discount</a>` : '';
-    return `<div class="agent-box">${so}${disc}</div>`;
-  };
-  const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${p.stock_out && !p.deleted_at ? 'row-so' : ''}" style="--i:${i}">
+  const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
     <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${esc(p.name)}</a>` : esc(p.name)}</b>
     <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
@@ -592,14 +582,12 @@ export function productsPage({ products, edit, error, categories, search, sort =
   <td class="r"><b>${tk(p.price)}</b></td>
   ${showCost ? `<td class="r">${p.cost ? tk(p.cost) : '<span class="muted">—</span>'}</td><td class="r">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
   <td class="r"><span class="stock-pill ${stockCls(p)}">${p.stock}</span></td>
-  <td class="agent-cell">${agentCell(p)}</td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
   <td class="r nowrap">${editable && !p.deleted_at ? `<a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
 <div class="row phead"><h2>Products <small class="muted">${counts.all ?? total} · stock value ${tk(stockValue)}</small></h2>
   <div class="actions">
-    ${agentPanel}
     <details class="bc-pop"><summary class="btn ghost">▥ Print barcodes</summary><form method="get" action="/products/barcodes" target="_blank" class="pop"><label>Copies of each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn sm">Print all SKU barcodes</button></form></details>
   </div></div>
 <p class="muted hint">Stock is changed only by <a href="/purchases/new">purchases</a> (and automatically by orders and returns). Pending orders don’t take stock until confirmed; “Waiting” shows what they need.</p>
@@ -613,8 +601,8 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
   ${search || sort || filter ? '<a href="/products" class="clear">Clear</a>' : ''}
 </form>
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th title="What support agents see on the agent link">Agent link</th><th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
-${products.map(row).join('') || `<tr><td colspan="8" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
+${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>
 ${pages > 1 ? `<nav class="pages">${page > 1 ? `<a href="${link({ page: page - 1, edit: '' })}" aria-label="Previous page">‹</a>` : '<span class="off">‹</span>'}
@@ -637,8 +625,6 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <datalist id="cats">${categories.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="grid2"><label>Selling price (৳) <input name="price" type="number" min="0" value="${esc(e.price ?? 0)}" required></label>
   <label>Cost price (৳) <input name="cost" type="number" min="0" value="${esc(e.cost ?? 0)}"></label></div>
-  <div class="grid2" id="discount"><label>Discount price (৳) <small class="muted">for the agent link</small><input name="discount_price" type="number" min="1" value="${esc(e.discount_price ?? '')}" placeholder="none"></label>
-  <div class="disc-note muted">${e.discount_on && e.discount_price ? '<b class="ok-text">Discount is ON</b> on the agent link' : 'Turn it on with the discount switch in the product list'}</div></div>
   <div class="grid2"><div class="stock-ro"><span>Stock</span><b>${e.id ? esc(e.stock ?? 0) : 0}</b><small class="muted">${e.id ? 'changes only through purchases' : 'add stock with a purchase'}</small></div>
   <label>Low-stock alert at <input name="reorder_level" type="number" min="0" placeholder="default ${lowStock}" value="${esc(e.reorder_level ?? '')}"></label></div>
   <details class="more"><summary>Image link instead of a photo</summary><label>Image link <small class="muted">(https://…)</small><input name="image_url" value="${esc(e.image_url)}" placeholder="https://…/product.jpg"></label></details>
@@ -1201,7 +1187,7 @@ export function neededPage({ rows, shop }) {
 }
 
 export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add"${on === 'products' ? ' data-drawer-open' : ''}>+ Add product</a></div>
-<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock']]
+<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>

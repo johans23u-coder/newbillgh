@@ -1,4 +1,5 @@
 import { test, before, after, describe } from 'node:test';
+import http from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -297,7 +298,7 @@ describe('every product is for sale (no "available for new orders" option)', () 
   });
 });
 
-describe('support agent link', () => {
+describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', () => {
   let mock; let app; let admin;
   before(async () => {
     mock = await startMock();
@@ -307,67 +308,108 @@ describe('support agent link', () => {
   });
   after(() => { app.server.close(); mock.server.close(); });
 
-  test('stock out button, discount price + on/off, public page shows only price and availability', async () => {
+  const rawGet = (path, headers = {}) => new Promise((resolve, reject) => {
+    const u = new URL(app.base);
+    const r = http.request({ host: u.hostname, port: u.port, path, method: 'GET', headers }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: b })); });
+    r.on('error', reject); r.end();
+  });
+
+  test('controls live on their own Inventory tab, not on Products', async () => {
     const A = app.repo.saveProduct({ name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, stock: 9, active: 1 });
-    const B = app.repo.saveProduct({ name: 'Mint Balm', sku: 'MB9', price: 400, cost: 150, stock: 0, active: 1 });
-    // link from the products page
     const prod = await admin.text('/products');
-    const url = prod.match(/value="[^"]*(\/agent\/[A-Za-z0-9_-]+)"/)[1];
-    let pub = await fetch(app.base + url);
-    assert.equal(pub.status, 200);
-    assert.equal(pub.headers.get('x-robots-tag'), 'noindex, nofollow');
-    let html = await pub.text();
-    const card = (h, name) => h.match(new RegExp(`<li class="[^"]*"[^>]*>(?:(?!</li>)[^])*?${name}(?:(?!</li>)[^])*?</li>`))[0];
-    assert.match(card(html, 'Rose Serum'), /৳1,500[^]*Available/);
-    assert.match(card(html, 'Mint Balm'), /Available/, 'availability follows the button, not the stock number');
-    assert.ok(!html.includes('৳700') && !html.includes('in stock'), 'no cost or stock numbers');
-
-    // red stock out button
-    await admin.post(`/products/${B}/stockout`, { out: '1' });
-    assert.equal(app.repo.getProduct(B).stock_out, 1);
-    assert.match(await admin.text('/products'), /class="so-btn is-out"[^>]*>● Stock out/);
-    html = await (await fetch(app.base + url)).text();
-    assert.match(card(html, 'Mint Balm'), /class="is-out"[^]*Stock out/);
-    await admin.post(`/products/${B}/stockout`, { out: '0' });
-    assert.match(card(await (await fetch(app.base + url)).text(), 'Mint Balm'), /Available/);
-
-    // discount: price set on the product, shown only when switched on
-    assert.equal((await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: 1600 })).status, 400, 'must be lower than price');
-    await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: 1200 });
+    assert.ok(!prod.includes('so-btn') && !prod.includes('Agent link') && !prod.includes('discount_price'), 'products page unchanged');
+    assert.match(prod, /href="\/inventory\/agent"[^>]*>Agent prices</);
+    const page = await admin.text('/inventory/agent');
+    assert.match(page, /value="https:\/\/gh\.etechs\.net\/prices"/);
+    assert.match(page, new RegExp(`action="/inventory/agent/${A}/stockout"`));
+    assert.match(page, new RegExp(`action="/inventory/agent/${A}/discount" class="disc-form"`));
+    // stock out + discount
+    await admin.post(`/inventory/agent/${A}/stockout`, { out: '1' });
+    assert.equal(app.repo.getProduct(A).stock_out, 1);
+    await admin.post(`/inventory/agent/${A}/discount`, { discount_price: '1600' });
+    assert.match(admin.flash().text, /lower than/);
+    await admin.post(`/inventory/agent/${A}/discount`, { discount_price: '1200' });
     assert.equal(app.repo.getProduct(A).discount_price, 1200);
-    assert.equal(app.repo.getProduct(A).stock, 9, 'stock untouched');
-    html = await (await fetch(app.base + url)).text();
-    assert.ok(!card(html, 'Rose Serum').includes('1,200'), 'discount off → not shown');
-    await admin.post(`/products/${A}/discount`, { on: '1' });
+    assert.equal(app.repo.getProduct(A).discount_on, 0);
+    await admin.post(`/inventory/agent/${A}/discount`, { on: '1' });
     assert.equal(app.repo.getProduct(A).discount_on, 1);
-    html = await (await fetch(app.base + url)).text();
-    assert.match(card(html, 'Rose Serum'), /<s>৳1,500<\/s><b class="ag-disc">৳1,200<\/b><small class="ag-save">save ৳300/);
-    await admin.post(`/products/${A}/discount`, { on: '0' });
-    assert.ok(!card(await (await fetch(app.base + url)).text(), 'Rose Serum').includes('1,200'));
-    // can't switch on without a discount price
-    await admin.post(`/products/${B}/discount`, { on: '1' });
-    assert.match(admin.flash().text, /set a discount price/);
-    // clearing the discount price turns it off
-    await admin.post(`/products/${A}/discount`, { on: '1' });
-    await admin.post('/products', { id: A, name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, discount_price: '' });
-    assert.equal(app.repo.getProduct(A).discount_price, null); assert.equal(app.repo.getProduct(A).discount_on, 0);
-    // orders keep the normal price
-    const o = await makeOrder(admin, [[A, 1]]);
-    assert.equal(app.repo.getOrder(o).items[0].price, 1500);
+    assert.match(await admin.text('/inventory/agent?filter=disc'), /Rose Serum/);
+    const so = await admin.text('/inventory/agent?filter=out');
+    assert.match(so, /Rose Serum[^]*● Stock out/);
+    await admin.post(`/inventory/agent/${A}/stockout`, { out: '0' });
+  });
 
-    // turn off / new link
-    await admin.post('/products/agent-link', { action: 'off' });
-    assert.equal((await fetch(app.base + url)).status, 404);
-    await admin.post('/products/agent-link', { action: 'on' });
-    assert.equal((await fetch(app.base + url)).status, 200);
-    await admin.post('/products/agent-link', { action: 'new' });
-    assert.equal((await fetch(app.base + url)).status, 404, 'old link stops working');
-    const url2 = (await admin.text('/products')).match(/value="[^"]*(\/agent\/[A-Za-z0-9_-]+)"/)[1];
-    assert.notEqual(url2, url);
-    assert.equal((await fetch(app.base + url2)).status, 200);
-    assert.equal((await fetch(`${app.base}/agent/wrong`)).status, 404);
-    // deleted products don't show
-    app.repo.deleteProduct(B);
-    assert.ok(!(await (await fetch(app.base + url2)).text()).includes('Mint Balm'));
+  test('agents sign in once with username + password and stay signed in; see only price, discount and availability', async () => {
+    const B = app.repo.saveProduct({ name: 'Mint Balm', sku: 'MB9', price: 400, cost: 150, stock: 0, active: 1 });
+    // not signed in → login form
+    let r = await fetch(`${app.base}/prices`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-robots-tag'), 'noindex, nofollow');
+    let html = await r.text();
+    assert.match(html, /action="\/prices\/login"/);
+    assert.ok(!html.includes('Mint Balm'));
+    // create agent login
+    await admin.post('/inventory/agent/users', { name: 'Rina', username: 'Rina1', password: 'short' });
+    assert.match(admin.flash().text, /at least 6/);
+    await admin.post('/inventory/agent/users', { name: 'Rina', username: 'Rina1', password: 'agent-pass' });
+    assert.match(await admin.text('/inventory/agent'), /<b>Rina<\/b><br><small class="muted">rina1/);
+    // wrong password
+    r = await fetch(`${app.base}/prices/login`, { method: 'POST', body: new URLSearchParams({ username: 'rina1', password: 'nope' }), redirect: 'manual' });
+    assert.equal(r.headers.get('location'), '/prices?e=bad');
+    // sign in
+    r = await fetch(`${app.base}/prices/login`, { method: 'POST', body: new URLSearchParams({ username: 'RINA1', password: 'agent-pass' }), redirect: 'manual' });
+    assert.equal(r.status, 303);
+    const setc = r.headers.get('set-cookie');
+    assert.match(setc, /agent_sid=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=34560000/, 'long-lived session (400 days)');
+    const cookie = setc.split(';')[0];
+    r = await fetch(`${app.base}/prices`, { headers: { cookie } });
+    html = await r.text();
+    assert.match(r.headers.get('set-cookie'), /Max-Age=34560000/, 'session renewed on every visit');
+    assert.match(html, /Signed in as <b>Rina<\/b>/);
+    const card = (name) => html.match(new RegExp(`<li class="[^"]*"[^>]*>(?:(?!</li>)[^])*?${name}(?:(?!</li>)[^])*?</li>`))[0];
+    assert.match(card('Rose Serum'), /<s>৳1,500<\/s><b class="ag-disc">৳1,200<\/b>/);
+    assert.match(card('Mint Balm'), /৳400[^]*Available/);
+    assert.ok(!html.includes('৳700') && !html.includes('in stock') && !html.includes('href="/orders'), 'no costs, stock numbers or billing');
+    // the agent session never opens billing
+    assert.equal((await fetch(`${app.base}/orders`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'), '/login');
+    // discount off → hidden; stock out → shown
+    const A = app.repo.getProductBySku('RS9').id;
+    await admin.post(`/inventory/agent/${A}/discount`, { on: '0' });
+    await admin.post(`/inventory/agent/${B}/stockout`, { out: '1' });
+    html = await (await fetch(`${app.base}/prices`, { headers: { cookie } })).text();
+    assert.ok(!card('Rose Serum').includes('1,200'));
+    assert.match(card('Mint Balm'), /class="is-out"[^]*Stock out/);
+    // admin: changing the password / disabling signs the agent out
+    const ag = app.ctx.agents.list()[0];
+    await admin.post(`/inventory/agent/users/${ag.id}`, { action: 'disable' });
+    assert.match(await (await fetch(`${app.base}/prices`, { headers: { cookie } })).text(), /action="\/prices\/login"/);
+    await admin.post(`/inventory/agent/users/${ag.id}`, { action: 'enable' });
+    r = await fetch(`${app.base}/prices/login`, { method: 'POST', body: new URLSearchParams({ username: 'rina1', password: 'agent-pass' }), redirect: 'manual' });
+    const c2 = r.headers.get('set-cookie').split(';')[0];
+    assert.match(await (await fetch(`${app.base}/prices`, { headers: { cookie: c2 } })).text(), /Signed in as/);
+    // sign out
+    await fetch(`${app.base}/prices/logout`, { method: 'POST', headers: { cookie: c2 }, redirect: 'manual' });
+    assert.match(await (await fetch(`${app.base}/prices`, { headers: { cookie: c2 } })).text(), /action="\/prices\/login"/);
+    // billing staff can open it without an agent login
+    assert.match(await admin.text('/prices'), /Signed in as <b>Admin<\/b>/);
+    // turned off
+    await admin.post('/inventory/agent/settings', { on: '0' });
+    assert.equal((await fetch(`${app.base}/prices`)).status, 404);
+    await admin.post('/inventory/agent/settings', new URLSearchParams([['on', '0'], ['on', '1']])); // checkbox ticked
+    assert.equal((await fetch(`${app.base}/prices`)).status, 200);
+  });
+
+  test('on gh.etechs.net only the price list is reachable', async () => {
+    let r = await rawGet('/', { Host: 'gh.etechs.net' });
+    assert.equal(r.status, 303); assert.equal(r.headers.location, '/prices');
+    r = await rawGet('/login', { Host: 'gh.etechs.net' });
+    assert.equal(r.headers.location, '/prices', 'billing login not reachable on the agent domain');
+    r = await rawGet('/settings', { Host: 'gh.etechs.net' });
+    assert.equal(r.headers.location, '/prices');
+    r = await rawGet('/prices', { Host: 'gh.etechs.net' });
+    assert.equal(r.status, 200); assert.match(r.body, /action="\/prices\/login"/);
+    assert.equal((await rawGet('/public/style.css', { Host: 'gh.etechs.net' })).status, 200);
+    // billing domain unaffected
+    assert.equal((await rawGet('/login')).status, 200);
   });
 });
