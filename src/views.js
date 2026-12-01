@@ -310,13 +310,15 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   const src = edit && !Object.keys(values).length ? order : values;
   const v = (k, d = '') => esc(src[k] ?? d);
   const zone = src.delivery_zone || 'inside';
-  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty })) : values.items || [];
+  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '' })) : values.items || [];
   // For a confirmed order being edited, the stock it already holds is available to it.
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
     id: p.id, name: p.name, sku: p.sku || '', price: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
-    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0 }));
+    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0,
+    // more than one batch in stock → the batch is chosen when the product is added
+    batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -348,7 +350,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
     <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
     <p class="muted items-empty" id="items-empty">No items yet — search above and press Enter to add.</p>
     <template id="item-row"><tr>
-      <td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
+      <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
       <td><input name="qty" type="number" min="1" value="1" required></td>
       <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
     </tr></template>
@@ -401,6 +403,11 @@ ${rows.map((it) => {
       <td>${l.purchase_id ? (links ? `<a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a>` : `PO-${String(l.purchase_id).padStart(4, '0')}`) : '—'}${l.received_at ? `<br><small class="muted">${esc(String(l.received_at).slice(0, 10))}</small>` : ''}</td></tr>`);
     const rest = units - fromLots;
     if (rest > 0) lines.push(`<tr class="muted"><td>${esc(it.name)}</td><td class="r">${rest}</td><td colspan="4">${held ? 'older stock (from before lots were recorded — no supplier / batch)' : 'not taken from stock yet — the batch is chosen when the order is confirmed'}</td></tr>`);
+    for (const r of (trace.returns || []).filter((x) => x.item_id === it.item_id)) {
+      lines.push(`<tr class="ret-row"><td>↩ ${esc(it.name)} <small class="muted">returned ${esc(fmtDate(r.created_at))}${r.user_name ? ` · ${esc(r.user_name)}` : ''}</small></td><td class="r">${r.qty}</td>
+      <td>${r.supplier_name ? esc(r.supplier_name) : '<span class="muted">—</span>'}</td><td><b>${esc(r.lot_no || (r.lot_id ? '—' : 'no batch'))}</b></td><td>${r.expiry ? esc(r.expiry) : '<span class="muted">—</span>'}</td>
+      <td>${r.purchase_id ? `PO-${String(r.purchase_id).padStart(4, '0')}` : '—'} <small class="muted">back in stock</small></td></tr>`);
+    }
     return lines.join('');
   }).join('')}
 </tbody></table>`;

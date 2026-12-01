@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS lot_allocations (
 );
 CREATE INDEX IF NOT EXISTS idx_alloc_item ON lot_allocations(order_item_id);
 CREATE INDEX IF NOT EXISTS idx_alloc_lot ON lot_allocations(lot_id);
+-- Returned parcels: which lot / batch the units came back from (kept forever, the allocation itself is released).
+CREATE TABLE IF NOT EXISTS lot_returns (
+  id INTEGER PRIMARY KEY, lot_id INTEGER, order_id INTEGER NOT NULL, order_item_id INTEGER NOT NULL, product_id INTEGER,
+  qty INTEGER NOT NULL, user_name TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_lot_returns_order ON lot_returns(order_id);
 CREATE INDEX IF NOT EXISTS idx_moves_created ON stock_moves(created_at);
 
 CREATE TABLE IF NOT EXISTS sms_log (
@@ -185,6 +191,7 @@ const MIGRATIONS = [
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
+  ['order_items', 'lot_key', 'TEXT'], // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],
 ];
@@ -351,7 +358,7 @@ export function createRepo(db, opts) {
       if (!p) throw new UserError(`Product ${i.sku ? `SKU "${i.sku}"` : `#${i.product_id}`} not found`);
       if (p.deleted_at) throw new UserError(`${p.name} was deleted — restore it in Inventory → Products → Deleted to sell it again`);
       const prev = merged.get(p.id);
-      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty });
+      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty, key: prev?.key || cleanKey(i.lot_key) });
     }
     if (!merged.size) throw new UserError('Add at least one product');
     let subtotal = 0;
@@ -397,21 +404,104 @@ export function createRepo(db, opts) {
 
   /** Every stock change goes through here so the stock ledger is complete. */
   // ---------------- lots (FIFO) ----------------
+  // A batch is "lot no|expiry". Older stock without a lot, and lots with neither, are the "no batch" batch.
+  const NO_BATCH = '|';
+  const batchKey = (l) => `${l.lot_no || ''}|${l.expiry || ''}`;
+  const cleanKey = (k) => { const s = String(k ?? '').trim(); return s.includes('|') && s.length <= 120 ? s : null; };
+  const batchLabel = (key) => {
+    const [lot, exp] = String(key || '|').split('|');
+    return [lot ? `Lot ${lot}` : '', exp ? `Exp ${exp}` : ''].filter(Boolean).join(' · ') || 'No batch (older stock)';
+  };
+  const backText = (back, n) => {
+    const lots = back.map((b) => ({ ...q('SELECT lot_no, expiry FROM lots WHERE id = ?').get(b.lot_id), n: b.n }));
+    const rest = n - lots.reduce((t, x) => t + x.n, 0);
+    const parts = lots.map((x) => `${batchLabel(batchKey(x))}${lots.length > 1 || rest ? ` ×${x.n}` : ''}`);
+    if (rest > 0 && lots.length) parts.push(`no batch ×${rest}`);
+    return parts.length ? ` (back to ${parts.join(', ')})` : '';
+  };
   // Stock that came in without a lot (opening stock, older stock, manual + adjustments) is "untracked"
   // and treated as the oldest stock. untracked = product.stock − SUM(lots.qty_left).
   const lotsLeft = (productId) => q('SELECT COALESCE(SUM(qty_left),0) AS n FROM lots WHERE product_id = ?').get(productId).n;
   const fifoLots = (productId) => q('SELECT * FROM lots WHERE product_id = ? AND qty_left > 0 ORDER BY received_at, id').all(productId);
   /** Plan which lots `qty` units would come from (no writes). */
-  function planLots(productId, qty) {
+  function planLots(productId, qty, key = null, { strict = false } = {}) {
     const stock = q('SELECT stock FROM products WHERE id = ?').get(productId)?.stock ?? 0;
-    let need = qty - Math.min(qty, Math.max(0, stock - lotsLeft(productId)));
+    let untracked = Math.max(0, stock - lotsLeft(productId));
     const plan = [];
-    for (const l of fifoLots(productId)) {
-      if (need <= 0) break;
-      const n = Math.min(need, l.qty_left);
-      plan.push({ lot: l, n }); need -= n;
+    if (!key) { // oldest first
+      let need = qty - Math.min(qty, untracked);
+      for (const l of fifoLots(productId)) {
+        if (need <= 0) break;
+        const n = Math.min(need, l.qty_left);
+        plan.push({ lot: l, n }); need -= n;
+      }
+      return plan;
     }
+    // a chosen batch first; with strict, nothing else
+    let need = qty;
+    const take = (l) => { const n = Math.min(need, l.qty_left); if (n > 0) { plan.push({ lot: l, n }); need -= n; } };
+    const lots = fifoLots(productId);
+    if (key === NO_BATCH) { const n = Math.min(need, untracked); untracked -= n; need -= n; }
+    for (const l of lots) if (need > 0 && batchKey(l) === key) take(l);
+    if (need > 0 && !strict) {
+      const n = Math.min(need, untracked); need -= n;
+      for (const l of lots) if (need > 0 && batchKey(l) !== key) take(l);
+    }
+    plan.short = need;
     return plan;
+  }
+  /**
+   * Batches (lot no. + expiry) a product has in stock, oldest first. Units an order already holds
+   * count as available to that order (packing, editing). Older stock without a lot is one batch.
+   */
+  function batchesFor(productId, orderId = null) {
+    const stock = q('SELECT stock FROM products WHERE id = ?').get(productId)?.stock ?? 0;
+    const lots = q('SELECT * FROM lots WHERE product_id = ? ORDER BY received_at, id').all(productId);
+    const own = new Map(); let ownUntracked = 0;
+    const o = orderId ? q('SELECT stock_held FROM orders WHERE id = ?').get(orderId) : null;
+    if (o?.stock_held) {
+      for (const it of q('SELECT id, qty, returned_qty FROM order_items WHERE order_id = ? AND product_id = ?').all(orderId, productId)) {
+        let fromLots = 0;
+        for (const a of q('SELECT lot_id, SUM(qty) AS n FROM lot_allocations WHERE order_item_id = ? GROUP BY lot_id').all(it.id)) { own.set(a.lot_id, (own.get(a.lot_id) || 0) + a.n); fromLots += a.n; }
+        ownUntracked += Math.max(0, it.qty - (it.returned_qty || 0) - fromLots);
+      }
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const groups = new Map();
+    const add = (key, lot_no, expiry, n) => {
+      if (n <= 0) return;
+      const g = groups.get(key) || { key, lot_no, expiry, qty: 0, expired: Boolean(expiry && expiry < today) };
+      g.qty += n; groups.set(key, g);
+    };
+    add(NO_BATCH, null, null, Math.max(0, stock - lots.reduce((t, l) => t + l.qty_left, 0)) + ownUntracked);
+    for (const l of lots) add(batchKey(l), l.lot_no || null, l.expiry || null, l.qty_left + (own.get(l.id) || 0));
+    return [...groups.values()];
+  }
+  /**
+   * Re-book an order line on the batches actually packed: parts = [{ key, n }].
+   * Stock doesn't change, only which lots the units came from (so returns go back to the right batch).
+   */
+  function rebookItem(it, parts) {
+    const units = it.qty - (it.returned_qty || 0);
+    if (parts.reduce((t, x) => t + x.n, 0) !== units) throw new UserError(`${it.name}: choose a batch for every unit`);
+    q('UPDATE products SET stock = stock + ? WHERE id = ?').run(units, it.product_id); // as if back on the shelf
+    releaseLots(it.id, units);
+    const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(it.product_id);
+    let total = 0;
+    for (const { key, n } of parts) {
+      const plan = planLots(it.product_id, n, key, { strict: true });
+      if (plan.short > 0) throw new UserError(`${it.name}: ${batchLabel(key)} has only ${n - plan.short} left, not ${n}`);
+      const fromLots = plan.reduce((a, x) => a + x.n, 0);
+      total += (n - fromLots) * untrackedCost(p || {});
+      for (const { lot, n: m } of plan) {
+        q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(m, lot.id);
+        q('INSERT INTO lot_allocations (lot_id, order_id, order_item_id, qty) VALUES (?,?,?,?)').run(lot.id, it.order_id, it.id, m);
+        total += m * lot.cost;
+      }
+      q('UPDATE products SET stock = stock - ? WHERE id = ?').run(n, it.product_id);
+    }
+    q('UPDATE order_items SET cost = ?, lot_key = ? WHERE id = ?').run(Math.round(total / units), parts.length === 1 ? parts[0].key : it.lot_key, it.id);
+    refreshCost(it.product_id);
   }
   // ---------------- FIFO cost ----------------
   // Cost of stock without a lot (older stock): frozen the first time lots change the product's cost.
@@ -436,9 +526,9 @@ export function createRepo(db, opts) {
     if (c !== p.cost) q('UPDATE products SET cost = ? WHERE id = ?').run(c, productId);
   }
   /** Take units for an order line from lots, first in first out, and cost the line from the same lots. Call before the stock leaves. */
-  function allocateLots(orderId, itemId, productId, qty) {
+  function allocateLots(orderId, itemId, productId, qty, key = null) {
     const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(productId);
-    const plan = planLots(productId, qty);
+    const plan = planLots(productId, qty, key);
     const fromLots = plan.reduce((a, x) => a + x.n, 0);
     let total = (qty - fromLots) * untrackedCost(p || {}); // older stock without a lot is sold first
     for (const { lot, n } of plan) {
@@ -451,13 +541,16 @@ export function createRepo(db, opts) {
   /** Units of an order line coming back (cancel, edit, return): put them back into the lots they came from, newest lot first. */
   function releaseLots(itemId, qty) {
     let left = qty;
+    const back = [];
     for (const a of q('SELECT * FROM lot_allocations WHERE order_item_id = ? ORDER BY lot_id DESC, id DESC').all(itemId)) {
       if (left <= 0) break;
       const n = Math.min(left, a.qty);
       q('UPDATE lots SET qty_left = qty_left + ? WHERE id = ?').run(n, a.lot_id);
       if (n === a.qty) q('DELETE FROM lot_allocations WHERE id = ?').run(a.id); else q('UPDATE lot_allocations SET qty = qty - ? WHERE id = ?').run(n, a.id);
+      back.push({ lot_id: a.lot_id, n });
       left -= n;
     }
+    return back;
   }
   /** After stock goes down outside an order (damage, count correction): lots can never hold more than the stock. */
   function trimLots(productId) {
@@ -475,7 +568,7 @@ export function createRepo(db, opts) {
     const rows = q(`SELECT l.lot_no, l.expiry, SUM(a.qty) AS qty FROM lot_allocations a JOIN lots l ON l.id = a.lot_id
       WHERE a.order_item_id = ? GROUP BY l.id ORDER BY l.received_at, l.id`).all(it.id);
     if (rows.length || held) return rows.filter((r) => r.lot_no || r.expiry);
-    return planLots(it.product_id, it.qty).map(({ lot, n }) => ({ lot_no: lot.lot_no, expiry: lot.expiry, qty: n })).filter((r) => r.lot_no || r.expiry);
+    return planLots(it.product_id, it.qty, it.lot_key).map(({ lot, n }) => ({ lot_no: lot.lot_no, expiry: lot.expiry, qty: n })).filter((r) => r.lot_no || r.expiry);
   }
 
   function moveStock(productId, delta, reason, { refType = null, refId = null, note = null, user = null } = {}) {
@@ -494,7 +587,7 @@ export function createRepo(db, opts) {
     const inv = q('SELECT invoice_no FROM orders WHERE id = ?').get(orderId)?.invoice_no;
     for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(orderId)) {
       const units = it.qty - (it.returned_qty || 0);
-      if (it.product_id && units > 0) { if (sign < 0) allocateLots(orderId, it.id, it.product_id, units); else releaseLots(it.id, units); }
+      if (it.product_id && units > 0) { if (sign < 0) allocateLots(orderId, it.id, it.product_id, units, it.lot_key); else releaseLots(it.id, units); }
       if (it.product_id && units > 0) moveStock(it.product_id, sign * units, reason || (sign > 0 ? 'Order released' : 'Order confirmed'), { refType: 'order', refId: orderId, note: inv, user });
     }
   }
@@ -665,8 +758,8 @@ export function createRepo(db, opts) {
           .run(customer_name, phone, customer_address, String(d.note || '').trim().slice(0, 200) || null, String(d.internal_note || '').trim() || null,
             source, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, user?.name || d.created_by || null).lastInsertRowid);
         q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
-        for (const { p, qty } of lines) {
-          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty);
+        for (const { p, qty, key } of lines) {
+          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty, key);
         }
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
@@ -692,9 +785,9 @@ export function createRepo(db, opts) {
         if (held) restock(id, +1, 'Order edited (old items back)', user);
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         q('DELETE FROM lot_allocations WHERE order_id = ?').run(id); // all released above
-        for (const { p, qty } of lines) {
-          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty).lastInsertRowid);
-          if (held) allocateLots(id, itemId, p.id, qty);
+        for (const { p, qty, key } of lines) {
+          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty, key).lastInsertRowid);
+          if (held) allocateLots(id, itemId, p.id, qty, key);
           if (held) moveStock(p.id, -qty, 'Order edited (new items out)', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
         q(`UPDATE orders SET customer_name=?, customer_phone=?, customer_address=?, note=?, internal_note=?, source=?, delivery_zone=?,
@@ -896,13 +989,18 @@ export function createRepo(db, opts) {
         if (!total) throw new UserError('Enter how many units came back');
         for (const { it, n } of lines) {
           q('UPDATE order_items SET returned_qty = returned_qty + ? WHERE id = ?').run(n, it.id);
-          releaseLots(it.id, n);
+          const back = releaseLots(it.id, n);
+          it.back = backText(back, n);
+          const ins = q('INSERT INTO lot_returns (lot_id, order_id, order_item_id, product_id, qty, user_name) VALUES (?,?,?,?,?,?)');
+          for (const b of back) ins.run(b.lot_id, id, it.id, it.product_id, b.n, user?.name || null);
+          const rest = n - back.reduce((t, b) => t + b.n, 0);
+          if (rest > 0) ins.run(null, id, it.id, it.product_id, rest, user?.name || null); // older stock, no batch
           if (it.product_id) moveStock(it.product_id, n, 'Return received', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
         const left = q('SELECT COALESCE(SUM(qty - returned_qty), 0) AS n FROM order_items WHERE order_id = ?').get(id).n;
         const status = left === 0 ? 'returned' : 'partial_delivered';
         q(`UPDATE orders SET status = ?, stock_held = ?, return_received_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(status, left === 0 ? 0 : 1, id);
-        addEvent(id, 'return', `Return received: ${lines.map(({ it, n }) => `${it.name} ×${n}`).join(', ')} → back in stock. Order is now ${status === 'returned' ? 'Returned' : 'Partial'}`, user?.name);
+        addEvent(id, 'return', `Return received: ${lines.map(({ it, n }) => `${it.name} ×${n}${it.back}`).join(', ')} → back in stock. Order is now ${status === 'returned' ? 'Returned' : 'Partial'}`, user?.name);
         if (o.status !== status) addEvent(id, 'status', `${o.status} → ${status} (return received)`, user?.name);
         return status;
       });
@@ -978,9 +1076,28 @@ export function createRepo(db, opts) {
         const sku = p?.sku ? p.sku.trim().toUpperCase() : null;
         const key = sku || `#${i.product_id || i.id}`;
         const prev = lines.get(key);
-        lines.set(key, { sku, name: i.name, qty: (prev?.qty || 0) + i.qty });
+        lines.set(key, { sku, name: i.name, qty: (prev?.qty || 0) + i.qty, product_id: i.product_id });
       }
-      return [...lines.values()];
+      const list = [...lines.values()];
+      if (o.stock_held) { // products with more than one batch: the packer picks the batch after scanning
+        for (const l of list) {
+          const b = l.product_id ? batchesFor(l.product_id, o.id) : [];
+          if (b.length < 2) { delete l.product_id; continue; }
+          l.batches = b.map((x) => ({ key: x.key, label: batchLabel(x.key), qty: x.qty, expired: x.expired }));
+          const booked = new Map();
+          for (const i of o.items.filter((x) => x.product_id === l.product_id)) {
+            let fromLots = 0;
+            for (const a of q('SELECT l.lot_no, l.expiry, SUM(a.qty) AS n FROM lot_allocations a JOIN lots l ON l.id = a.lot_id WHERE a.order_item_id = ? GROUP BY l.id').all(i.id)) {
+              const k = batchKey(a); booked.set(k, (booked.get(k) || 0) + a.n); fromLots += a.n;
+            }
+            const rest = i.qty - (i.returned_qty || 0) - fromLots;
+            if (rest > 0) booked.set(NO_BATCH, (booked.get(NO_BATCH) || 0) + rest);
+          }
+          l.booked = [...booked].map(([key, n]) => ({ key, n }));
+          delete l.product_id;
+        }
+      } else list.forEach((l) => delete l.product_id);
+      return list;
     },
 
     /** Why this order can't be packed now, or null. */
@@ -1000,19 +1117,50 @@ export function createRepo(db, opts) {
       const problem = repo.packingProblem(o);
       if (problem) throw new UserError(problem);
       const got = new Map();
+      const picked = new Map(); // sku -> Map(batch key -> units)
       for (const raw of Array.isArray(scans) ? scans : []) {
-        const sku = String(raw || '').trim().toUpperCase();
-        if (sku) got.set(sku, (got.get(sku) || 0) + 1);
+        const sku = String((raw && typeof raw === 'object' ? raw.sku : raw) || '').trim().toUpperCase();
+        if (!sku) continue;
+        got.set(sku, (got.get(sku) || 0) + 1);
+        const key = raw && typeof raw === 'object' ? cleanKey(raw.batch) : null;
+        if (!picked.has(sku)) picked.set(sku, new Map());
+        if (key) picked.get(sku).set(key, (picked.get(sku).get(key) || 0) + 1);
       }
       const errors = [];
-      for (const l of repo.packingList(o)) {
+      const plist = repo.packingList(o);
+      for (const l of plist.filter((x) => x.batches)) {
+        const m = picked.get(l.sku) || new Map();
+        const chosen = [...m.values()].reduce((t, n) => t + n, 0);
+        if (chosen !== (got.get(l.sku) || 0)) errors.push(`${l.name}: choose the batch for every unit scanned`);
+        for (const [k, n] of m) {
+          const b = l.batches.find((x) => x.key === k);
+          if (!b) errors.push(`${l.name}: ${batchLabel(k)} is not in stock`);
+          else if (n > b.qty) errors.push(`${l.name}: ${b.label} has only ${b.qty}, ${n} picked`);
+        }
+      }
+      for (const l of plist) {
         const n = got.get(l.sku) || 0;
         if (n !== l.qty) errors.push(`${l.name}: scanned ${n} of ${l.qty}`);
         got.delete(l.sku);
       }
       for (const [sku, n] of got) errors.push(`${sku} ×${n} is not in this order`);
       if (errors.length) throw new UserError(`Pack not confirmed — ${errors.join('; ')}`);
-      const count = repo.packingList(o).reduce((t, l) => t + l.qty, 0);
+      const count = plist.reduce((t, l) => t + l.qty, 0);
+      const batchNotes = [];
+      tx(db, () => {
+        for (const l of plist.filter((x) => x.batches)) {
+          const parts = [...picked.get(l.sku)].map(([key, n]) => ({ key, n }));
+          const items = o.items.filter((i) => i.product_id && (repo.getProduct(i.product_id)?.sku || '').trim().toUpperCase() === l.sku);
+          for (const it of items) { // usually one line per product; split the picked batches over the lines in order
+            let need = it.qty - (it.returned_qty || 0);
+            const mine = [];
+            for (const x of parts) { const n = Math.min(need, x.n); if (n > 0) { mine.push({ key: x.key, n }); x.n -= n; need -= n; } }
+            rebookItem(it, mine);
+          }
+          batchNotes.push(`${l.name}: ${[...picked.get(l.sku)].map(([k, n]) => `${batchLabel(k)} ×${n}`).join(', ')}`);
+        }
+      });
+      if (batchNotes.length) addEvent(id, 'packing', `🏷 Batch picked at packing — ${batchNotes.join('; ')}`, user?.name);
       q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
       addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
       return repo.getOrder(id);
@@ -1081,15 +1229,24 @@ export function createRepo(db, opts) {
     },
     /** FIFO lot that the next sale of this product will come from (for the order search box). */
     nextLot(productId) { const p = planLots(productId, 1)[0]; return p ? p.lot : null; },
+    /** Batches in stock for a product (an order's own held units count for that order). */
+    batches: (productId, orderId = null) => batchesFor(productId, orderId),
+    batchLabel: (key) => batchLabel(key),
     /** Who received units from which lot. */
     /** Where each item of an order came from: supplier, lot / batch, expiry, purchase. */
     orderTrace(orderId) {
       const hasSup = q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'suppliers'").get();
-      return q(`SELECT i.id AS item_id, i.name, i.qty, i.returned_qty, a.qty AS lot_qty, l.id AS lot_id, l.lot_no, l.expiry, l.product_id,
+      const rows = q(`SELECT i.id AS item_id, i.name, i.qty, i.returned_qty, a.qty AS lot_qty, l.id AS lot_id, l.lot_no, l.expiry, l.product_id,
           l.purchase_id, l.received_at, l.cost AS lot_cost, l.supplier_id, ${hasSup ? 's.name' : 'NULL'} AS supplier_name
         FROM order_items i LEFT JOIN lot_allocations a ON a.order_item_id = i.id LEFT JOIN lots l ON l.id = a.lot_id
         ${hasSup ? 'LEFT JOIN suppliers s ON s.id = l.supplier_id' : ''}
         WHERE i.order_id = ? ORDER BY i.id, l.received_at, l.id`).all(orderId);
+      rows.returns = q(`SELECT r.order_item_id AS item_id, i.name, r.qty, r.created_at, r.user_name, l.id AS lot_id, l.lot_no, l.expiry, l.product_id, l.purchase_id,
+          l.received_at, l.supplier_id, ${hasSup ? 's.name' : 'NULL'} AS supplier_name
+        FROM lot_returns r JOIN order_items i ON i.id = r.order_item_id LEFT JOIN lots l ON l.id = r.lot_id
+        ${hasSup ? 'LEFT JOIN suppliers s ON s.id = l.supplier_id' : ''}
+        WHERE r.order_id = ? ORDER BY r.id`).all(orderId);
+      return rows;
     },
     lotTrace({ productId, lotId } = {}) {
       const where = []; const args = [];

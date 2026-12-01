@@ -917,3 +917,17 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .trace-card .source-table { margin: 0; }
 .inv-totals { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; } .inv-totals > div { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; display: flex; flex-direction: column; min-width: 180px; } .inv-totals span { font-size: .8rem; color: var(--muted); } .inv-totals b { font-size: 1.25rem; }
 .use-addr { text-align: left; margin-top: 4px; }
+/* batch picker */
+.bp-overlay { position: fixed; inset: 0; background: rgba(15, 25, 20, .45); display: grid; place-items: center; z-index: 1000; padding: 16px; animation: fadeIn .15s ease; }
+.bp-box { background: var(--card); border-radius: 14px; padding: 20px; width: min(460px, 100%); box-shadow: 0 20px 50px rgba(0,0,0,.25); max-height: 90vh; overflow: auto; }
+.bp-box h3 { margin: 0 0 4px; } .bp-box > p { margin: 0 0 12px; font-size: .88rem; }
+.bp-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.bp-opt { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; font: inherit; color: inherit; }
+.bp-opt:hover, .bp-opt:focus { border-color: var(--accent, #2f7d5b); outline: none; } .bp-opt.on { border-color: var(--accent, #2f7d5b); background: var(--ok-soft, #eaf6ef); }
+.bp-opt[disabled] { opacity: .45; cursor: not-allowed; } .bp-opt kbd { font-size: .75rem; min-width: 1.4em; text-align: center; }
+.bp-label { flex: 1; display: flex; flex-direction: column; } .bp-label small { color: var(--muted); }
+.bp-qty { font-size: .82rem; color: var(--muted); white-space: nowrap; } .bp-badge { font-size: .75rem; color: var(--danger, #c0392b); font-weight: 600; }
+.bp-exp { border-color: var(--danger-soft, #f6d5d1); }
+.it-lot .pick-batch { font-size: .8rem; } tr.batch-set .it-lot { color: var(--ink); }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.source-table .ret-row td { background: #fff7ed; }

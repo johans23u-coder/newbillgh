@@ -3,6 +3,41 @@ const fmt = (n) => '৳' + Math.round(n).toLocaleString('en-IN');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+/**
+ * Batch picker popup (order form + packing). options: [{ key, label, qty, expired, note }].
+ * Resolves with the chosen key, or null when closed. Keys 1–9 pick, Esc closes.
+ */
+function pickBatch({ title, sub = '', options }) {
+  return new Promise((resolve) => {
+    const e = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const prev = document.activeElement;
+    const ov = document.createElement('div');
+    ov.className = 'bp-overlay';
+    ov.innerHTML = `<div class="bp-box" role="dialog" aria-modal="true" aria-label="${e(title)}">
+      <h3>${e(title)}</h3>${sub ? `<p class="muted">${e(sub)}</p>` : ''}
+      <div class="bp-list">${options.map((o, i) => `<button type="button" class="bp-opt ${o.expired ? 'bp-exp' : ''} ${o.on ? 'on' : ''}" data-k="${e(o.key)}" ${o.disabled ? 'disabled' : ''}>
+        <kbd>${i + 1}</kbd><span class="bp-label"><b>${e(o.label)}</b>${o.note ? `<small>${e(o.note)}</small>` : ''}</span>
+        ${o.qty != null ? `<span class="bp-qty">${o.qty} in stock</span>` : ''}${o.expired ? '<span class="bp-badge">⚠ expired</span>' : ''}</button>`).join('')}</div>
+      <button type="button" class="link bp-close">Cancel (Esc)</button></div>`;
+    const done = (k) => { document.removeEventListener('keydown', onKey, true); ov.remove(); prev?.focus?.(); resolve(k); };
+    const choose = (btn) => {
+      if (!btn || btn.disabled) return;
+      if (btn.classList.contains('bp-exp') && !confirm('This batch is past its expiry date. Use it anyway?')) return;
+      done(btn.dataset.k);
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); done(null); return; }
+      const n = Number(ev.key);
+      if (n >= 1 && n <= 9) { ev.preventDefault(); ev.stopPropagation(); choose($$('.bp-opt', ov)[n - 1]); return; }
+      if (ev.key === 'Enter' && !ev.target.closest?.('.bp-box')) { ev.preventDefault(); ev.stopPropagation(); }
+    };
+    ov.addEventListener('click', (ev) => { if (ev.target === ov || ev.target.closest('.bp-close')) done(null); else choose(ev.target.closest('.bp-opt')); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(ov);
+    ($('.bp-opt.on', ov) || $('.bp-opt:not([disabled])', ov))?.focus();
+  });
+}
+
 // ---------- order form ----------
 (() => {
   const form = document.getElementById('order-form');
@@ -54,10 +89,40 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
     $('.it-name', tr).textContent = p.name;
     $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${fmt(p.price)} · ${p.stock} in stock`;
     $('.it-lot', tr).textContent = p.lot;
+    if (p.batches?.length > 1) {
+      setBatch(tr, p, item.lot_key || '');
+      if (item.ask) chooseBatch(tr, p);
+    }
     tr.classList.add('row-in');
     recalc();
     return tr;
   }
+  // Products with more than one batch in stock: pick the batch (or leave it on oldest first)
+  function setBatch(tr, p, key) {
+    tr.querySelector('[name="lot_key"]').value = key;
+    const b = p.batches.find((x) => x.k === key);
+    const el = $('.it-lot', tr);
+    el.innerHTML = `${b ? `🏷 <b>${escH(b.label)}</b>${b.exp ? ' <span class="error-text">⚠ expired</span>' : ''}` : `🏷 Auto — oldest batch first${p.lot ? ` (${escH(p.lot)})` : ''}`} · ${p.batches.length} batches <button type="button" class="link pick-batch">change</button>`;
+    tr.classList.toggle('batch-set', Boolean(b));
+  }
+  async function chooseBatch(tr, p) {
+    const cur = tr.querySelector('[name="lot_key"]').value;
+    const qty = Number(tr.querySelector('[name="qty"]').value) || 1;
+    const k = await pickBatch({
+      title: `Which batch of ${p.name}?`,
+      sub: 'This product has more than one lot / expiry in stock. Choose the one to send, so returns go back to the right batch.',
+      options: [{ key: '', label: 'Auto — oldest batch first', note: p.lot ? `next: ${p.lot}` : 'first in, first out', on: !cur },
+        ...p.batches.map((b) => ({ key: b.k, label: b.label, qty: b.qty, expired: b.exp, on: b.k === cur, note: b.qty < qty ? `only ${b.qty} — the rest comes from the next batch` : '' }))],
+    });
+    if (k !== null && tr.isConnected) setBatch(tr, p, k);
+  }
+  tbody.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pick-batch');
+    if (!btn) return;
+    const tr = btn.closest('tr');
+    const p = byId.get(tr.querySelector('[name="product_id"]').value);
+    if (p) chooseBatch(tr, p);
+  });
 
   let items = [];
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
@@ -109,7 +174,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const pick = (i) => {
     const p = hits[i]; if (!p) return;
     if (p.off) { const li = $$('li[data-i]', sList)[i]; li?.classList.remove('shake'); void li?.offsetWidth; li?.classList.add('shake'); return; }
-    addRow({ product_id: p.id, qty: 1 });
+    addRow({ product_id: p.id, qty: 1, ask: true });
     sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus();
   };
   const setActive = (i) => { active = (i + hits.length) % hits.length; $$('li[data-i]', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li[data-i]', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
@@ -316,15 +381,39 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
     return c;
   }
 
-  function addScan(raw) {
+  let picking = false;
+  async function addScan(raw) {
     const sku = norm(raw);
-    if (!sku || !order) return;
+    if (!sku || !order || picking) return;
     const line = order.lines.find((l) => l.sku === sku);
     const have = counts().get(sku) || 0;
     let entry;
     if (!line) entry = { sku, ok: false, reason: 'Not in this order' };
     else if (have >= line.qty) entry = { sku, ok: false, name: line.name, reason: `Extra: only ${line.qty} needed` };
     else entry = { sku, ok: true, name: line.name };
+    if (entry.ok && line.batches) { // more than one batch in stock: which one went into the box?
+      beep(true);
+      picking = true;
+      const used = new Map();
+      for (const s of scans) if (s.ok && s.sku === sku) used.set(s.batch, (used.get(s.batch) || 0) + 1);
+      const booked = new Map((line.booked || []).map((b) => [b.key, b.n]));
+      const key = await pickBatch({
+        title: `${line.name}: which batch is this?`,
+        sub: 'Check the lot no. / expiry printed on the product and choose it.',
+        options: line.batches.map((b) => {
+          const left = b.qty - (used.get(b.key) || 0);
+          return { key: b.key, label: b.label, qty: left, expired: b.expired, disabled: left <= 0, on: booked.has(b.key) && left > 0, note: booked.has(b.key) ? `booked for this order ×${booked.get(b.key)}` : '' };
+        }),
+      });
+      picking = false;
+      skuInput.focus();
+      if (key === null) { $('#pk-status').className = 'pack-status bad'; $('#pk-status').textContent = 'Scan cancelled — no batch chosen. Scan it again.'; return; }
+      entry.batch = key;
+      entry.batchLabel = line.batches.find((b) => b.key === key)?.label || '';
+      scans.unshift(entry);
+      render();
+      return;
+    }
     scans.unshift(entry);
     beep(entry.ok);
     render();
@@ -333,14 +422,17 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
   function removeScan(i) {
     scans.splice(i, 1);
     // re-validate remaining scans in scan order (an "extra" may now be valid)
-    const ordered = scans.slice().reverse().map((s) => s.sku);
+    const ordered = scans.slice().reverse();
     scans = [];
-    for (const sku of ordered) {
+    for (const old of ordered) {
+      const { sku } = old;
       const line = order.lines.find((l) => l.sku === sku);
       const have = counts().get(sku) || 0;
+      const batch = old.batch !== undefined ? { batch: old.batch, batchLabel: old.batchLabel } : {};
       scans.unshift(!line ? { sku, ok: false, reason: 'Not in this order' }
         : have >= line.qty ? { sku, ok: false, name: line.name, reason: `Extra: only ${line.qty} needed` }
-          : { sku, ok: true, name: line.name });
+          : line.batches && old.batch === undefined ? { sku, ok: false, name: line.name, reason: 'No batch chosen — remove and scan again' }
+            : { sku, ok: true, name: line.name, ...batch });
     }
     render();
     skuInput.focus();
@@ -356,7 +448,9 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
     $('#pk-lines').innerHTML = order.lines.map((l) => {
       const n = c.get(l.sku) || 0;
       const st = n >= l.qty ? 'done' : n > 0 ? 'part' : '';
-      return `<tr class="pl-${st || 'todo'}"><td>${esc(l.name)}</td><td><code>${esc(l.sku)}</code></td><td class="r">${l.qty}</td><td class="r"><b>${n}</b></td><td>${st === 'done' ? '✓' : ''}</td></tr>`;
+      const picked = l.batches ? [...scans.filter((s) => s.ok && s.sku === l.sku).reduce((m, s) => m.set(s.batchLabel, (m.get(s.batchLabel) || 0) + 1), new Map())] : [];
+      const bLine = l.batches ? `<br><small class="lot-line">🏷 ${picked.length ? picked.map(([lb, k]) => `${esc(lb)} ×${k}`).join(', ') : `${l.batches.length} batches in stock — choose after each scan`}</small>` : '';
+      return `<tr class="pl-${st || 'todo'}"><td>${esc(l.name)}${bLine}</td><td><code>${esc(l.sku)}</code></td><td class="r">${l.qty}</td><td class="r"><b>${n}</b></td><td>${st === 'done' ? '✓' : ''}</td></tr>`;
     }).join('');
     $('#pk-progress').style.width = `${need ? (got / need) * 100 : 0}%`;
     $('#pk-progress').classList.toggle('full', complete);
@@ -364,7 +458,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
 
     $('#pk-scans').innerHTML = scans.map((s, i) => `<li class="${s.ok ? 'ok' : 'bad'}">
       <span class="sc-icon">${s.ok ? '✓' : '✕'}</span>
-      <span class="sc-text"><code>${esc(s.sku)}</code> ${s.name ? esc(s.name) : ''}${s.ok ? '' : ` <b>${esc(s.reason)}</b>`}</span>
+      <span class="sc-text"><code>${esc(s.sku)}</code> ${s.name ? esc(s.name) : ''}${s.batchLabel ? ` <small class="lot-line">🏷 ${esc(s.batchLabel)}</small>` : ''}${s.ok ? '' : ` <b>${esc(s.reason)}</b>`}</span>
       <button type="button" class="sc-del" data-del="${i}" aria-label="Remove this scan" title="Remove">✕</button></li>`).join('')
       || '<li class="empty">Box is empty. Scan the first product.</li>';
 
@@ -383,7 +477,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
     try {
       const r = await fetch(`/packing/${order.id}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ scans: scans.filter((s) => s.ok).map((s) => s.sku) }),
+        body: JSON.stringify({ scans: scans.filter((s) => s.ok).map((s) => (s.batch !== undefined ? { sku: s.sku, batch: s.batch } : s.sku)) }),
       });
       const d = await r.json();
       if (!r.ok) { $('#pk-status').className = 'pack-status bad'; $('#pk-status').textContent = d.error || 'Could not confirm'; beep(false); return; }
