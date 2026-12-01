@@ -510,7 +510,6 @@ describe('orders open on Pending (no All tab)', () => {
 });
 
 describe('best-seller suggestions, purchase search box, risk check on the price list', () => {
-describe('order product log (supplier & batch per order)', () => {
   let mock; let app; let admin;
   before(async () => {
     mock = await startMock();
@@ -605,6 +604,19 @@ describe('stock adjust: admin only', () => {
     assert.equal((await mgr.post(`/products/${P}/stock`, { delta: '5' })).status, 403);
     assert.ok(!(await mgr.text(`/products?edit=${P}`)).includes('class="adjust-form"'));
     assert.equal(app.repo.getProduct(P).stock, 3);
+  });
+});
+
+describe('order product log (supplier & batch per order)', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
   test('order page and lookup by invoice or phone show supplier, lot, expiry, purchase', async () => {
     const s1 = app.ctx.purchases.saveSupplier({ name: 'Dhaka Wholesale' });
     const s2 = app.ctx.purchases.saveSupplier({ name: 'Ctg Traders' });
