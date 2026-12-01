@@ -86,13 +86,13 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
     const words = norm(sInput.value).split(/\s+/).filter(Boolean);
     if (words.join('').length < 2) { /* results start after 2 letters */ sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
     hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
-      .sort((a, b) => (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
+      .sort((a, b) => (a.off || 0) - (b.off || 0) || (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
       .slice(0, 12);
     active = 0;
-    sList.innerHTML = hits.length ? hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''} ${p.off ? 'off' : ''}" ${p.off ? 'aria-disabled="true" title="Hidden product — make it available in Inventory → Products"' : ''} style="--i:${i}">
+    sList.innerHTML = hits.length ? hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''} ${p.off ? 'off' : ''}" ${p.off ? 'aria-disabled="true" title="Inactive product — activate it in Inventory → Products"' : ''} style="--i:${i}">
       <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
       <span class="ps-main"><b>${mark(p.name, words)}</b><small>${p.sku ? `${mark(p.sku, words)} · ` : ''}${p.lot ? `<span class="lot-line">${escH(p.lot)}</span>` : `${p.cat ? escH(p.cat) : ''}`}</small></span>
-      <span class="ps-side"><b>${fmt(p.price)}</b>${p.off ? '<small class="warn-text">hidden — not for sale</small>' : `<small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small>`}</span></li>`).join('')
+      <span class="ps-side"><b>${fmt(p.price)}</b>${p.off ? '<small class="warn-text">inactive — not for sale</small>' : `<small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small>`}</span></li>`).join('')
       : '<li class="ps-none">No product matches. Check the spelling or add it in Inventory.</li>';
     sList.hidden = false; sInput.setAttribute('aria-expanded', 'true');
   }

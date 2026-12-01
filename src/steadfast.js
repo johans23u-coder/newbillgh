@@ -91,7 +91,7 @@ export function applyCourierStatus(repo, orderId, courierStatus, message, charge
   if (['delivered', 'partial_delivered'].includes(st)) repo.setCodCollected(orderId, codAmount ?? (st === 'delivered' ? (() => { const o = repo.getOrder(orderId); return o ? o.total - o.paid : null; })() : null));
   // Once we've received the return ourselves, courier updates no longer move the order.
   const o = repo.getOrder(orderId);
-  if (o?.return_received_at) return;
+  if (o?.return_received_at || o?.force_cancelled_at) return; // admin force-cancelled: courier can't reopen it
   const mapped = mapCourierStatus(courierStatus);
   // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
   if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });

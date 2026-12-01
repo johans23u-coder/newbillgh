@@ -274,7 +274,7 @@ describe('every product is for sale (no "available for new orders" option)', () 
   });
   after(() => { app.server.close(); mock.server.close(); });
 
-  test('no option on the forms; saved products are always available; hidden ones become available on start', async () => {
+  test('no availability checkbox on the forms; new products start active; bulk activate leaves deleted ones alone', async () => {
     assert.ok(!(await admin.text('/products?new=1')).includes('Available for new orders'));
     assert.ok(!(await admin.text('/inventory/add')).includes('Available for new orders'));
     await admin.post('/products', { name: 'Always On', sku: 'AO1', price: 100 }); // no active field sent
@@ -284,7 +284,7 @@ describe('every product is for sale (no "available for new orders" option)', () 
     assert.equal(app.repo.getProduct(p.id).active, 1);
     const cat = JSON.parse((await admin.text('/orders/new')).match(/id="catalog">([^]*?)<\/script>/)[1]);
     assert.ok(cat.some((x) => x.id === p.id));
-    // older hidden products are switched on when the app starts; deleted ones stay out
+    // bulk activate (repo helper) skips deleted products
     app.repo.showHiddenProducts();
     const H = app.repo.saveProduct({ name: 'Was Hidden', sku: 'WH1', price: 1, stock: 0, active: 0 });
     const D = app.repo.saveProduct({ name: 'Was Deleted', sku: 'WD1', price: 1, stock: 0, active: 1 });
@@ -407,5 +407,78 @@ describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', 
     assert.equal(r.headers.location, '/login', 'billing pages ask for the billing login, not the price list');
     r = await rawGet('/prices', { Host: 'gh.etechs.net' });
     assert.equal(r.status, 200); assert.match(r.body, /action="\/prices\/login"/);
+  });
+});
+
+describe('force cancel (admin) and product deactivate', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('admin can force cancel any order; courier updates can’t reopen it; stock choice respected; staff can’t', async () => {
+    const P = app.repo.saveProduct({ name: 'FC Item', sku: 'FC1', price: 300, cost: 100, stock: 10, active: 1 });
+    const a = await makeOrder(admin, [[P, 2]], { status: 'confirmed' });
+    await admin.post(`/orders/${a}/send`);
+    let o = app.repo.getOrder(a);
+    assert.ok(o.consignment_id); assert.equal(app.repo.getProduct(P).stock, 8);
+    // normal cancel isn't offered once with the courier; force cancel is (admin)
+    const page = await admin.text(`/orders/${a}`);
+    assert.match(page, /id="force-cancel"/);
+    assert.match(await admin.text('/orders'), new RegExp(`href="/orders/${a}#force-cancel">⛔ Force cancel`));
+    // reason required
+    await admin.post(`/orders/${a}/force-cancel`, { reason: '', restock: '1' });
+    assert.match(admin.flash().text, /Write why/);
+    await admin.post(`/orders/${a}/force-cancel`, { reason: 'Customer refused on phone', restock: '1' });
+    assert.match(admin.flash().text, /force-cancelled — also cancel the parcel in your Steadfast panel/);
+    o = app.repo.getOrder(a);
+    assert.equal(o.status, 'cancelled'); assert.ok(o.force_cancelled_at);
+    assert.equal(app.repo.getProduct(P).stock, 10, 'products back in stock');
+    assert.match(o.events[0].message, /FORCE CANCEL, products back in stock\) — Customer refused on phone/);
+    // a later courier update doesn't reopen it
+    await app.hook({ consignment_id: o.consignment_id, status: 'delivered' });
+    assert.equal(app.repo.getOrder(a).status, 'cancelled');
+    assert.equal(app.repo.getProduct(P).stock, 10);
+    // without putting stock back (e.g. delivered and kept)
+    const b = await makeOrder(admin, [[P, 3]], { status: 'confirmed' });
+    app.repo.setStatus(b, 'delivered', { force: true });
+    await admin.post(`/orders/${b}/force-cancel`, { reason: 'Paid outside, keep record' }); // checkbox unticked
+    assert.equal(app.repo.getOrder(b).status, 'cancelled');
+    assert.equal(app.repo.getProduct(P).stock, 7, 'stock stays out');
+    assert.match(app.repo.getOrder(b).events[0].message, /products NOT returned to stock/);
+    // staff / manager can't
+    await admin.post('/users', { name: 'Mgr', username: 'mgrfc', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgrfc', 'manager-pass');
+    const c = await makeOrder(admin, [[P, 1]]);
+    assert.equal((await mgr.post(`/orders/${c}/force-cancel`, { reason: 'x', restock: '1' })).status, 403);
+    assert.ok(!(await mgr.text(`/orders/${c}`)).includes('id="force-cancel"'));
+  });
+
+  test('deactivate / activate button; inactive products stay inactive after edit and restart', async () => {
+    const P = app.repo.saveProduct({ name: 'Seasonal Jam', sku: 'SJ9', price: 250, cost: 90, stock: 4, active: 1 });
+    assert.match(await admin.text('/products'), new RegExp(`action="/products/${P}/active"[^]*?>Deactivate<`));
+    await admin.post(`/products/${P}/active`, { active: '0' });
+    assert.match(admin.flash().text, /deactivated/);
+    assert.equal(app.repo.getProduct(P).active, 0);
+    let h = await admin.text('/products?filter=inactive');
+    assert.match(h, /Seasonal Jam[^]*Inactive/); assert.match(h, /Inactive <span>1<\/span>/);
+    assert.match(h, new RegExp(`action="/products/${P}/active"[^]*?>Activate<`));
+    // editing keeps it inactive
+    await admin.post('/products', { id: P, name: 'Seasonal Jam', sku: 'SJ9', price: 260, cost: 90 });
+    assert.equal(app.repo.getProduct(P).active, 0);
+    // new order: shown but not addable; agent list: hidden
+    const cat = JSON.parse((await admin.text('/orders/new')).match(/id="catalog">([^]*?)<\/script>/)[1]);
+    assert.equal(cat.find((x) => x.id === P).off, 1);
+    assert.ok(!(await admin.text('/prices')).includes('Seasonal Jam'));
+    // logged in the stock history
+    assert.equal(app.repo.stockMoves({ productId: P }).rows[0].reason, 'Product deactivated');
+    // activate again
+    await admin.post(`/products/${P}/active`, { active: '1' });
+    assert.equal(app.repo.getProduct(P).active, 1);
+    assert.match(await admin.text('/prices'), /Seasonal Jam/);
   });
 });

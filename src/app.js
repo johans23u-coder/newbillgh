@@ -70,7 +70,6 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   };
   const repo = createRepo(db, { settings: S, tz });
   for (const p of repo.listProducts()) repo.refreshCost(p.id); // cost price follows FIFO from the start
-  repo.showHiddenProducts(); // there is no 'hidden' any more: every product that isn't deleted is for sale
 
   // Courier settings: values saved on the Courier page override .env
   const sfConfig = () => {
@@ -461,6 +460,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     });
   }, { perm: 'orders.status:edit' });
 
+  on('POST', '/orders/:id/force-cancel', async (req, res, { id }) => {
+    const b = await formBody(req);
+    await attempt(res, `/orders/${id}`, () => {
+      const o = repo.forceCancel(id, { reason: b.get('reason'), restock: b.get('restock') === '1', user: req.user });
+      redirect(res, back(req, `/orders/${id}`), { type: 'ok', text: `${o.invoice_no} force-cancelled${o.consignment_id ? ' — also cancel the parcel in your Steadfast panel' : ''}` });
+    });
+  }, { perm: 'admin' });
+
   on('POST', '/orders/:id/payment', async (req, res, { id }) => {
     const b = await formBody(req);
     await attempt(res, `/orders/${id}`, () => {
@@ -610,12 +617,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const search = (sp.get('q') || '').trim();
     const sort = sp.get('sort') || '';
-    const filter = ['low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
+    const filter = ['active', 'inactive', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const low = S().lowStock;
     const live = repo.listProducts({ search, sort });
     const isLow = (p) => p.stock > 0 && p.stock <= (p.reorder_level ?? low);
-    const tests = { '': () => true, low: isLow, out: (p) => p.stock <= 0 };
+    const tests = { '': () => true, active: (p) => p.active, inactive: (p) => !p.active, low: isLow, out: (p) => p.stock <= 0 };
     const deleted = repo.listProducts({ search, sort, deleted: true });
     const list = filter === 'deleted' ? deleted : live.filter(tests[filter]);
     const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', live.filter(t).length]));
@@ -643,7 +650,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const existing = values.id ? repo.getProduct(Number(values.id)) : null;
       if (values.id && (!existing || existing.deleted_at)) throw new UserError('Product not found');
       values.stock = existing ? existing.stock : 0;
-      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: true }, req.user); // every product that isn't deleted is for sale
+      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: existing ? Boolean(existing.active) : true }, req.user); // active/inactive is changed with the Deactivate button
       redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -666,6 +673,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const p = repo.deleteProduct(id, req.user);
       redirect(res, back(req, '/products'), { type: 'ok', text: `Deleted “${p.name}”. Its orders and history are kept — find it under Deleted to restore.` });
     });
+  }, { perm: 'inventory.products:edit' });
+  on('POST', '/products/:id/active', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const p = repo.getProduct(id);
+    if (!p || p.deleted_at) return redirect(res, back(req, '/products'), { type: 'error', text: 'Product not found' });
+    const active = b.get('active') === '1';
+    repo.setProductActive(id, active, req.user);
+    redirect(res, back(req, '/products'), { type: 'ok', text: `${p.name} ${active ? 'activated — available for new orders' : 'deactivated — not shown for new orders'}` });
   }, { perm: 'inventory.products:edit' });
   on('POST', '/products/:id/restore', async (req, res, { id }) => {
     await attempt(res, back(req, '/products?filter=deleted'), () => {

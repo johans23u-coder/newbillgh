@@ -272,7 +272,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   }
 
   function priceList(who, isAgent) {
-    const products = repo.listProducts({ sort: 'name_asc' }).map((p) => ({ ...p, ...agentView(p) }));
+    const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({ ...p, ...agentView(p) }));
     const avail = products.filter((p) => !p.out).length;
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>

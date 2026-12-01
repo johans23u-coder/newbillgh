@@ -843,3 +843,12 @@ body.drawer-lock { overflow: hidden; }
 .ag-pill.in { background: var(--ok-soft); color: var(--ok); } .ag-pill.out { background: #c62828; color: #fff; }
 .agent-sees { white-space: nowrap; font-size: .88rem; }
 .agent-table tr.row-so > td { background: #fdf3f2; }
+.danger-card { border-color: #efc4bd; background: #fffafa; }
+.danger-card h2 { color: var(--danger); }
+.force-form { display: flex; flex-direction: column; gap: 8px; }
+.menu a.mi.danger { color: var(--danger); }
+.act-btn { padding: 4px 9px; margin-right: 4px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--muted); font: 600 .76rem/1.2 inherit; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.act-btn:hover { border-color: #b9b5aa; color: var(--ink-2); }
+.act-btn.is-off { border-color: var(--brand); color: var(--brand); } .act-btn.is-off:hover { background: var(--brand-soft); }
+.products-table tr.row-inactive > td:first-child, .products-table tr.row-inactive > td:nth-child(2) { opacity: .55; }
+.pill.inactive { background: #ececec; color: #666; }

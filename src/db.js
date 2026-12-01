@@ -181,6 +181,7 @@ const MIGRATIONS = [
   ['users', 'perms', 'TEXT'],
   ['products', 'untracked_cost', 'INTEGER'],
   ['products', 'deleted_at', 'TEXT'],
+  ['orders', 'force_cancelled_at', 'TEXT'],
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
@@ -536,7 +537,17 @@ export function createRepo(db, opts) {
         return p;
       });
     },
-    /** Every product that isn't deleted is available for new orders (there is no 'hidden' option). */
+    /** Deactivate / activate: inactive products can't be added to new orders and don't show on the agent list. */
+    setProductActive(id, active, user = null) {
+      const p = q('SELECT * FROM products WHERE id = ?').get(id);
+      if (!p || p.deleted_at) throw new UserError('Product not found');
+      if (Boolean(p.active) === Boolean(active)) return false;
+      q('UPDATE products SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+      q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,0,?,?,?,?,?,?)')
+        .run(id, p.stock, active ? 'Product activated' : 'Product deactivated', 'product', id, null, user?.name || null);
+      return true;
+    },
+    /** Make every inactive (not deleted) product active again. */
     showHiddenProducts() { return Number(q('UPDATE products SET active = 1 WHERE active = 0 AND deleted_at IS NULL').run().changes); },
     restoreProduct(id, user = null) {
       return tx(db, () => {
@@ -799,6 +810,27 @@ export function createRepo(db, opts) {
         }
         addEvent(id, 'status', `${o.status} → ${status}${source !== 'admin' ? ` (${source})` : ''}${message ? ` — ${message}` : ''}`, user?.name);
         return true;
+      });
+    },
+
+    /**
+     * Admin force cancel: any order, any status. Courier updates can't move it again afterwards.
+     * restock = true puts the products back in stock; false = they're gone (e.g. lost or kept by the customer).
+     */
+    forceCancel(id, { reason, restock: putBack = true, user = null } = {}) {
+      reason = String(reason || '').trim().slice(0, 300);
+      if (!reason) throw new UserError('Write why the order is force-cancelled');
+      return tx(db, () => {
+        const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+        if (!o) throw new UserError('Order not found');
+        if (o.status === 'cancelled') throw new UserError(`${o.invoice_no} is already cancelled`);
+        if (o.stock_held) {
+          if (putBack) restock(id, +1, 'Order force-cancelled', user); // otherwise the stock stays out (written off with the order)
+          q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
+        }
+        q("UPDATE orders SET status = 'cancelled', force_cancelled_at = datetime('now'), packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
+        addEvent(id, 'status', `${o.status} → cancelled (FORCE CANCEL${o.stock_held ? (putBack ? ', products back in stock' : ', products NOT returned to stock') : ''}) — ${reason}`, user?.name);
+        return o;
       });
     },
 
