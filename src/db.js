@@ -217,6 +217,7 @@ export function openDb(file) {
   }
   if (added.has('orders.stock_held')) migrateStockHolding(db);
   db.exec(INDEXES);
+  backfillLedger(db);
   db.exec('DELETE FROM sessions WHERE user_id IS NULL'); // v1 sessions had no user
   // Backfill customers from existing orders (no-op once done)
   db.exec(`INSERT OR IGNORE INTO customers (phone, name, address)
@@ -240,6 +241,48 @@ function migrateStockHolding(db) {
       db.prepare('UPDATE orders SET stock_held = 0 WHERE id = ?').run(o.id);
       db.prepare("INSERT INTO order_events (order_id, kind, message) VALUES (?, 'stock', 'Stock released: pending orders no longer hold stock (taken when confirmed)')").run(o.id);
     }
+  });
+}
+
+/**
+ * One-time fix: the stock ledger was added after orders already took stock on confirm. Orders confirmed
+ * before that, and stock that existed before that, have no ledger lines — so the ledger, best sellers and
+ * "not moving" were wrong. Add the missing "Order confirmed" lines and an opening balance per product,
+ * dated before the product's first real ledger line, so the ledger adds up to the actual stock.
+ * Stock itself is never changed.
+ */
+export const BEFORE_LEDGER = 'Order confirmed (before stock ledger)';
+export const OPENING_BEFORE = 'Opening stock (before stock ledger)';
+function backfillLedger(db) {
+  if (db.prepare("SELECT value FROM settings WHERE key = 'ledger_backfill_v1'").get()) return;
+  tx(db, () => {
+    const firstMove = db.prepare('SELECT * FROM stock_moves WHERE product_id = ? ORDER BY id LIMIT 1');
+    const logged = db.prepare("SELECT COALESCE(SUM(delta),0) AS n FROM stock_moves WHERE ref_type = 'order' AND ref_id = ? AND product_id = ?");
+    const ins = db.prepare('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    const minus1s = (t) => db.prepare("SELECT datetime(?, '-1 second') AS t").get(t).t;
+    const missing = new Map(); // product_id -> [{ order, units }]
+    const lines = db.prepare(`SELECT o.id, o.invoice_no, o.created_at, o.stock_held, i.product_id, SUM(i.qty - i.returned_qty) AS held
+      FROM orders o JOIN order_items i ON i.order_id = o.id WHERE i.product_id IS NOT NULL
+      AND (o.stock_held = 1 OR EXISTS (SELECT 1 FROM stock_moves m WHERE m.ref_type = 'order' AND m.ref_id = o.id))
+      GROUP BY o.id, i.product_id ORDER BY o.created_at, o.id`).all();
+    for (const l of lines) {
+      const expected = l.stock_held ? -l.held : 0; // net effect this order should have had on stock
+      const gap = expected - logged.get(l.id, l.product_id).n;
+      if (gap < 0) { if (!missing.has(l.product_id)) missing.set(l.product_id, []); missing.get(l.product_id).push({ o: l, units: gap }); }
+    }
+    for (const p of db.prepare('SELECT id, stock, created_at FROM products').all()) {
+      const first = firstMove.get(p.id);
+      const startStock = first ? first.balance - first.delta : p.stock; // stock right before the first real line
+      const gaps = missing.get(p.id) || [];
+      const opening = startStock - gaps.reduce((a, g) => a + g.units, 0);
+      if (!gaps.length && !opening) continue;
+      const limit = first ? minus1s(first.created_at) : db.prepare("SELECT datetime('now') AS t").get().t;
+      const when = (t) => (t && t < limit ? t : limit);
+      let bal = opening;
+      if (opening) ins.run(p.id, opening, bal, OPENING_BEFORE, 'product', p.id, null, null, minus1s(when(gaps[0]?.o.created_at || p.created_at)));
+      for (const g of gaps) { bal += g.units; ins.run(p.id, g.units, bal, BEFORE_LEDGER, 'order', g.o.id, g.o.invoice_no, null, when(g.o.created_at)); }
+    }
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('ledger_backfill_v1', datetime('now'))").run();
   });
 }
 
@@ -775,7 +818,7 @@ export function createRepo(db, opts) {
       if (reason) { where.push('m.reason = ?'); args.push(reason); }
       dateFilter(from, to, where, args, 'm.created_at');
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
-      const rows = q(`SELECT m.*, p.name, p.sku FROM stock_moves m JOIN products p ON p.id = m.product_id ${w} ORDER BY m.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const rows = q(`SELECT m.*, p.name, p.sku FROM stock_moves m JOIN products p ON p.id = m.product_id ${w} ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const { n } = q(`SELECT COUNT(*) AS n FROM stock_moves m ${w}`).get(...args);
       return { rows, total: n };
     },

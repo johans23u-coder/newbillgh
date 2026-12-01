@@ -140,9 +140,9 @@ export function install(ctx) {
 
   ctx.riskCard = () => {
     const c = cfg();
-    return `<section class="card">
-  <h2>Delivery risk check</h2>
-  <p class="muted">When you type a customer number on <b>New order</b>, the app shows their Steadfast delivery history (delivered vs cancelled, across all merchants). Steadfast only shares this through the merchant panel, so enter the email and password you use to log in at steadfast.com.bd.</p>
+    return `<section class="card" id="risk">
+  <div class="row"><h2>Delivery risk check</h2><span class="badge ${c.on && c.email && c.password ? 's-delivered' : 's-cancelled'}">${c.on && c.email && c.password ? '● Merchant login set' : 'Merchant login not set'}</span></div>
+  <p class="muted"><b>This is separate from the API keys above.</b> When you type a customer number on <b>New order</b>, the app shows their Steadfast delivery history (delivered vs cancelled, across all merchants). Steadfast only shares this through the merchant panel, so enter the email and password you use to log in at steadfast.com.bd.</p>
   <form method="post" action="/courier/risk">
     <label class="check"><input type="checkbox" name="risk_on" value="1" ${c.on ? 'checked' : ''}> Check delivery risk on new orders</label>
     <div class="grid2"><label>Merchant login email <input name="merchant_email" type="email" value="${esc(c.email)}" autocomplete="off"></label>

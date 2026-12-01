@@ -167,7 +167,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
       const localLine = l.orders ? `<small>In your shop: ${l.orders} order${l.orders === 1 ? '' : 's'} · ${l.delivered} delivered · ${l.returned} returned</small>` : '<small>New customer in your shop</small>';
       if (!c) {
         riskBox.className = 'risk-box none';
-        riskBox.innerHTML = `<div class="rb-head"><b>Courier risk</b><span class="muted">${d.configured ? `couldn’t check — ${d.error || 'no answer'}` : 'not set up — add the Steadfast merchant login on the Courier page'}</span>${d.configured ? '<button type="button" class="link" data-risk-retry>Retry</button>' : ''}</div>${localLine}`;
+        riskBox.innerHTML = `<div class="rb-head"><b>Courier risk</b><span class="muted">${d.configured ? `couldn’t check — ${escH(d.error || 'no answer')}` : 'needs your Steadfast merchant panel login (separate from the API keys) — <a href="/courier#risk">add it on the Courier page</a>'}</span>${d.configured ? '<button type="button" class="link" data-risk-retry>Retry</button>' : ''}</div>${localLine}`;
         return;
       }
       const label = { low: '✓ Low risk', medium: '⚠ Medium risk', high: '⛔ High risk', new: 'No courier history' }[c.level];
@@ -214,6 +214,13 @@ document.addEventListener('click', (e) => {
     input.select();
     (navigator.clipboard ? navigator.clipboard.writeText(input.value) : Promise.resolve(document.execCommand('copy')))
       .then(() => { const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(() => (copy.textContent = t), 1500); });
+  }
+  const reveal = e.target.closest('[data-reveal]');
+  if (reveal) {
+    const input = document.getElementById(reveal.dataset.reveal);
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    reveal.textContent = show ? 'Hide' : 'Show';
   }
   const all = e.target.closest('[data-check-all]');
   if (all) {

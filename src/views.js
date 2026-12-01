@@ -474,7 +474,7 @@ ${o.consignment_id ? '' : `<form method="post" action="/orders/${o.id}/payment" 
   <ul class="events">${o.events.map((e) => `<li class="ev-${esc(e.kind)}"><time title="${fmtDate(e.created_at)}">${fmtDate(e.created_at)}</time> ${esc(e.message)}${e.user_name ? ` <small class="muted">— ${esc(e.user_name)}</small>` : ''}</li>`).join('')}</ul>
 </section>
 </div>
-<p class="muted">Customer tracking link: <code>/track?invoice=${esc(o.invoice_no)}</code> (the customer enters their phone number)</p>`;
+<p class="muted">Customer tracking link: <a href="/track?invoice=${encodeURIComponent(o.invoice_no)}" target="_blank" rel="noopener"><code>/track?invoice=${esc(o.invoice_no)}</code></a> (the customer enters their phone number)</p>`;
 }
 
 const riskBadge = (st) => st.orders <= 1 && !st.returned ? '<span class="badge">New customer</span>'
@@ -783,7 +783,7 @@ export function courierPage({ cfg, fromPage, configured, webhookUrl, readyToShip
   const admin = can(user, 'admin');
   const src = (onPage, val) => (onPage ? '<small class="muted">saved here</small>' : val ? '<small class="muted">from .env</small>' : '<small class="error-text">not set</small>');
   return `<div class="row"><h1>Courier</h1>
-  <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? '● Steadfast connected' : 'Not connected'}</span></div>
+  <span class="badge ${configured ? 's-delivered' : 's-cancelled'}">${configured ? '● Steadfast API connected' : 'API not connected'}</span></div>
 ${admin ? settingsTabs('courier') : ''}
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 
@@ -837,7 +837,7 @@ ${admin ? `<div class="grid2">
   <label>Callback URL
     <span class="copy"><input readonly value="${esc(webhookUrl)}" id="wh-url"><button type="button" class="btn ghost sm" data-copy="wh-url">Copy</button></span></label>
   <label>Auth token (Bearer) ${src(fromPage.webhookToken, cfg.webhookToken)}
-    <span class="copy"><input readonly value="${esc(cfg.webhookToken)}" id="wh-token" placeholder="Generate a token →"><button type="button" class="btn ghost sm" data-copy="wh-token" ${cfg.webhookToken ? '' : 'disabled'}>Copy</button></span></label>
+    <span class="copy"><input type="password" readonly value="${esc(cfg.webhookToken)}" id="wh-token" placeholder="Generate a token →" autocomplete="off"><button type="button" class="btn ghost sm" data-reveal="wh-token" ${cfg.webhookToken ? '' : 'disabled'}>Show</button><button type="button" class="btn ghost sm" data-copy="wh-token" ${cfg.webhookToken ? '' : 'disabled'}>Copy</button></span></label>
   <form method="post" action="/courier/settings" class="inline">
     <input type="hidden" name="regenerate_token" value="1">
     <button class="btn ghost sm" ${cfg.webhookToken ? 'data-confirm="Generate a new token? You must paste the new one into Steadfast again."' : ''}>${cfg.webhookToken ? 'Generate new token' : 'Generate token'}</button>
@@ -869,8 +869,8 @@ export function trackPage({ order, error, invoice, phone, shop }) {
   <div class="track-head">${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="">` : ''}<h1>${esc(shop.name)}</h1><p class="muted">Track your order</p></div>
   <form method="get" action="/track" class="card">
     ${error ? `<p class="error">${esc(error)}</p>` : ''}
-    <label>Invoice number <input name="invoice" value="${esc(invoice)}" placeholder="${esc(shop.invoicePrefix || 'GH')}00001" required></label>
-    <label>Your phone number <input name="phone" value="${esc(phone)}" placeholder="01XXXXXXXXX" inputmode="tel" required></label>
+    <label>Invoice number <input name="invoice" value="${esc(invoice)}" placeholder="${esc(shop.invoicePrefix || 'GH')}00001" required ${invoice ? '' : 'autofocus'}></label>
+    <label>Your phone number <input name="phone" value="${esc(phone)}" placeholder="01XXXXXXXXX" inputmode="tel" required ${invoice && !phone ? 'autofocus' : ''}></label>
     <button class="btn block">Track</button>
   </form>
   ${result}

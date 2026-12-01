@@ -23,6 +23,9 @@ const DEFAULT_SOURCES = 'Facebook,Instagram,Website,WhatsApp,Phone,Other';
 const DEFAULT_STATUS_TAGS = 'Employee Discount Order,Gift,Urgent,Exchange,Pre-order';
 const DEFAULT_PANEL_URL = 'https://steadfast.com.bd/user/consignment/{consignment_id}';
 
+// a placeholder like 01XXXXXXXXX (copied from .env.example) is not a phone number
+const realPhone = (p) => (/x{3,}/i.test(String(p || '')) ? '' : String(p || '').trim());
+
 export function createApp({ config, db, fetchImpl, log = console }) {
   V.setTz(config.tzOffsetHours);
   const tz = `${config.tzOffsetHours >= 0 ? '+' : ''}${config.tzOffsetHours} hours`;
@@ -34,7 +37,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     return {
       shop: {
         name: st.shop_name || config.shop.name,
-        phone: st.shop_phone ?? config.shop.phone,
+        phone: realPhone(st.shop_phone ?? config.shop.phone),
         address: st.shop_address ?? config.shop.address,
         email: st.shop_email ?? config.shop.email,
         logoUrl: st.shop_logo_url || '',
@@ -240,7 +243,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const shop = { ...S().shop, invoicePrefix: S().invoicePrefix };
     let order = null;
     let error = '';
-    if (invoice || phone) {
+    if (invoice && phone) { // the order-page link only fills the invoice: just show the form then
       if (!trackLimiter(clientIp(req))) error = 'Too many lookups. Please wait a few minutes.';
       else {
         const o = repo.getOrderByInvoice(invoice);
@@ -263,6 +266,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('GET', '/orders', (req, res) => {
     const sp = req.url_.searchParams;
     const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '' };
+    if (f.status && f.status !== 'with_courier' && !STATUSES.includes(f.status)) {
+      return redirect(res, `/orders${V.qs({ ...f, status: '' })}`, { type: 'error', text: `Unknown status filter "${f.status.slice(0, 40)}" — showing all orders` });
+    }
     const pageSize = 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
