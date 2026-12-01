@@ -852,3 +852,57 @@ body.drawer-lock { overflow: hidden; }
 .act-btn.is-off { border-color: var(--brand); color: var(--brand); } .act-btn.is-off:hover { background: var(--brand-soft); }
 .products-table tr.row-inactive > td:first-child, .products-table tr.row-inactive > td:nth-child(2) { opacity: .55; }
 .pill.inactive { background: #ececec; color: #666; }
+
+/* ================= motion graphics (whole site) ================= */
+/* ambient background: soft drifting colour blobs behind everything */
+.ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.ambient i { position: absolute; width: 46vmax; height: 46vmax; border-radius: 50%; filter: blur(70px); opacity: .22; animation: drift 28s ease-in-out infinite alternate; }
+.ambient i:nth-child(1) { background: #bfe5cc; top: -18vmax; left: -12vmax; }
+.ambient i:nth-child(2) { background: #f3e2b5; bottom: -22vmax; right: -14vmax; animation-duration: 34s; animation-delay: -8s; }
+.ambient i:nth-child(3) { background: #cfe0f2; top: 30%; left: 55%; width: 30vmax; height: 30vmax; opacity: .14; animation-duration: 40s; animation-delay: -15s; }
+@keyframes drift { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(6vmax, 4vmax) scale(1.08); } 100% { transform: translate(-4vmax, 7vmax) scale(.95); } }
+/* shimmer line under the top bar */
+.top::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, #4aa872, #b9e4c9, #4aa872, transparent); background-size: 200% 100%; animation: shimmer 6s linear infinite; opacity: .7; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* sliding pill behind the active menu item */
+#nav { position: relative; }
+#nav .nav-pill { position: absolute; top: 50%; height: 32px; margin-top: -16px; border-radius: 8px; background: rgba(255,255,255,.12); z-index: 0; transition: left .35s cubic-bezier(.2,.8,.2,1), width .35s cubic-bezier(.2,.8,.2,1), opacity .2s; pointer-events: none; }
+#nav a { position: relative; z-index: 1; }
+#nav.has-pill a.on { background: transparent; }
+/* brand: little bounce on hover */
+.brand { transition: letter-spacing .3s, color .2s; } .brand:hover { letter-spacing: .02em; color: #b9e4c9; }
+/* reveal on scroll (only for things below the fold; nothing stays transformed afterwards) */
+.reveal-wait { opacity: 0; transform: translateY(14px); }
+.reveal-go { opacity: 1; transform: translateY(0); transition: opacity .5s ease, transform .5s cubic-bezier(.2,.8,.2,1); }
+/* rows: accent bar slides in on hover */
+tbody tr > td:first-child { position: relative; }
+tbody tr > td:first-child::before { content: ''; position: absolute; left: 0; top: 18%; bottom: 18%; width: 3px; border-radius: 3px; background: var(--brand); transform: scaleY(0); transition: transform .2s ease; }
+tbody tr:hover > td:first-child::before { transform: scaleY(1); }
+.otable tr.row-dup > td:first-child::before, .print tbody tr > td:first-child::before, .ptable td:first-child::before { display: none; }
+/* button ripple */
+.btn, .so-btn, .act-btn, .fchip { position: relative; overflow: hidden; }
+.ripple { position: absolute; border-radius: 50%; background: currentColor; opacity: .25; transform: scale(0); animation: ripple .55s ease-out forwards; pointer-events: none; }
+@keyframes ripple { to { transform: scale(2.6); opacity: 0; } }
+/* status badges: live dot for orders that need action */
+.badge.s-pending, .badge.s-pending_return { position: relative; padding-left: 16px; }
+.badge.s-pending::before, .badge.s-pending_return::before { content: ''; position: absolute; left: 6px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: currentColor; animation: live 1.6s ease-in-out infinite; }
+@keyframes live { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+/* counters pop when they appear */
+.dup-count, .fchip span, .pcount { animation: pop-in .4s cubic-bezier(.3,1.6,.5,1) backwards .2s; }
+@keyframes pop-in { from { transform: scale(.4); opacity: 0; } }
+/* empty states float gently */
+.empty, .ag-empty { animation: float-y 3.5s ease-in-out infinite; }
+@keyframes float-y { 50% { transform: translateY(-4px); } }
+/* icons in links and buttons nudge on hover */
+.btn:hover { transform: translateY(-1px); } .btn:active { transform: translateY(0) scale(.97); }
+.tabs a:hover { color: var(--brand); }
+/* page fades a little while the next one loads */
+main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
+/* KPI / stat tiles lift on hover */
+.kpi, .wl-stat, .tile { transition: transform .2s ease, box-shadow .2s ease; }
+.kpi:hover, .wl-stat:hover, .tile:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(24,36,30,.08); }
+@media print { .ambient, .top::after { display: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .ambient i, .top::after, .badge::before, .empty, .ag-empty, .dup-count, .fchip span, .pcount { animation: none !important; }
+  .reveal-wait { opacity: 1; transform: none; } #nav .nav-pill { transition: none; }
+}

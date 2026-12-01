@@ -121,7 +121,7 @@ describe('duplicate order alert', () => {
     app.repo.setStatus(delivered, 'confirmed'); app.repo.setStatus(delivered, 'delivered', { force: true });
     app.repo.setStatus(b, 'confirmed'); // pending + confirmed still counts
 
-    const html = await admin.text('/orders');
+    const html = await admin.text('/orders?status=all');
     const row = (id) => html.match(new RegExp(`<tr class="[^"]*">\\s*<td class="w1"><input type="checkbox" name="order_id" value="${id}"`))[0];
     assert.match(row(a), /row-dup/); assert.match(row(b), /row-dup/);
     assert.ok(!/row-dup/.test(row(solo)), 'single order is not a duplicate');
@@ -138,7 +138,7 @@ describe('duplicate order alert', () => {
     assert.match(op, new RegExp(`href="/orders/${b}"`));
     // cancel one → no longer a duplicate
     app.repo.setStatus(b, 'cancelled');
-    assert.ok(!(await admin.text('/orders')).includes('⚠ Duplicate'));
+    assert.ok(!(await admin.text('/orders?status=all')).includes('⚠ Duplicate'));
     assert.ok(!(await admin.text(`/orders/${a}`)).includes('Possible duplicate order'));
   });
 });
@@ -429,7 +429,7 @@ describe('force cancel (admin) and product deactivate', () => {
     // normal cancel isn't offered once with the courier; force cancel is (admin)
     const page = await admin.text(`/orders/${a}`);
     assert.match(page, /id="force-cancel"/);
-    assert.match(await admin.text('/orders'), new RegExp(`href="/orders/${a}#force-cancel">⛔ Force cancel`));
+    assert.match(await admin.text('/orders?status=all'), new RegExp(`href="/orders/${a}#force-cancel">⛔ Force cancel`));
     // reason required
     await admin.post(`/orders/${a}/force-cancel`, { reason: '', restock: '1' });
     assert.match(admin.flash().text, /Write why/);
@@ -480,5 +480,31 @@ describe('force cancel (admin) and product deactivate', () => {
     await admin.post(`/products/${P}/active`, { active: '1' });
     assert.equal(app.repo.getProduct(P).active, 1);
     assert.match(await admin.text('/prices'), /Seasonal Jam/);
+  });
+});
+
+describe('orders open on Pending (no All tab)', () => {
+  let mock; let app; let admin;
+  before(async () => {
+    mock = await startMock();
+    app = await startApp(mock);
+    admin = browser(app.base);
+    await admin.login('admin', 'secret123');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('default is Pending; search still looks through every status', async () => {
+    const P = app.repo.saveProduct({ name: 'Tab Item', price: 100, stock: 20, active: 1 });
+    const pend = await makeOrder(admin, [[P, 1]]);
+    const conf = await makeOrder(admin, [[P, 1]], { status: 'confirmed' });
+    const ids = (h) => [...h.matchAll(/name="order_id" value="(\d+)"/g)].map((m) => Number(m[1]));
+    const h = await admin.text('/orders');
+    assert.ok(!/<a href="\/orders[^"]*"[^>]*>All<\/a>/.test(h), 'no All tab');
+    assert.match(h, /<a href="\/orders\?status=pending" class="on">Pending<\/a>/);
+    assert.deepEqual(ids(h), [pend]);
+    assert.deepEqual(ids(await admin.text('/orders?status=confirmed')), [conf]);
+    const inv = app.repo.getOrder(conf).invoice_no;
+    assert.deepEqual(ids(await admin.text(`/orders?q=${inv}`)), [conf], 'search finds confirmed orders too');
+    assert.deepEqual(ids(await admin.text('/orders?status=all')).sort(), [pend, conf].sort());
   });
 });
