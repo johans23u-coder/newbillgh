@@ -184,6 +184,7 @@ describe('courier delivery risk check', () => {
     panel = http.createServer((req, res) => {
       const cookies = Object.fromEntries(String(req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')));
       seen.push(`${req.method} ${req.url}`);
+      if (!/Mozilla/.test(req.headers['user-agent'] || '')) { res.writeHead(403); return res.end('blocked'); }
       if (req.method === 'GET' && req.url === '/login') {
         res.writeHead(200, { 'Set-Cookie': ['XSRF-TOKEN=abc%3D%3D; path=/', 'steadfast_courier_session=guest; path=/'], 'Content-Type': 'text/html' });
         return res.end('<form><input type="hidden" name="_token" value="csrf123"></form>');
@@ -192,7 +193,7 @@ describe('courier delivery risk check', () => {
         let body = ''; req.on('data', (c) => { body += c; });
         return req.on('end', () => {
           const f = new URLSearchParams(body);
-          const ok = f.get('_token') === 'csrf123' && f.get('email') === 'shop@example.com' && f.get('password') === 'right-pass' && cookies.steadfast_courier_session === 'guest';
+          const ok = req.headers.referer?.endsWith('/login') && f.get('_token') === 'csrf123' && f.get('email') === 'shop@example.com' && f.get('password') === 'right-pass' && cookies.steadfast_courier_session === 'guest';
           res.writeHead(302, ok ? { Location: '/dashboard', 'Set-Cookie': 'steadfast_courier_session=authed; path=/' } : { Location: '/login' });
           res.end();
         });
@@ -214,22 +215,42 @@ describe('courier delivery risk check', () => {
     assert.deepEqual(parseRisk({ total_delivered: 8, total_cancelled: 2, frauds: [] }), { delivered: 8, cancelled: 2, frauds: 0 });
     assert.deepEqual(parseRisk({ delivered: 3, cancelled: 0 }), { delivered: 3, cancelled: 0, frauds: 0 });
     assert.equal(parseRisk({ hello: 1 }), null);
+    assert.deepEqual(parseRisk({ data: { Total_Delivered: 5, Total_Cancelled: 5 } }), { delivered: 5, cancelled: 5, frauds: 0 });
+    assert.deepEqual(parseRisk({ delivered_count: 2, cancelled_count: 1, total_reports: 3 }), { delivered: 2, cancelled: 1, frauds: 3 });
     assert.deepEqual(riskLevel({ delivered: 9, cancelled: 1 }), { level: 'low', ratio: 90 });
     assert.deepEqual(riskLevel({ delivered: 1, cancelled: 4 }), { level: 'high', ratio: 20 });
     assert.deepEqual(riskLevel({}), { level: 'new', ratio: null });
   });
 
-  test('not set up → local history only; set up → Steadfast history via merchant login', async () => {
+  test('official API (parcel API keys) is used first', async () => {
+    mock.fraud = (url) => (url.includes('/score/') ? { status: 200, delivered_count: 12, cancelled_count: 3, total_reports: 1 } : null);
+    let d = await (await admin.get('/orders/risk?phone=01733333333')).json();
+    assert.equal(d.via, 'api');
+    assert.deepEqual({ ...d.courier }, { delivered: 12, cancelled: 3, frauds: 1, level: 'low', ratio: 80, total: 15 });
+    assert.equal(mock.fraudCalls.at(-1).url, '/fraud_check/score/01733333333');
+    assert.ok(mock.fraudCalls.at(-1).key, 'sends Api-Key');
+    // score-only answer
+    mock.fraud = { delivery_ratio: '45%', volume_range: '10-20' };
+    d = await (await admin.get('/orders/risk?phone=01744444443&fresh=1')).json();
+    assert.equal(d.courier.level, 'high'); assert.equal(d.courier.ratio, 45); assert.equal(d.courier.volume, '10-20');
+    await admin.post('/courier/risk/test', { phone: '01733333334' });
+    assert.match(admin.flash().text, /via Steadfast API keys/);
+    mock.fraud = null;
+  });
+
+  test('API gives nothing → merchant panel; clear errors when neither works', async () => {
     let d = await (await admin.get('/orders/risk?phone=01811111111')).json();
-    assert.equal(d.valid, true); assert.equal(d.configured, false); assert.equal(d.courier, null);
+    assert.equal(d.valid, true); assert.equal(d.configured, true); assert.equal(d.courier, null);
+    assert.match(d.error, /API 404/); assert.match(d.error, /merchant login not set/);
     assert.match(await admin.text('/courier'), /Delivery risk check/);
     await admin.post('/courier/risk', { risk_on: '1', merchant_email: 'shop@example.com', merchant_password: 'wrong', merchant_host: panelBase });
     await admin.post('/courier/risk/test', { phone: '01811111111' });
     assert.match(admin.flash().text, /login failed/);
     await admin.post('/courier/risk', { risk_on: '1', merchant_email: 'shop@example.com', merchant_password: 'right-pass', merchant_host: panelBase });
     await admin.post('/courier/risk/test', { phone: '01811111111' });
-    assert.match(admin.flash().text, /18 delivered, 2 cancelled \(90% success\)/);
+    assert.match(admin.flash().text, /via merchant panel login\) — 01811111111: 18 delivered, 2 cancelled \(90% success\)/);
     d = await (await admin.get('/orders/risk?phone=+8801811111111')).json();
+    assert.equal(d.via, 'panel');
     assert.deepEqual({ ...d.courier }, { delivered: 18, cancelled: 2, frauds: 0, level: 'low', ratio: 90, total: 20 });
     d = await (await admin.get('/orders/risk?phone=01922222222')).json();
     assert.equal(d.courier.level, 'high'); assert.equal(d.courier.frauds, 1);

@@ -925,7 +925,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // Each module adds its own tables, pages and routes. Hooks let them react to app events.
   const hooks = { request: [], orderCreated: [], orderEdited: [], stop: [], start: [] };
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
-  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl,
+  const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl, sfConfig,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
   for (const m of [inventory, purchases, hrm, reports, notify, risk]) m.install(ctx);
 

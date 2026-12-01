@@ -9,7 +9,7 @@ export const quiet = { log() {}, warn() {}, error() {} };
 
 /** Fake Steadfast + SMS gateway. */
 export async function startMock() {
-  const m = { sent: [], sms: [], status: 'in_review', smsFail: false };
+  const m = { sent: [], sms: [], status: 'in_review', smsFail: false, fraud: null, fraudCalls: [] };
   m.server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
@@ -24,6 +24,11 @@ export async function startMock() {
         const b = JSON.parse(body);
         m.sent.push(b);
         return res.end(JSON.stringify({ status: 200, consignment: { consignment_id: 9000 + m.sent.length, invoice: b.invoice, tracking_code: `T${m.sent.length}`, status: 'in_review' } }));
+      }
+      if (req.url.startsWith('/fraud_check/')) {
+        m.fraudCalls.push({ url: req.url, key: req.headers['api-key'] });
+        if (!m.fraud) { res.statusCode = 404; return res.end('{"message":"not found"}'); }
+        return res.end(JSON.stringify(typeof m.fraud === 'function' ? m.fraud(req.url) : m.fraud));
       }
       if (req.url === '/get_balance') return res.end(JSON.stringify({ status: 200, current_balance: 100 }));
       if (req.url.startsWith('/status_by_cid/')) return res.end(JSON.stringify({ status: 200, delivery_status: m.status }));

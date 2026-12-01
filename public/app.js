@@ -167,15 +167,15 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
       const localLine = l.orders ? `<small>In your shop: ${l.orders} order${l.orders === 1 ? '' : 's'} · ${l.delivered} delivered · ${l.returned} returned</small>` : '<small>New customer in your shop</small>';
       if (!c) {
         riskBox.className = 'risk-box none';
-        riskBox.innerHTML = `<div class="rb-head"><b>Courier risk</b><span class="muted">${d.configured ? `couldn’t check — ${escH(d.error || 'no answer')}` : 'needs your Steadfast merchant panel login (separate from the API keys) — <a href="/courier#risk">add it on the Courier page</a>'}</span>${d.configured ? '<button type="button" class="link" data-risk-retry>Retry</button>' : ''}</div>${localLine}`;
+        riskBox.innerHTML = `<div class="rb-head"><b>Courier risk</b><span class="muted">${d.configured ? `couldn’t check — ${escH(d.error || 'no answer')}` : 'not set up — <a href="/courier#risk">turn it on on the Courier page</a>'}</span>${d.configured ? '<button type="button" class="link" data-risk-retry>Retry</button>' : ''}</div>${localLine}`;
         return;
       }
       const label = { low: '✓ Low risk', medium: '⚠ Medium risk', high: '⛔ High risk', new: 'No courier history' }[c.level];
       const pct = c.ratio ?? 0;
       riskBox.className = `risk-box lvl-${c.level}`;
-      riskBox.innerHTML = `<div class="rb-head"><b>${label}</b><span>${c.total ? `${pct}% delivered` : 'first parcel with Steadfast'}</span><button type="button" class="link" data-risk-retry title="Check again">↻</button></div>
+      riskBox.innerHTML = `<div class="rb-head"><b>${label}</b><span>${c.total || c.ratio != null ? `${pct}% delivered` : 'first parcel with Steadfast'}</span><button type="button" class="link" data-risk-retry title="Check again">↻</button></div>
         <div class="rb-bar" role="img" aria-label="${pct}% delivered"><i style="--w:${pct}%"></i></div>
-        <div class="rb-stats"><span><b>${c.total}</b> parcels</span><span class="ok-text"><b>${c.delivered}</b> delivered</span><span class="error-text"><b>${c.cancelled}</b> cancelled</span>${c.frauds ? `<span class="error-text"><b>${c.frauds}</b> fraud report${c.frauds === 1 ? '' : 's'}</span>` : ''}</div>${localLine}`;
+        <div class="rb-stats">${c.total ? `<span><b>${c.total}</b> parcels</span><span class="ok-text"><b>${c.delivered}</b> delivered</span><span class="error-text"><b>${c.cancelled}</b> cancelled</span>` : c.volume ? `<span>Parcels: <b>${escH(c.volume)}</b></span>` : ''}${c.frauds ? `<span class="error-text"><b>${c.frauds}</b> fraud report${c.frauds === 1 ? '' : 's'}</span>` : ''}</div>${localLine}`;
     } catch {
       riskBox.className = 'risk-box none'; riskBox.innerHTML = '<div class="rb-head"><b>Courier risk</b><span class="muted">check failed</span><button type="button" class="link" data-risk-retry>Retry</button></div>';
     }

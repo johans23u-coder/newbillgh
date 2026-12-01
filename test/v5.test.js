@@ -85,7 +85,7 @@ describe('tracking page, courier page, order filters', () => {
     app.repo.setSettings({ sf_webhook_token: 'secret-token-123' });
     const html = await admin.text('/courier');
     assert.match(html, /Steadfast API connected|API not connected/);
-    assert.match(html, /Merchant login not set/);
+    assert.match(html, /● Uses API keys/);
     assert.match(html, /separate from the API keys/);
     assert.match(html, /<input type="password" readonly value="[^"]*" id="wh-token"/);
     assert.match(html, /data-reveal="wh-token"/);
