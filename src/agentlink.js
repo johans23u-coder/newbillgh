@@ -150,7 +150,10 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
     const note = String(b.get('agent_note') || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     q('UPDATE products SET agent_note = ? WHERE id = ?').run(note || null, id);
-    redirect(res, to, { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
+    const flagged = ctx.auditor ? ctx.auditor.agentNoteSaved(p, req.user) : [];
+    redirect(res, to, flagged.length
+      ? { type: 'warn', text: `${p.name}: note saved. 🛡 Check: ${flagged[0].reason}` }
+      : { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/settings', async (req, res) => {

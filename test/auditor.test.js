@@ -153,6 +153,62 @@ describe('inventory auditor agent', () => {
     assert.equal(mv.reason, 'Auditor correction'); assert.equal(mv.delta, -405);
   });
 
+  test('SKU: wrong barcode check digit, SKU swapped between two products, swap fixed back', async () => {
+    const S1 = prod('Sun Stick', '8809874650012', 900, 400); const S2 = prod('Sun Gel', '8809874650029', 950, 420);
+    const edit = (id, name, sku) => admin.post('/products', { id, name, sku, price: name === 'Sun Stick' ? 900 : 950, cost: name === 'Sun Stick' ? 400 : 420 });
+    await edit(S1, 'Sun Stick', '8809874650015'); // last digit mistyped
+    let a = lastAlert();
+    assert.equal(a.category, 'wrong_sku'); assert.match(a.reason, /wrong check digit/);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'restore' });
+    assert.equal(app.repo.getProduct(S1).sku, '8809874650012');
+    // swap: S1 → temp, S2 → S1's code, S1 → S2's code
+    await edit(S1, 'Sun Stick', 'TEMP-1');
+    await edit(S2, 'Sun Gel', '8809874650012');
+    a = lastAlert();
+    assert.equal(a.category, 'exchange'); assert.match(a.reason, /SKU 8809874650012 was moved from Sun Stick to Sun Gel/);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'fix' });
+    assert.equal(app.repo.getProduct(S2).sku, '8809874650029');
+    assert.equal(app.repo.getProduct(S1).sku, '8809874650012');
+  });
+
+  test('picture: same photo as another product, and a removed photo', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const P1 = prod('Pink Clay Mask', 'PCM', 700, 300); const P2 = prod('Green Clay Mask', 'GCM', 700, 300);
+    await admin.post('/products', { id: P1, name: 'Pink Clay Mask', sku: 'PCM', price: 700, cost: 300, image_data: png });
+    await admin.post('/products', { id: P2, name: 'Green Clay Mask', sku: 'GCM', price: 700, cost: 300, image_data: png });
+    let a = lastAlert();
+    assert.equal(a.category, 'wrong_picture'); assert.match(a.reason, /Green Clay Mask now has the same photo as Pink Clay Mask/);
+    const img = app.repo.getProduct(P1).image_url;
+    await admin.post('/products', { id: P1, name: 'Pink Clay Mask', sku: 'PCM', price: 700, cost: 300, image_url: '' });
+    a = lastAlert();
+    assert.match(a.reason, /photo of Pink Clay Mask was removed/);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'restore' });
+    assert.equal(app.repo.getProduct(P1).image_url, img);
+    assert.match(await admin.text('/inventory/auditor'), /class="aud-img"/);
+  });
+
+  test('agent prices: a discount price typed in the note is flagged; fix moves it to the discount box', async () => {
+    const N = prod('Night Cream', 'NC', 1200, 700);
+    const r = await admin.post(`/inventory/agent/${N}/note`, { agent_note: 'Offer price 990 tk this week' });
+    assert.equal(r.status, 303);
+    const fl = admin.flash();
+    assert.equal(fl.type, 'warn'); assert.match(fl.text, /looks like a discount price typed in the note/);
+    let a = lastAlert();
+    assert.equal(a.category, 'agent_note'); assert.ok(a.risk >= 60);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'fix' });
+    const p = app.ctx.db.prepare('SELECT discount_price, agent_note FROM products WHERE id = ?').get(N);
+    assert.equal(p.discount_price, 990); assert.equal(p.agent_note, 'this week');
+    // below cost → higher risk; percent; normal notes are fine
+    await admin.post(`/inventory/agent/${N}/note`, { agent_note: 'দাম ৬৫০ টাকা' });
+    a = lastAlert(); assert.ok(a.risk >= 80); assert.match(a.reason, /below the cost price/);
+    await admin.post(`/inventory/agent/${N}/note`, { agent_note: '15% off for agents' });
+    assert.match(lastAlert().reason, /says 15%/);
+    const before = alerts().length;
+    await admin.post(`/inventory/agent/${N}/note`, { agent_note: '50ml jar, ships in 2 days' });
+    assert.equal(alerts().length, before);
+    assert.equal(admin.flash().type, 'ok');
+  });
+
   test('before-save warning, filters, staff view, audit log, report, banner, access', async () => {
     const C = db.prepare("SELECT id FROM products WHERE sku = 'CT'").get().id;
     const pre = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'purchase', supplier_id: sid, items: [{ product_id: C, qty: 10, cost: 1250 }] })).json();

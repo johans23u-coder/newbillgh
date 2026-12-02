@@ -1057,3 +1057,5 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .aud-dialog ul { padding-left: 18px; margin: 8px 0; } .aud-dialog li { margin: 6px 0; }
 .aud-dbtns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 @media (max-width: 640px) { .aud-noteform { margin-left: 0; width: 100%; } .aud-noteform input { flex: 1; } .aud-mrow b { min-width: 100%; } }
+.live-toast.warn { background: #8a5a00; }
+.aud-img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); vertical-align: middle; } .aud-txt { font-family: inherit; } .aud-mrow input.wide { width: 260px; }
