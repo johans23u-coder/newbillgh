@@ -231,7 +231,7 @@ Content-Type: application/json
   "customer_name": "Rahim",
   "customer_phone": "01712345678",
   "customer_address": "House 5, Road 2, Mirpur 10, Dhaka",
-  "delivery_zone": "inside",          // or "outside"; sets the delivery charge from Settings
+  "delivery_zone": "inside",          // "inside", "suburban" or "outside"; sets the delivery charge from Settings
   "items": [{ "sku": "GH-001", "qty": 2 }],
   "paid": 0,                          // advance paid, optional
   "discount": 0,                      // optional

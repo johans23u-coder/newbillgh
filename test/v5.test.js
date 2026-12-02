@@ -832,3 +832,29 @@ describe('new order phone box clean-up', () => {
     assert.equal(app.repo.getOrder(id).customer_phone, '01712345678');
   });
 });
+
+describe('sub-urban delivery area', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('own charge in Settings, picked on the order form, used when the charge is left empty', async () => {
+    const st = await admin.text('/settings');
+    assert.match(st, /name="delivery_suburban"[^>]*value="100"/);
+    const s = app.repo.getSettings();
+    await admin.post('/settings', { shop_name: 'Shop', shop_phone: '', shop_email: '', shop_address: '', shop_logo_url: '', invoice_footer: '', invoice_prefix: s.invoice_prefix || app.settings().invoicePrefix,
+      delivery_inside: '60', delivery_suburban: '90', delivery_outside: '120', low_stock: '5', public_url: '', panel_url: '', order_sources: 'Facebook', status_tags: '' });
+    assert.equal(app.settings().deliverySuburban, 90);
+    const form = await admin.text('/orders/new');
+    assert.match(form, /<option value="suburban" >Sub-urban — ৳90<\/option>|<option value="suburban"\s*>Sub-urban — ৳90<\/option>/);
+    assert.match(form, /data-suburban="90"/);
+    const P = app.repo.saveProduct({ name: 'Sub Item', sku: 'SUB1', price: 500, cost: 200, stock: 5, active: 1 });
+    const id = await makeOrder(admin, [[P, 1]], { extra: { delivery_zone: 'suburban', delivery_charge: '' } });
+    const o = app.repo.getOrder(id);
+    assert.equal(o.delivery_zone, 'suburban');
+    assert.equal(o.delivery_charge, 90);
+    assert.equal(o.total, 590);
+    assert.match(await admin.text(`/orders/${id}`), /Delivery \(sub-urban\)/);
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /zone\.value === 'suburban' \? form\.dataset\.suburban/);
+  });
+});

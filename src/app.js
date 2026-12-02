@@ -47,6 +47,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       invoicePrefix: st.invoice_prefix || config.invoicePrefix,
       deliveryInside: num(st.delivery_inside, config.defaultDeliveryCharge),
       deliveryOutside: num(st.delivery_outside, config.deliveryOutside),
+      deliverySuburban: num(st.delivery_suburban, config.deliverySuburban ?? 100),
       lowStock: num(st.low_stock, 5),
       sources: (st.order_sources || DEFAULT_SOURCES).split(',').map((x) => x.trim()).filter(Boolean),
       requirePacking: st.require_packing === '1',
@@ -736,11 +737,13 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!/^[A-Za-z0-9-]{1,6}$/.test(g('invoice_prefix'))) return err('Invoice prefix: 1–6 letters, numbers or dashes');
     if (g('shop_logo_url') && !/^https:\/\/\S+$/.test(g('shop_logo_url'))) return err('Logo URL must start with https://');
     if (g('public_url') && !/^https?:\/\/[^\s/]+$/.test(g('public_url').replace(/\/+$/, ''))) return err('Public address must look like https://billing.etechs.net');
+    const suburban = g('delivery_suburban') === '' ? String(S().deliverySuburban) : g('delivery_suburban'); // left out → keep
     for (const k of ['delivery_inside', 'delivery_outside', 'low_stock']) if (!/^\d+$/.test(g(k))) return err('Delivery charges and low-stock level must be whole numbers');
+    if (!/^\d+$/.test(suburban)) return err('Delivery charges and low-stock level must be whole numbers');
     repo.setSettings({
       shop_name: g('shop_name'), shop_phone: g('shop_phone'), shop_email: g('shop_email'), shop_address: g('shop_address'),
       shop_logo_url: g('shop_logo_url'), invoice_footer: g('invoice_footer'), invoice_prefix: g('invoice_prefix').toUpperCase(),
-      delivery_inside: g('delivery_inside'), delivery_outside: g('delivery_outside'), low_stock: g('low_stock'),
+      delivery_inside: g('delivery_inside'), delivery_outside: g('delivery_outside'), delivery_suburban: suburban, low_stock: g('low_stock'),
       order_sources: g('order_sources').split(',').map((x) => x.trim()).filter(Boolean).join(','),
       require_packing: b.get('require_packing') === '1' ? '1' : '0',
       status_tags: b.has('status_tags') ? g('status_tags').split(',').map((x) => x.trim()).filter(Boolean).join(',') : undefined,

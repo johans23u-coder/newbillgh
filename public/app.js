@@ -194,7 +194,7 @@ function pickBatch({ title, sub = '', options }) {
     if (!tbody.children.length) { e.preventDefault(); sInput?.focus(); document.getElementById('items-empty')?.classList.add('shake'); setTimeout(() => document.getElementById('items-empty')?.classList.remove('shake'), 500); }
   });
   zone?.addEventListener('change', () => {
-    dc.value = zone.value === 'outside' ? form.dataset.outside : form.dataset.inside;
+    dc.value = zone.value === 'outside' ? form.dataset.outside : zone.value === 'suburban' ? form.dataset.suburban : form.dataset.inside;
     recalc();
   });
   form.addEventListener('input', recalc);
