@@ -18,6 +18,7 @@ import * as risk from './risk.js';
 import * as agentlink from './agentlink.js';
 import * as tasks from './tasks.js';
 import * as checker from './checker.js';
+import * as auditor from './auditor.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -293,7 +294,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         ['/purchases/list', '🛒', 'Purchases'], ['/courier', '🚚', 'Courier'], ['/reports', '📊', 'Reports'], ['/hrm', '⏱', 'HRM']].filter(([h]) => canOpen(req.user, h));
       return page(req, res, 'Welcome', V.welcomePage({ user: req.user, work: ctx.hrm?.myDay(req.user.id) || {}, shortcuts, shop: S().shop, tzHours: Number(tz.match(/-?\d+/)[0]) }), { active: 'dash' });
     }
-    page(req, res, 'Dashboard', V.dashboardPage(repo.dashboard(), { steadfastOn: courier.configured, user: req.user }), { active: 'dash' });
+    page(req, res, 'Dashboard', V.dashboardPage(repo.dashboard(), { steadfastOn: courier.configured, user: req.user, extra: [ctx.auditorAlertLine?.(req.user)].filter(Boolean) }), { active: 'dash' });
   });
 
   // ================================================================ orders
@@ -645,7 +646,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       // whole inventory (not just the search): stock × cost price and stock × selling price
       stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
       stockPrice: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
-      notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : ''),
+      notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : '') + (ctx.auditorBanner ? ctx.auditorBanner(req.user) : ''),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
   on('GET', '/products', (req, res) => {
@@ -703,8 +704,11 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const existing = values.id ? repo.getProduct(Number(values.id)) : null;
       if (values.id && (!existing || existing.deleted_at)) throw new UserError('Product not found');
       values.stock = existing ? existing.stock : 0;
-      repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: existing ? Boolean(existing.active) : true }, req.user); // active/inactive is changed with the Deactivate button
-      redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `Saved “${values.name}”` });
+      const savedId = repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: existing ? Boolean(existing.active) : true }, req.user); // active/inactive is changed with the Deactivate button
+      const flagged = ctx.auditor ? ctx.auditor.productSaved(existing, existing ? existing.id : savedId, req.user, { warned: values.audit_ack === '1' }) : [];
+      redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), flagged.length && can(req.user, 'admin')
+        ? { type: 'warn', text: `Saved “${values.name}”. 🛡 Auditor: ${flagged[0].reason}`, link: { href: '/inventory/auditor', label: 'Review alert' } }
+        : { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       const ex = values.id ? repo.getProduct(Number(values.id)) : null;
@@ -731,6 +735,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       if (!delta) throw new UserError('Enter a number like 5 or -2');
       const reason = { count: 'Stock count corrected', damaged: 'Damaged / lost', manual: 'Manual adjustment' }[fb.get('reason')] || 'Manual adjustment';
       repo.adjustStock(id, delta, { user: req.user, note: fb.get('note'), reason });
+      ctx.auditor?.stockAdjusted(p0, delta, req.user, fb.get('note'));
       const p = repo.getProduct(id);
       redirect(res, to.replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), { type: 'ok', text: `${p.name}: stock ${delta > 0 ? '+' : ''}${delta} → ${p.stock} (${reason})` });
     });
@@ -1073,7 +1078,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
   const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl, sfConfig, safeEqual,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
-  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker]) m.install(ctx);
+  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor]) m.install(ctx);
 
   // ================================================================ request handling
   async function handle(req, res) {

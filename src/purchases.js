@@ -306,10 +306,14 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
     values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], cost: costs[i], lot_no: lotNos[i] || '', expiry: exps[i] || '' }));
     try {
       const id = P.createPurchase(values, req.user);
+      const flagged = ctx.auditor ? ctx.auditor.purchaseSaved(id, req.user, { warned: values.audit_ack === '1' }) : [];
       const warn = ctx.checkPurchase ? ctx.checkPurchase(id) : [];
+      const admin = ctx.can(req.user, 'admin');
+      const aud = admin && flagged.length ? `🛡 Auditor raised ${flagged.length} alert${flagged.length === 1 ? '' : 's'}${flagged.some((a) => a.risk >= 80) ? ' (critical)' : ''}: ${flagged[0].reason}` : '';
       redirect(res, `/purchases/${id}`, warn.length
-        ? { type: 'warn', text: `Purchase saved — stock added. 🤖 Please check: ${warn.slice(0, 2).map((f) => `${f.product.name}: ${f.detail}`).join(' · ')}`, link: { href: '/inventory/checker', label: 'Open checker' } }
-        : { type: 'ok', text: `Purchase saved — stock added` });
+        ? { type: 'warn', text: `Purchase saved — stock added. 🤖 Please check: ${warn.slice(0, 2).map((f) => `${f.product.name}: ${f.detail}`).join(' · ')}${aud ? ` · ${aud}` : ''}`, link: aud ? { href: '/inventory/auditor', label: 'Review alerts' } : { href: '/inventory/checker', label: 'Open checker' } }
+        : aud ? { type: 'warn', text: `Purchase saved — stock added. ${aud}`, link: { href: '/inventory/auditor', label: 'Review alerts' } }
+          : { type: 'ok', text: `Purchase saved — stock added` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       newView(req, res, { error: e.message, values }, 400);
