@@ -1028,3 +1028,23 @@ describe('new added lists, admin batch editing, purchase boxes, log boxes', () =
     assert.match(js, /\.scroll10/);
   });
 });
+
+describe('new purchase: taka mark, totals, capital lot, keyboard entry', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('form pieces are there and lot / batch is saved in capitals', async () => {
+    const form = await admin.text('/purchases/new');
+    assert.match(form, /<span class="money"><input type="number" name="cost"/);
+    assert.match(form, /<dt>Total products<\/dt><dd id="p-lines">0<\/dd><dt>Total quantity<\/dt><dd id="p-units">0<\/dd>/);
+    assert.match(form, /name="lot_no" class="in-lot"[^>]*autocapitalize="characters"/);
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /const order = \['lot_no', 'exp-y', 'exp-m', 'exp-d', 'qty', 'cost'\]/);
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Caps Sup' });
+    const P = app.repo.saveProduct({ name: 'Caps Item', sku: 'CI1', price: 300, cost: 0, stock: 0, active: 1 });
+    const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+    for (const [k, v] of [['product_id', P], ['qty', 3], ['cost', 100], ['lot_no', 'ab-12c'], ['expiry', '2027-05-00']]) f.append(k, v);
+    assert.equal((await admin.post('/purchases', f)).status, 303);
+    assert.equal(app.repo.lotsForProduct(P)[0].lot_no, 'AB-12C');
+  });
+});
