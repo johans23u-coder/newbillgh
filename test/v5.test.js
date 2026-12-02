@@ -818,3 +818,17 @@ describe('purchase lot / expiry required; risk check number clean-up', () => {
     assert.ok(mock.fraudCalls.every((c) => c.url.endsWith('/01712345678')), 'sends the number starting with 0, never 880 / 88');
   });
 });
+
+describe('new order phone box clean-up', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('the box cleans +880 / spaces / dashes in the browser, and the server saves 01XXXXXXXXX', async () => {
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /const cleanPhone = /);
+    assert.match(await admin.text('/orders/new'), /name="customer_phone"[^>]*inputmode="numeric"/);
+    const P = app.repo.saveProduct({ name: 'Phone Item', sku: 'PH1', price: 100, cost: 50, stock: 5, active: 1 });
+    const id = await makeOrder(admin, [[P, 1]], { extra: { customer_phone: '+880 1712-345678' } });
+    assert.equal(app.repo.getOrder(id).customer_phone, '01712345678');
+  });
+});

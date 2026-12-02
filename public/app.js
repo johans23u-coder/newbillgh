@@ -205,6 +205,12 @@ function pickBatch({ title, sub = '', options }) {
   const info = $('#customer-info');
   const blockedBox = $('#allow-blocked');
   let last = '';
+  // keep only digits; +880 / 880 / 88 in front is dropped so the number starts with 0
+  const cleanPhone = (v) => { let d = String(v || '').replace(/\D/g, ''); if (d.startsWith('880')) d = d.slice(2); else if (d.startsWith('88') && d.length >= 13) d = d.slice(2); return d.slice(0, 11); };
+  const tidy = () => { const v = cleanPhone(phone.value); if (v !== phone.value) { phone.value = v; try { phone.setSelectionRange(v.length, v.length); } catch { /* ignore */ } } };
+  phone.addEventListener('input', tidy);
+  form.addEventListener('submit', tidy);
+  tidy();
   async function lookup() {
     const p = phone.value.replace(/\D/g, '');
     if (p.length < 11 || p === last) return;
