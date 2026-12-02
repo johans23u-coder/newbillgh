@@ -191,7 +191,8 @@ const MIGRATIONS = [
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
-  ['order_items', 'lot_key', 'TEXT'], // batch chosen for this line ("lot no|expiry"); NULL = oldest first
+  ['order_items', 'lot_key', 'TEXT'],
+  ['products', 'checked_at', 'TEXT'], // NULL = newly added, not checked yet (Inventory → Products → New added) // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],
 ];
@@ -227,6 +228,7 @@ export function openDb(file) {
     if (!cols.includes(col)) { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`); added.add(`${table}.${col}`); }
   }
   if (added.has('orders.stock_held')) migrateStockHolding(db);
+  if (added.has('products.checked_at')) db.exec("UPDATE products SET checked_at = datetime('now')"); // products from before count as checked
   db.exec(INDEXES);
   backfillLedger(db);
   db.exec('DELETE FROM sessions WHERE user_id IS NULL'); // v1 sessions had no user

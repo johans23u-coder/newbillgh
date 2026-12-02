@@ -949,3 +949,22 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .hist-sum .btn { margin-left: auto; }
 .exp-pick { display: flex; gap: 4px; } .exp-pick select { min-width: 0; padding-left: 6px; padding-right: 4px; } .exp-pick .exp-y { width: 5.4em; } .exp-pick .exp-m { width: 6.6em; } .exp-pick .exp-d { width: 7.6em; }
 .hist-tools { flex-wrap: wrap; } .hist-tools .psearch-box { flex: 1 1 280px; } .hist-dates { display: inline-flex; gap: 6px; align-items: center; } .hist-dates input { width: auto; }
+.pill.new { background: #e6f0ff; color: #1d4fa3; font-weight: 700; }
+.chk-btn { border: 1.5px solid #9cc3a9; background: #eaf6ee; color: #1f6b3d; font: inherit; font-size: .82rem; font-weight: 700; border-radius: 8px; padding: 4px 9px; cursor: pointer; }
+.chk-btn:hover { background: #d8efe0; }
+.new-hint { margin: 0 16px 8px; padding: 9px 12px; background: #eef4ff; border: 1px solid #cfdcf7; border-radius: 10px; font-size: .9rem; color: #1f3a6b; }
+.scroll10 { max-height: 520px; overflow-y: auto; position: relative; overscroll-behavior: contain; }
+.scroll10 thead th { position: sticky; top: 0; background: var(--card, #fff); z-index: 1; box-shadow: 0 1px 0 var(--line); }
+/* purchase line: compact expiry, coloured qty / cost */
+.w-lot { width: 118px; } .w-exp { width: 1%; white-space: nowrap; }
+.in-lot { width: 100%; min-width: 90px; }
+.exp-pick { gap: 3px; flex-wrap: nowrap; }
+.exp-pick select { padding: 7px 18px 7px 7px; background-position: right 4px center; font-size: .9rem; }
+.exp-pick .exp-y { width: 4.9em; } .exp-pick .exp-m { width: 5.9em; } .exp-pick .exp-d { width: 4.4em; }
+@supports (field-sizing: content) { .exp-pick select { field-sizing: content; width: auto !important; min-width: 3.4em; } }
+.in-qty { width: 4.8em; background: #eaf3ff; border-color: #b8d2f1; font-weight: 600; }
+.in-cost { width: 6.6em; background: #f6ede2; border-color: #dbc3a3; font-weight: 600; }
+.in-qty:focus { border-color: #4a86d4; background: #f2f8ff; } .in-cost:focus { border-color: #a5763f; background: #fbf5ee; }
+.lot-edit { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.lot-row { display: grid; grid-template-columns: 1fr; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--card, #fff); }
+.lot-row.is-empty { opacity: .65; } .lot-row label { margin: 0; } .lot-row .btn { justify-self: start; }

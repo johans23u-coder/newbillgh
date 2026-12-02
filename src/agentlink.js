@@ -13,8 +13,11 @@ const DEFAULT_URL = 'https://gh.etechs.net/prices';
 export function install(ctx) {
   const { on, repo, db, redirect, formBody, send, back, S, page } = ctx;
   const q = (sql) => db.prepare(sql);
-  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0'], ['agent_note', 'TEXT']]) {
-    if (!q('PRAGMA table_info(products)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE products ADD COLUMN ${col} ${ddl}`);
+  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0'], ['agent_note', 'TEXT'], ['agent_checked_at', 'TEXT']]) {
+    if (!q('PRAGMA table_info(products)').all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE products ADD COLUMN ${col} ${ddl}`);
+      if (col === 'agent_checked_at') db.exec("UPDATE products SET agent_checked_at = datetime('now')"); // products from before count as checked
+    }
   }
   db.exec(`
 CREATE TABLE IF NOT EXISTS agents (
@@ -132,6 +135,14 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     redirect(res, back(req, '/inventory/agent'), { type: 'ok', text: on ? 'Discount on — agents see the discount price of every product that has one' : 'Discount off — agents see normal prices only' });
   }, { perm: editPerm });
 
+  on('POST', '/inventory/agent/:id/checked', (req, res, { id }) => {
+    const p = repo.getProduct(id);
+    const to = back(req, '/inventory/agent');
+    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    q("UPDATE products SET agent_checked_at = datetime('now') WHERE id = ?").run(id);
+    redirect(res, to, { type: 'ok', text: `${p.name}: checked` });
+  }, { perm: editPerm });
+
   on('POST', '/inventory/agent/:id/note', async (req, res, { id }) => {
     const b = await formBody(req);
     const p = repo.getProduct(id);
@@ -181,11 +192,11 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const sp = req.url_.searchParams;
     const editable = ctx.can(req.user, editPerm);
     const search = (sp.get('q') || '').trim();
-    const filter = ['out', 'in', 'disc'].includes(sp.get('filter')) ? sp.get('filter') : '';
+    const filter = ['new', 'out', 'in', 'disc'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const all = repo.listProducts({ search, sort: 'name_asc' });
     const dOn = discOn();
-    const tests = { '': () => true, in: (p) => !p.stock_out, out: (p) => p.stock_out, disc: (p) => agentView(p, dOn).discount };
+    const tests = { '': () => true, new: (p) => !p.agent_checked_at, in: (p) => !p.stock_out, out: (p) => p.stock_out, disc: (p) => agentView(p, dOn).discount };
     const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', all.filter(t).length]));
     const list = all.filter(tests[filter]);
     const pages = Math.max(1, Math.ceil(list.length / per));
@@ -206,7 +217,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
       const v = agentView(p, dOn);
       return `<tr class="${p.stock_out ? 'row-so' : ''}" data-pid="${p.id}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
-    <div class="pinfo"><b class="pname">${esc(p.name)}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}</span></div></div></td>
+    <div class="pinfo"><b class="pname">${esc(p.name)}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}${p.agent_checked_at ? '' : ' · <span class="pill new">New</span>'}</span>
+    ${!p.agent_checked_at && editable ? `<form method="post" action="/inventory/agent/${p.id}/checked" class="inline"><button class="chk-btn" title="Checked — remove from New added">✓ Checked</button></form>` : ''}</div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/discount" class="disc-form"><input name="discount_price" type="number" min="1" value="${esc(p.discount_price ?? '')}" placeholder="—" aria-label="Discount price for ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (hasDisc ? tk(p.discount_price) : '—')}</td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/note" class="note-form"><input name="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Add a note…" aria-label="Note for agents about ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (p.agent_note ? esc(p.agent_note) : '<span class="muted">—</span>')}</td>
@@ -221,10 +233,10 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const lvl = { low: '✓ Low', medium: '⚠ Medium', high: '⛔ High', new: 'No history' };
     const logCard = !isAdmin ? '' : `<section class="card" id="risk-log">
   <div class="row"><h2>Delivery risk check log <small class="muted">admin only · ${L.total.n} checks · ${L.total.u} numbers</small></h2>${logWho ? `<a href="/inventory/agent#risk-log">Show everyone</a>` : ''}</div>
-  ${L.people.length ? `<table class="risk-people"><thead><tr><th>Who</th><th class="r">Checks</th><th class="r">Different numbers</th><th class="r">Last 24 h</th><th>Last check</th></tr></thead><tbody>
-  ${L.people.map((r) => `<tr class="${r.who === logWho ? 'on' : ''}"><td><a href="/inventory/agent?log=${encodeURIComponent(r.who)}#risk-log"><b>${esc(r.who)}</b></a></td><td class="r">${r.checks}</td><td class="r"><b>${r.numbers}</b></td><td class="r">${r.today}</td><td><small>${esc(when(r.last))}</small></td></tr>`).join('')}</tbody></table>
+  ${L.people.length ? `<div class="scroll10"><table class="risk-people"><thead><tr><th>Who</th><th class="r">Checks</th><th class="r">Different numbers</th><th class="r">Last 24 h</th><th>Last check</th></tr></thead><tbody>
+  ${L.people.map((r) => `<tr class="${r.who === logWho ? 'on' : ''}"><td><a href="/inventory/agent?log=${encodeURIComponent(r.who)}#risk-log"><b>${esc(r.who)}</b></a></td><td class="r">${r.checks}</td><td class="r"><b>${r.numbers}</b></td><td class="r">${r.today}</td><td><small>${esc(when(r.last))}</small></td></tr>`).join('')}</tbody></table></div>
   <h3 class="mt">${logWho ? `Checks by ${esc(logWho)}` : 'Recent checks'}</h3>
-  <div class="table-wrap"><table class="risk-recent"><thead><tr><th>Time</th><th>Who</th><th>Number</th><th>Result</th></tr></thead><tbody>
+  <div class="table-wrap scroll10"><table class="risk-recent"><thead><tr><th>Time</th><th>Who</th><th>Number</th><th>Result</th></tr></thead><tbody>
   ${L.recent.map((r) => `<tr><td><small>${esc(when(r.created_at))}</small></td><td>${esc(r.who)}</td><td><code>${esc(r.phone)}</code></td>
   <td>${r.level ? `<span class="rk rk-${esc(r.level)}">${lvl[r.level] || esc(r.level)}</span> ${r.delivered + r.cancelled ? `${r.delivered} delivered · ${r.cancelled} cancelled${r.ratio != null ? ` (${r.ratio}%)` : ''}` : ''}` : `<span class="muted">couldn’t check${r.error ? ` — ${esc(r.error)}` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>`
     : '<p class="muted">No checks yet. Agents check numbers from the price list.</p>'}
@@ -242,14 +254,14 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 </section>
 <section class="card" id="agents">
   <h2>Agent logins <small class="muted">${agents.length}</small></h2>
-  ${agents.length ? `<table class="agents-table"><thead><tr><th>Agent</th><th>Last seen</th><th></th></tr></thead><tbody>
+  ${agents.length ? `<div class="scroll10"><table class="agents-table"><thead><tr><th>Agent</th><th>Last seen</th><th></th></tr></thead><tbody>
   ${agents.map((a) => `<tr class="${a.active ? '' : 'muted'}"><td><b>${esc(a.name)}</b><br><small class="muted">${esc(a.username)} · ${a.devices} device${a.devices === 1 ? '' : 's'} signed in${a.active ? '' : ' · disabled'}</small></td><td><small>${esc(when(a.last_seen_at))}</small></td>
   <td class="r nowrap">${editable ? `<details class="rowmenu"><summary aria-label="Agent actions">⋮</summary><div class="menu">
     <form method="post" action="/inventory/agent/users/${a.id}" class="pw-form"><input type="hidden" name="action" value="password"><input name="password" type="text" placeholder="New password" minlength="6" required><button class="mi">🔑 Set password</button></form>
     <form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="signout"><button class="mi">↪ Sign out all devices</button></form>
     <form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="${a.active ? 'disable' : 'enable'}"><button class="mi">${a.active ? '⏸ Disable' : '▶ Enable'}</button></form>
     <hr><form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="delete"><button class="mi danger" data-confirm="Delete agent login ${esc(a.username)}?">🗑 Delete</button></form>
-  </div></details>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No agent logins yet. Add one below and give the username and password to your support agent.</p>'}
+  </div></details>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No agent logins yet. Add one below and give the username and password to your support agent.</p>'}
   ${editable ? `<form method="post" action="/inventory/agent/users" class="agent-add"><input name="name" placeholder="Agent name" required><input name="username" placeholder="username" required autocomplete="off" pattern="[A-Za-z0-9._\\-]{3,32}"><input name="password" type="text" placeholder="password (6+)" minlength="6" required autocomplete="off"><button class="btn sm">+ Add agent</button></form>` : ''}
 </section>
 </div>
@@ -262,7 +274,8 @@ ${logCard}
 </form>
 <div class="disc-all ${dOn ? 'on' : ''}">${editable ? `<form method="post" action="/inventory/agent/discount-all" class="inline" data-ajax-all><input type="hidden" name="on" value="${dOn ? 0 : 1}"><button class="switch disc ${dOn ? 'on' : ''}" title="${dOn ? 'Agents see discount prices — click to hide them all' : 'Agents see normal prices — click to show all discount prices'}"><i></i><span>${dOn ? 'On' : 'Off'}</span></button></form>` : `<b>${dOn ? 'On' : 'Off'}</b>`}
   <span><b>Discount for all products</b> <small class="muted">${dOn ? 'agents see the discount price of every product that has one' : 'off — agents see normal prices only'}</small></span></div>
-<nav class="fchips">${[['', 'All'], ['in', 'Available'], ['out', 'Stock out'], ['disc', 'Discount on']].map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''}">${l} <span>${counts[k || 'all']}</span></a>`).join('')}</nav>
+${filter === 'new' ? '<p class="new-hint">Products added since they were last checked here. Check the price, discount and note for agents, then press <b>✓ Checked</b> and it leaves this list.</p>' : ''}
+<nav class="fchips">${[['', 'All'], ['new', '🆕 New added'], ['in', 'Available'], ['out', 'Stock out'], ['disc', 'Discount on']].map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''}">${l} <span>${counts[k || 'all']}</span></a>`).join('')}</nav>
 <div class="table-wrap"><table class="products-table agent-table"><thead><tr><th>Product</th><th class="r">Price</th><th>Discount price</th><th>Note for agents</th><th>Stock out</th><th>Agents see</th></tr></thead><tbody>
 ${rows.map(row).join('') || `<tr><td colspan="6" class="muted empty">${search ? 'No product matches.' : 'No products.'}</td></tr>`}
 </tbody></table></div>

@@ -597,8 +597,20 @@ const sortTh = (label, key, sort, search) => {
   return `<th class="r sortable ${cur}"><a href="/products${qs({ q: search, sort: next })}" title="Sort by ${label.toLowerCase()} ${cur === 'asc' ? 'high → low' : 'low → high'}">${label}<i class="sort-ic">${cur === 'asc' ? '▲' : cur === 'desc' ? '▼' : '⇅'}</i></a></th>`;
 };
 
-export const PRODUCT_FILTERS = [['', 'All'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false }) {
+/** Expiry as Year / Month "Jan (1)" / Day (0 = month only) → hidden yyyy-mm-dd; public/app.js keeps it in sync. */
+export function expPick(value = '') {
+  const [y, m, d] = String(value || '').split('-');
+  const now = new Date().getFullYear();
+  const years = [...new Set([...Array.from({ length: 13 }, (_, k) => String(now - 2 + k)), ...(y ? [y] : [])])].sort();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `<div class="exp-pick"><input type="hidden" name="expiry" value="${esc(value || '')}">
+    <select class="exp-y" required aria-label="Expiry year"><option value="">Year</option>${years.map((v) => `<option ${v === y ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <select class="exp-m" required aria-label="Expiry month"><option value="">Month</option>${months.map((n, k) => { const v = String(k + 1).padStart(2, '0'); return `<option value="${v}" ${v === m ? 'selected' : ''}>${n} (${k + 1})</option>`; }).join('')}</select>
+    <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00" ${d === '00' ? 'selected' : ''}>0 (month)</option>${Array.from({ length: 31 }, (_, k) => { const v = String(k + 1).padStart(2, '0'); return `<option value="${v}" ${v === d ? 'selected' : ''}>${k + 1}</option>`; }).join('')}</select></div>`;
+}
+
+export const PRODUCT_FILTERS = [['', 'All'], ['new', '🆕 New added'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
+export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [] }) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -620,12 +632,12 @@ export function productsPage({ products, edit, error, categories, search, sort =
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
     <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${esc(p.name)}</a>` : esc(p.name)}</b>
     <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
-    ${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill inactive">Inactive</span>'}</span></div></div></td>
+    ${!p.checked_at && !p.deleted_at ? ' · <span class="pill new">New</span>' : ''}${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill inactive">Inactive</span>'}</span></div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   ${showCost ? `<td class="r">${p.cost ? tk(p.cost) : '<span class="muted">—</span>'}</td><td class="r">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
   <td class="r"><span class="stock-pill ${stockCls(p)}">${p.stock}</span></td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
-  <td class="r nowrap">${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
+  <td class="r nowrap">${editable && !p.deleted_at && !p.checked_at ? `<form method="post" action="/products/${p.id}/checked" class="inline"><button class="chk-btn" title="Price and details checked — remove from New added">✓ Checked</button></form> ` : ''}${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
 <div class="row phead"><h2>Products <small class="muted">${counts.all ?? total}${can(user, 'admin') ? '' : ` · stock value ${tk(stockValue)}`}</small></h2>
@@ -643,6 +655,7 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
   ${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
   ${search || sort || filter ? '<a href="/products" class="clear">Clear</a>' : ''}
 </form>
+${filter === 'new' ? `<p class="new-hint">Products added since they were last checked. Check each one’s price and details, then press <b>✓ Checked</b> and it leaves this list.${editable && counts.new ? ` <form method="post" action="/products/checked-all" class="inline"><button class="btn ghost sm" data-confirm="Mark all ${counts.new} new products as checked?">Mark all checked</button></form>` : ''}</p>` : ''}
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
 <div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
 ${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
@@ -682,6 +695,14 @@ ${e.id && can(user, 'admin') ? `<form method="post" action="/products/${esc(e.id
   <button class="btn ghost sm">Adjust stock</button>
   <p class="muted small">Logged in the stock ledger with your name. Use purchases for stock you bought.</p>
 </form>` : ''}
+${e.id && can(user, 'admin') ? `<section class="lot-edit" id="batches"><h3>🏷 Batches <small class="muted">admin only · fix a lot no. or expiry</small></h3>
+  ${lots.length ? lots.slice().reverse().map((l) => `<form method="post" action="/products/${esc(e.id)}/lots/${l.id}" class="lot-row ${l.qty_left > 0 ? '' : 'is-empty'}">
+    <div class="lot-info"><b>${l.qty_left}</b> of ${l.qty_in} left<br><small class="muted">received ${esc(String(l.received_at).slice(0, 10))}${l.purchase_id ? ` · PO-${String(l.purchase_id).padStart(4, '0')}` : ''}</small></div>
+    <label>Lot / batch no. <input name="lot_no" value="${esc(l.lot_no || '')}" maxlength="60" required></label>
+    <label>Expiry ${expPick(l.expiry || '')}</label>
+    <button class="btn ghost sm">Save</button></form>`).join('') : '<p class="muted">No batches yet — they are made by purchases.</p>'}
+  <p class="muted small">Changes show on new invoices, the agent page, packing and purchase history, and are logged in the stock ledger. Stock doesn’t change.</p>
+</section>` : ''}
 </aside></div>` : ''}`;
 }
 
