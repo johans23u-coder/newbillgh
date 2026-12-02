@@ -324,6 +324,13 @@ const toInt = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+/** Expiry "yyyy-mm-00" means only the month is printed: it's good until the last day of that month. */
+export const expEnd = (e) => {
+  const s = String(e || '');
+  if (!/^\d{4}-\d{2}-00$/.test(s)) return s;
+  const [y, m] = s.split('-').map(Number);
+  return `${s.slice(0, 8)}${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+};
 
 /**
  * @param db  DatabaseSync
@@ -470,7 +477,7 @@ export function createRepo(db, opts) {
     const groups = new Map();
     const add = (key, lot_no, expiry, n) => {
       if (n <= 0) return;
-      const g = groups.get(key) || { key, lot_no, expiry, qty: 0, expired: Boolean(expiry && expiry < today) };
+      const g = groups.get(key) || { key, lot_no, expiry, qty: 0, expired: Boolean(expiry && expEnd(expiry) < today) };
       g.qty += n; groups.set(key, g);
     };
     add(NO_BATCH, null, null, Math.max(0, stock - lots.reduce((t, l) => t + l.qty_left, 0)) + ownUntracked);

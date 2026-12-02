@@ -803,7 +803,7 @@ describe('purchase lot / expiry required; risk check number clean-up', () => {
     assert.equal(app.repo.getProduct(P).stock, 2);
     const form = await admin.text('/purchases/new');
     assert.match(form, /name="lot_no"[^>]*required/);
-    assert.match(form, /name="expiry" required/);
+    assert.match(form, /class="exp-m" required[^]*Jan \(1\)[^]*Feb \(2\)[^]*Dec \(12\)/);
   });
   test('risk check accepts +880 / 880 / spaces / dashes and checks 01XXXXXXXXX', async () => {
     const html = await admin.text('/prices');
@@ -892,5 +892,69 @@ describe('agent page lots, purchase last price, long search lists', () => {
     assert.match(js, /function lazyFill\(/);
     assert.ok(!/\.slice\(0, 12\)/.test(js), 'no 12-row cap');
     assert.match(js, /All products \(\$\{rest\.length\}\)/);
+  });
+});
+
+describe('purchase history: all products from all purchases in one list', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('lists every purchased line with filters, totals, paging and CSV', async () => {
+    const s1 = app.ctx.purchases.saveSupplier({ name: 'Hist Sup A' }); const s2 = app.ctx.purchases.saveSupplier({ name: 'Hist Sup B' });
+    const A = app.repo.saveProduct({ name: 'Aloe Gel', sku: 'AG1', price: 500, cost: 0, stock: 0, active: 1 });
+    const B = app.repo.saveProduct({ name: 'Rice Toner', sku: 'RT1', price: 900, cost: 0, stock: 0, active: 1 });
+    const buy = (sid, date, lines) => {
+      const f = new URLSearchParams({ supplier_id: sid, date, paid: '0', discount: '0', shipping: '0' });
+      for (const [pid, qty, cost, lot] of lines) for (const [k, v] of [['product_id', pid], ['qty', qty], ['cost', cost], ['lot_no', lot], ['expiry', '2028-01-31']]) f.append(k, v);
+      return admin.post('/purchases', f);
+    };
+    await buy(s1, '2026-10-01', [[A, 10, 200, 'AG-OCT']]);
+    await buy(s2, '2026-11-05', [[B, 4, 450, 'RT-NOV']]);
+    await buy(s1, '2026-11-20', [[A, 6, 210, 'AG-NOV'], [B, 2, 460, 'RT-NOV2']]);
+    let page = await admin.text('/purchases/history');
+    assert.match(page, /href="\/purchases\/history" class="on">Purchase history/);
+    assert.match(page, /<b>4<\/b> product lines[^]*<b>22<\/b> units[^]*৳5,980<\/b> total cost[^]*<b>3<\/b> purchases/);
+    const order = [...page.matchAll(/<td>(AG-OCT|RT-NOV|AG-NOV|RT-NOV2)<\/td>/g)].map((m) => m[1]);
+    assert.deepEqual(order, ['AG-NOV', 'RT-NOV2', 'RT-NOV', 'AG-OCT'], 'newest first, all purchases mixed');
+    // one product across purchases
+    page = await admin.text('/purchases/history?q=aloe');
+    assert.match(page, /<b>2<\/b> product lines[^]*<b>16<\/b> units/);
+    assert.ok(!page.includes('Rice Toner</a>'));
+    assert.match(await admin.text('/purchases/history?q=rt-nov2'), /<b>1<\/b> product lines/, 'search by lot no.');
+    assert.match(await admin.text(`/purchases/history?supplier=${s2}`), /<b>1<\/b> product lines/);
+    assert.match(await admin.text('/purchases/history?from=2026-11-01&to=2026-11-30'), /<b>3<\/b> product lines/);
+    assert.match(await admin.text('/purchases/history?q=zzz'), /No purchased product matches/);
+    const csv = await (await admin.get('/purchases/history?q=aloe&format=csv')).text();
+    assert.match(csv, /Date,Purchase,Supplier,Product,SKU,Lot \/ batch,Expiry,Qty,Unit cost,Amount/);
+    assert.match(csv, /2026-11-20,PO-\d{4},Hist Sup A,Aloe Gel,AG1,AG-NOV,2028-01-31,6,210,1260/);
+    assert.equal(csv.trim().split('\n').length, 3);
+  });
+});
+
+describe('expiry with month only (day 0)', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('yyyy-mm-00 saves, shows as written and counts as good until the month ends', async () => {
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Month Sup' });
+    const P = app.repo.saveProduct({ name: 'Month Cream', sku: 'MC1', price: 700, cost: 0, stock: 0, active: 1 });
+    const now = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 7); // this month (shop time)
+    const buy = (lot, exp) => {
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 2], ['cost', 300], ['lot_no', lot], ['expiry', exp]]) f.append(k, v);
+      return admin.post('/purchases', f);
+    };
+    assert.equal((await buy('THIS', `${now}-00`)).status, 303);
+    assert.equal((await buy('OLD', '2024-03-00')).status, 303);
+    const b = app.repo.batches(P);
+    assert.equal(b.find((x) => x.lot_no === 'THIS').expired, false, 'still good this month');
+    assert.equal(b.find((x) => x.lot_no === 'OLD').expired, true);
+    const agent = await admin.text('/prices');
+    assert.match(agent, new RegExp(`<span class="ag-lot ">Lot THIS · Exp ${now}-00</span>`));
+    assert.match(agent, /<span class="ag-lot exp">Lot OLD · Exp 2024-03-00 ⚠<\/span>/);
+    const lots = await admin.text(`/inventory/lots?product=${P}`);
+    assert.match(lots, new RegExp(`${now}-00 · \\d+d left`));
+    assert.match(lots, /Expired 2024-03-00/);
+    assert.match(await admin.text('/purchases/new'), /<option value="00">0 \(month\)<\/option>/);
   });
 });
