@@ -25,6 +25,7 @@ export function loadConfig(overrides = {}) {
     invoicePrefix: env.INVOICE_PREFIX || 'GH',
     defaultDeliveryCharge: int(env.DEFAULT_DELIVERY_CHARGE, 60),
     deliveryOutside: int(env.DELIVERY_OUTSIDE_DHAKA, 120),
+    deliverySuburban: int(env.DELIVERY_SUBURBAN, 100),
     tzOffsetHours: int(env.TZ_OFFSET_HOURS, 6), // Asia/Dhaka
     steadfast: {
       baseUrl: (env.STEADFAST_BASE_URL || 'https://portal.packzy.com/api/v1').replace(/\/+$/, ''),

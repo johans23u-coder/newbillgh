@@ -386,9 +386,9 @@ export function createRepo(db, opts) {
 
   function money(d, subtotal) {
     const s = S();
-    const zone = ['inside', 'outside'].includes(d.delivery_zone) ? d.delivery_zone : null;
+    const zone = ['inside', 'suburban', 'outside'].includes(d.delivery_zone) ? d.delivery_zone : null;
     let dc = d.delivery_charge;
-    if (dc === undefined || dc === null || dc === '') dc = zone === 'outside' ? s.deliveryOutside : s.deliveryInside;
+    if (dc === undefined || dc === null || dc === '') dc = zone === 'outside' ? s.deliveryOutside : zone === 'suburban' ? s.deliverySuburban : s.deliveryInside;
     dc = Math.max(0, toInt(dc));
     const disc = Math.max(0, toInt(d.discount));
     if (disc > subtotal + dc) throw new UserError('Discount is larger than the order value');

@@ -324,7 +324,7 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
 ${products.length ? '' : '<p class="warn">Add products first on the <a href="/products">Products</a> page.</p>'}
 <form method="post" action="${edit ? `/orders/${order.id}/edit` : '/orders'}" class="order-form" id="order-form"
-  data-items='${esc(JSON.stringify(items))}' data-inside="${settings.deliveryInside}" data-outside="${settings.deliveryOutside}">
+  data-items='${esc(JSON.stringify(items))}' data-inside="${settings.deliveryInside}" data-suburban="${settings.deliverySuburban}" data-outside="${settings.deliveryOutside}">
 <div class="grid2 wide-left">
 <div>
   <section class="card">
@@ -363,10 +363,11 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
     <label>Delivery area
       <select name="delivery_zone" id="zone">
         <option value="inside" ${zone === 'inside' ? 'selected' : ''}>Inside Dhaka — ${tk(settings.deliveryInside)}</option>
+        <option value="suburban" ${zone === 'suburban' ? 'selected' : ''}>Sub-urban — ${tk(settings.deliverySuburban)}</option>
         <option value="outside" ${zone === 'outside' ? 'selected' : ''}>Outside Dhaka — ${tk(settings.deliveryOutside)}</option>
       </select></label>
     <div class="grid2">
-      <label>Delivery charge <input name="delivery_charge" type="number" min="0" value="${v('delivery_charge', zone === 'outside' ? settings.deliveryOutside : settings.deliveryInside)}"></label>
+      <label>Delivery charge <input name="delivery_charge" type="number" min="0" value="${v('delivery_charge', zone === 'outside' ? settings.deliveryOutside : zone === 'suburban' ? settings.deliverySuburban : settings.deliveryInside)}"></label>
       <label>Discount <input name="discount" type="number" min="0" value="${v('discount', 0)}"></label>
     </div>
     <label>Advance paid (bKash/Nagad) <input name="paid" type="number" min="0" value="${v('paid', 0)}"></label>
@@ -475,7 +476,7 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
 ${o.items.map((i) => { const sh = shortages.find((x) => x.name === i.name); return `<tr class="${sh ? 'row-short' : ''}"><td>${esc(i.name)}${sh ? ` <small class="error-text">only ${sh.have} in stock</small>` : ''}${i.returned_qty ? ` <span class="badge s-returned">${i.returned_qty} returned</span>` : ''}${lotLine(i)}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`; }).join('')}
 </tbody><tfoot>
 <tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(o.subtotal)}</td></tr>
-<tr><td colspan="3" class="r">Delivery${o.delivery_zone ? ` (${o.delivery_zone} Dhaka)` : ''}</td><td class="r">${tk(o.delivery_charge)}</td></tr>
+<tr><td colspan="3" class="r">Delivery${o.delivery_zone ? ` (${o.delivery_zone === 'suburban' ? 'sub-urban' : `${o.delivery_zone} Dhaka`})` : ''}</td><td class="r">${tk(o.delivery_charge)}</td></tr>
 ${o.discount ? `<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk(o.discount)}</td></tr>` : ''}
 <tr><td colspan="3" class="r"><b>Total</b></td><td class="r"><b>${tk(o.total)}</b></td></tr>
 <tr><td colspan="3" class="r">Advance paid</td><td class="r">${tk(o.paid)}</td></tr>
@@ -781,6 +782,7 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
   <div class="grid2"><label>Invoice prefix <input name="invoice_prefix" value="${esc(s.invoicePrefix)}" maxlength="6" pattern="[A-Za-z0-9-]+" required></label>
   <label>Low-stock warning at <input name="low_stock" type="number" min="0" value="${esc(s.lowStock)}"></label></div>
   <div class="grid2"><label>Delivery inside Dhaka (৳) <input name="delivery_inside" type="number" min="0" value="${esc(s.deliveryInside)}"></label>
+  <label>Delivery sub-urban (৳) <input name="delivery_suburban" type="number" min="0" value="${esc(s.deliverySuburban)}"></label>
   <label>Delivery outside Dhaka (৳) <input name="delivery_outside" type="number" min="0" value="${esc(s.deliveryOutside)}"></label></div>
   <label>Order sources <small class="muted">(comma separated)</small><input name="order_sources" value="${esc(s.sources.join(', '))}"></label>
   <label>Status tags <small class="muted">(comma separated, shown in the orders list)</small><input name="status_tags" value="${esc(s.statusTags.join(', '))}"></label>
