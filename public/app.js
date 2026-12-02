@@ -925,36 +925,58 @@ $$('[data-perms]').forEach((fs) => {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !d.hidden) { const a = d.querySelector('[data-drawer-close]'); if (d.querySelector('input[name="id"]') || d.querySelector('.error')) location.href = a.href; else close(); } });
 })();
 
-// ---------- products: search updates the list by itself after 2 letters ----------
+// ---------- products / agent prices: the list follows every letter you type, without visible reloads ----------
 (() => {
   const input = document.querySelector('input[data-live-search]');
   const box = document.querySelector('[data-live-results]');
   if (!input || !box) return;
-  let timer; let last = input.value.trim(); let ctrl;
-  const run = async () => {
-    const q = input.value.trim();
-    if (q === last || (q.length > 0 && q.length < 2)) return; // wait for 2 letters (empty = show all again)
-    last = q;
+  let timer; let slow; let ctrl; let last = input.value.trim();
+  const cache = new Map(); // url -> { html, at }: going back to an earlier word is instant
+  const get = async (url, signal) => {
+    const hit = cache.get(url);
+    if (hit && Date.now() - hit.at < 20000) return hit.html;
+    const html = await (await fetch(url, { signal, headers: { Accept: 'text/html' }, credentials: 'same-origin' })).text();
+    cache.set(url, { html, at: Date.now() });
+    if (cache.size > 40) cache.delete(cache.keys().next().value);
+    return html;
+  };
+  const urlFor = (q) => {
     const url = new URL(location.href);
     if (q) url.searchParams.set('q', q); else url.searchParams.delete('q');
     url.searchParams.delete('page');
-    ctrl?.abort(); ctrl = new AbortController();
-    box.classList.add('loading');
-    try {
-      const html = await (await fetch(url, { signal: ctrl.signal, headers: { Accept: 'text/html' } })).text();
-      const fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-live-results]');
-      if (!fresh) return;
-      const caret = input.selectionStart;
-      // swap everything except the search box itself so typing isn't interrupted
-      [...box.children].forEach((el) => { if (!el.contains(input)) el.remove(); });
-      [...fresh.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) box.appendChild(document.importNode(el, true)); });
-      const toolbar = box.querySelector('.ptoolbar');
-      if (toolbar) box.prepend(toolbar);
-      input.focus(); input.setSelectionRange(caret, caret);
-      history.replaceState(null, '', url);
-    } catch { /* aborted by the next keystroke */ } finally { box.classList.remove('loading'); }
+    return url;
   };
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+  const swap = (html) => {
+    const fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-live-results]');
+    if (!fresh) return;
+    const focused = document.activeElement === input;
+    const a = input.selectionStart; const b = input.selectionEnd;
+    box.classList.add('live-on'); // rows appear in place, without entrance animations
+    box.style.minHeight = `${box.offsetHeight}px`; // hold the height for a frame so the page doesn't jump
+    [...box.children].forEach((el) => { if (!el.contains(input)) el.remove(); });
+    const frag = document.createDocumentFragment();
+    [...fresh.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) frag.appendChild(document.importNode(el, true)); });
+    box.appendChild(frag);
+    const toolbar = box.querySelector('.ptoolbar');
+    if (toolbar && box.firstElementChild !== toolbar) box.prepend(toolbar);
+    if (focused && document.activeElement !== input) { input.focus(); try { input.setSelectionRange(a, b); } catch { /* ignore */ } }
+    requestAnimationFrame(() => { box.style.minHeight = ''; });
+  };
+  const run = async () => {
+    const q = input.value.trim();
+    if (q === last) return;
+    last = q;
+    const url = urlFor(q);
+    ctrl?.abort(); ctrl = new AbortController();
+    clearTimeout(slow); slow = setTimeout(() => box.classList.add('loading'), 400); // only a very slow answer dims the list
+    try {
+      swap(await get(url.href, ctrl.signal));
+      history.replaceState(null, '', url);
+    } catch { /* replaced by the next letter */ } finally { clearTimeout(slow); box.classList.remove('loading'); }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, cache.has(urlFor(input.value.trim()).href) ? 0 : 120); });
+  input.closest('form')?.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); run(); }); // Enter: no page reload
+  document.addEventListener('submit', () => cache.clear(), true); // any save changes the data, so ask the server again
 })();
 
 // ---------- agent prices: save without reloading the page ----------

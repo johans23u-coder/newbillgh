@@ -637,7 +637,7 @@ ${can(user, 'admin') ? `<div class="inv-totals" id="inv-totals"><div><span>Total
 ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 <section class="card flush ptable-card" data-live-results>
 <form class="ptoolbar" method="get">
-  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search name, SKU or category — type 2 letters" value="${esc(search)}" autocomplete="off" data-live-search></div>
+  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search name, SKU or category" value="${esc(search)}" autocomplete="off" data-live-search></div>
   <select name="sort" aria-label="Sort" data-autosubmit>${SORT_LABELS.map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
   <label class="per">Show <select name="per" data-autosubmit>${[10, 20, 50, 100].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> per page</label>
   ${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}

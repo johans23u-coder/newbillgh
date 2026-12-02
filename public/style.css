@@ -944,3 +944,4 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .disc-all.on { background: #fdf0ef; border-color: #f2c9c4; } .disc-all small { display: block; }
 .ag-pill-note { display: block; margin-top: 4px; font-size: .78rem; color: #8a5a00; }
 .req { color: var(--danger, #c0392b); font-weight: 700; }
+.live-on tr, .live-on li, .live-on .card, .live-on tbody, .live-on .fchips a { animation: none !important; }
