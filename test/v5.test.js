@@ -1048,3 +1048,99 @@ describe('new purchase: taka mark, totals, capital lot, keyboard entry', () => {
     assert.equal(app.repo.lotsForProduct(P)[0].lot_no, 'AB-12C');
   });
 });
+
+describe('tasks for staff, admin notes, inventory totals', () => {
+  let mock; let app; let admin; let staff; let staffId;
+  before(async () => {
+    mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123');
+    await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
+    await admin.post('/users', { name: 'Sumi', username: 'sumi', password: 'staff-pass', role: 'staff', phone: '+880 1712-000111' });
+    staffId = app.repo.getUserByUsername('sumi').id;
+    staff = browser(app.base); await staff.login('sumi', 'staff-pass');
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+  const localPlus = (h) => new Date(Date.now() + (6 + h) * 3600e3).toISOString().slice(0, 16);
+
+  test('staff mobile is saved from the users form', () => {
+    assert.equal(app.repo.getUser(staffId).phone, '01712000111');
+  });
+
+  test('admin assigns tasks; staff sees them rolling on top and marks done with a note', async () => {
+    let r = await admin.post('/tasks', { text: 'Restock the shelf', assigned_to: String(staffId), due_quick: '' });
+    assert.equal(r.status, 303);
+    assert.match(admin.flash().text, /Task assigned to Sumi/);
+    await admin.post('/tasks', { text: 'Call supplier', assigned_to: String(staffId), due_quick: 'pick', due_date: localPlus(5).slice(0, 10), due_time: localPlus(5).slice(11) });
+    const page = await staff.text('/orders');
+    assert.match(page, /class="task-bar"[^]*📋 2 tasks[^]*data-roll[^]*Call supplier[^]*Restock the shelf/);
+    assert.match(page, /href="\/tasks" class="">Tasks <span class="nav-badge">2<\/span>/);
+    // staff can't assign
+    r = await staff.post('/tasks', { text: 'x', assigned_to: String(staffId) });
+    assert.notEqual(app.ctx.myTasks({ id: staffId }).length, 3);
+    // done needs a note
+    const t = app.ctx.myTasks({ id: staffId }).find((x) => x.text === 'Restock the shelf');
+    await staff.post(`/tasks/${t.id}/done`, { note: '' });
+    assert.match(staff.flash().text, /Write a short note/);
+    await staff.post(`/tasks/${t.id}/done`, { note: 'Done, 20 boxes' });
+    assert.equal(app.ctx.myTasks({ id: staffId }).length, 1);
+    assert.match(await admin.text('/tasks?show=done'), /Restock the shelf[^]*✓ Sumi[^]*Done, 20 boxes/);
+  });
+
+  test('Bangla SMS: 1 hour before the deadline (once) and daily at 12:00 for tasks without one', async () => {
+    const n0 = mock.sms.length;
+    await admin.post('/tasks', { text: 'Pack the VIP order', assigned_to: String(staffId), due_quick: localPlus(0.5).replace('T', ' ') });
+    await new Promise((ok) => setTimeout(ok, 150));
+    await app.ctx.runTaskReminders();
+    const sent = mock.sms.slice(n0);
+    assert.equal(sent.filter((s) => /১ ঘণ্টার মধ্যে/.test(s.message)).length, 1, 'one deadline SMS');
+    assert.match(sent.find((s) => /১ ঘণ্টার মধ্যে/.test(s.message)).message, /প্রিয় Sumi, আপনার একটি কাজ ১ ঘণ্টার মধ্যে শেষ করতে হবে: Pack the VIP order।/);
+    assert.match(sent[0].to, /8801712000111|01712000111/);
+    await app.ctx.runTaskReminders();
+    assert.equal(mock.sms.slice(n0).filter((s) => /১ ঘণ্টার মধ্যে/.test(s.message)).length, 1, 'not sent twice');
+    // daily reminder only runs at 12:xx shop time
+    const hour = new Date(Date.now() + 6 * 3600e3).toISOString().slice(11, 13);
+    const n1 = mock.sms.length;
+    await app.ctx.runTaskReminders();
+    if (hour === '12') assert.ok(mock.sms.length > n1); else assert.equal(mock.sms.slice(n1).filter((s) => /বাকি আছে/.test(s.message)).length, 0);
+  });
+
+  test('order task shows on the order and at packing, and blocks packing until done', async () => {
+    const P = app.repo.saveProduct({ name: 'Task Item', sku: 'TI1', price: 400, cost: 100, stock: 10, active: 1 });
+    const id = await makeOrder(admin, [[P, 1]], { status: 'confirmed' });
+    const o = app.repo.getOrder(id);
+    assert.match(await admin.text(`/orders/${id}`), /📝 Assign task/);
+    await admin.post('/tasks', { text: 'Change the colour to red', assigned_to: String(staffId), due_quick: '', order: o.invoice_no, kind: 'order_edit' });
+    assert.match(await admin.text(`/orders/${id}`), /Open task on this order[^]*Edit order<\/b> — Change the colour to red/);
+    const look = await (await admin.get(`/packing/lookup?code=${o.invoice_no}`)).json();
+    assert.equal(look.order.tasks.length, 1);
+    const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+    let r = await fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify({ scans: ['TI1'] }) });
+    assert.equal(r.status, 422);
+    assert.match((await r.json()).error, /Finish the task on this order first/);
+    r = await fetch(`${app.base}/tasks/${look.order.tasks[0].id}/done`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', cookie }, body: JSON.stringify({ note: 'Changed to red' }) });
+    assert.equal(r.status, 200);
+    r = await fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify({ scans: ['TI1'] }) });
+    assert.equal(r.status, 200);
+    assert.match(app.repo.getOrder(id).events.map((e) => e.message).join('\n'), /Task done \(Edit order\): Change the colour to red — Changed to red/);
+    // unknown order
+    await admin.post('/tasks', { text: 'x', assigned_to: String(staffId), order: 'NOPE999' });
+    assert.match(admin.flash().text, /No order found/);
+  });
+
+  test('admin notes with done tick; totals use the whole inventory', async () => {
+    await admin.post('/notes', { text: 'Order new boxes' });
+    let p = await admin.text('/products');
+    assert.match(p, /id="notes"[^]*Order new boxes/);
+    const nid = Number((await admin.text('/products')).match(/action="\/notes\/(\d+)\/done"/)[1]);
+    await admin.post(`/notes/${nid}/done`);
+    p = await admin.text('/products');
+    assert.match(p, /<summary>Done \(1\)<\/summary>[^]*class="done"[^]*Order new boxes/);
+    assert.ok(!(await staff.text('/products')).includes('id="notes"'), 'notes are admin only');
+    const all = app.repo.listProducts({});
+    const cost = all.reduce((s, x) => s + Math.max(0, x.stock) * (x.cost || 0), 0);
+    const price = all.reduce((s, x) => s + Math.max(0, x.stock) * (x.price || 0), 0);
+    const fmt = (n) => n.toLocaleString('en-IN');
+    const searched = await admin.text('/products?q=task');
+    assert.match(searched, new RegExp(`Total inventory cost</span><b>৳${fmt(cost)}</b>`));
+    assert.match(searched, new RegExp(`Total inventory price</span><b>৳${fmt(price)}</b>`));
+  });
+});

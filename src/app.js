@@ -16,6 +16,7 @@ import * as reports from './reports.js';
 import * as notify from './notify.js';
 import * as risk from './risk.js';
 import * as agentlink from './agentlink.js';
+import * as tasks from './tasks.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -187,7 +188,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const page = (req, res, title, body, { status = 200, active = '', wide = false } = {}) => {
     const headers = { 'Cache-Control': 'no-store' };
     if (req.flash) headers['Set-Cookie'] = cookie('flash', '', 0);
-    send(res, status, V.layout({ title, body: hideForbidden(req.user, body), shop: S().shop, user: req.user, flash: req.flash, active, wide, allow: (href) => canOpen(req.user, href) }), headers);
+    send(res, status, V.layout({ title, body: hideForbidden(req.user, body), shop: S().shop, user: req.user, flash: req.flash, active, wide, allow: (href) => canOpen(req.user, href), tasks: req.user && ctx.myTasks ? ctx.myTasks(req.user) : [] }), headers);
   };
   const barePage = (res, title, body, status = 200) => send(res, status, V.layout({ title, body, shop: S().shop, bare: true }), { 'Cache-Control': 'no-store' });
   const back = (req, fallback) => {
@@ -432,7 +433,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     const customer = repo.getCustomerByPhone(o.customer_phone);
     if (can(req.user, 'inventory.lots:view')) o.trace = repo.orderTrace(id); // product source card
-    page(req, res, o.invoice_no, V.orderPage(o, { steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [],
+    page(req, res, o.invoice_no, V.orderPage(o, { tasks: ctx.orderTasks ? ctx.orderTasks(o.id) : [], steadfastOn: courier.configured, customer, stats: repo.customerStats(o.customer_phone), user: req.user, shop: S().shop, shortages: ['pending', 'cancelled', 'returned'].includes(o.status) ? repo.stockShortages(id) : [],
       smsReady: smsReady(), smsLog: repo.orderSms(id), panelUrl: S().panelUrl, statusTags: S().statusTags,
       smsDraft: renderTemplate(S().sms.template, orderVars(o, { shop: S().shop, trackingBase: S().publicUrl || baseUrl(req) })) }), { active: 'orders' });
   }, { perm: 'orders.list:view' });
@@ -567,13 +568,15 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!o) return json(res, 404, { error: `No order found for “${code}”` });
     const problem = repo.packingProblem(o);
     if (problem) return json(res, 409, { error: problem, order: { id: o.id, invoice_no: o.invoice_no, status: o.status } });
-    json(res, 200, { order: packingJson(o) });
+    json(res, 200, { order: { ...packingJson(o), tasks: ctx.orderTasks ? ctx.orderTasks(o.id) : [] } });
   }, { perm: 'orders.packing:view' });
 
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
     try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
     try {
+      const open = ctx.orderTasks ? ctx.orderTasks(id) : [];
+      if (open.length) throw new UserError(`Finish the task on this order first: ${open.map((t) => `${t.label} — ${t.text}`).join('; ')}`);
       const o = repo.markPacked(id, body.scans, req.user);
       json(res, 200, { ok: true, order: packingJson(o) });
     } catch (e) {
@@ -627,6 +630,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const low = S().lowStock;
     const live = repo.listProducts({ search, sort });
+    const everything = search ? repo.listProducts({}) : live;
     const isLow = (p) => p.stock > 0 && p.stock <= (p.reorder_level ?? low);
     const tests = { '': () => true, new: (p) => !p.checked_at, active: (p) => p.active, inactive: (p) => !p.active, low: isLow, out: (p) => p.stock <= 0 };
     const deleted = repo.listProducts({ search, sort, deleted: true });
@@ -637,8 +641,10 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
     return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
-      stockCost: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
-      stockPrice: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
+      // whole inventory (not just the search): stock × cost price and stock × selling price
+      stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
+      stockPrice: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
+      notesCard: ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '',
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
   on('GET', '/products', (req, res) => {
@@ -868,6 +874,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const b = await formBody(req);
     try {
       repo.createUser({ name: b.get('name'), username: b.get('username'), password: b.get('password'), role: b.get('role'), perms: b.has('perms_set') ? b.getAll('perm') : undefined });
+      if (b.has('phone')) db.prepare('UPDATE users SET phone = ? WHERE username = ? COLLATE NOCASE').run(normalizePhone(b.get('phone')) || null, String(b.get('username') || '').trim().toLowerCase());
       redirect(res, '/users', { type: 'ok', text: `Added ${b.get('name')}` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
@@ -880,7 +887,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     try {
       const active = b.get('active') === '1';
       if (id === req.user.id && !active) throw new UserError('You can’t disable your own account');
+      if (b.get('phone') && !normalizePhone(b.get('phone'))) throw new UserError('Mobile number must look like 01XXXXXXXXX');
       repo.updateUser(id, { name: b.get('name'), role: b.get('role'), active, perms: b.has('perms_set') ? b.getAll('perm') : undefined });
+      if (b.has('phone')) db.prepare('UPDATE users SET phone = ? WHERE id = ?').run(normalizePhone(b.get('phone')) || null, id);
       if (b.get('password')) {
         repo.setPassword(id, b.get('password'));
         repo.deleteUserSessions(id, id === req.user.id ? req.cookies.sid : undefined);
@@ -1063,7 +1072,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
   const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl, sfConfig, safeEqual,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
-  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink]) m.install(ctx);
+  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks]) m.install(ctx);
 
   // ================================================================ request handling
   async function handle(req, res) {
