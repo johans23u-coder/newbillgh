@@ -958,3 +958,73 @@ describe('expiry with month only (day 0)', () => {
     assert.match(await admin.text('/purchases/new'), /<option value="00">0 \(month\)<\/option>/);
   });
 });
+
+describe('new added lists, admin batch editing, purchase boxes, log boxes', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('a new product shows under New added on Products and Agent prices until checked there', async () => {
+    const P = app.repo.saveProduct({ name: 'Fresh Arrival Serum', sku: 'FAS1', price: 990, cost: 400, stock: 0, active: 1 });
+    let pp = await admin.text('/products?filter=new');
+    assert.match(pp, /class="fchip on ">🆕 New added/);
+    assert.match(pp, /Fresh Arrival Serum[^]*<span class="pill new">New<\/span>[^]*action="\/products\/\d+\/checked"/);
+    let ap = await admin.text('/inventory/agent?filter=new');
+    assert.match(ap, /Fresh Arrival Serum[^]*action="\/inventory\/agent\/\d+\/checked"/);
+    await admin.post(`/products/${P}/checked`);
+    pp = await admin.text('/products?filter=new');
+    assert.ok(!/class="pname">(<a[^>]*>)?Fresh Arrival Serum/.test(pp), 'gone from New added on Products');
+    assert.match(await admin.text('/inventory/agent?filter=new'), /class="pname">Fresh Arrival Serum/, 'agent list is checked separately');
+    await admin.post(`/inventory/agent/${P}/checked`);
+    ap = await admin.text('/inventory/agent?filter=new');
+    assert.ok(!ap.includes('class="pname">Fresh Arrival Serum'));
+    app.repo.saveProduct({ name: 'Another New', sku: 'AN1', price: 100, cost: 50, stock: 0, active: 1 });
+    await admin.post('/products/checked-all');
+    assert.ok(!/class="pname">(<a[^>]*>)?Another New/.test(await admin.text('/products?filter=new')));
+    // staff can't check
+    await admin.post('/users', { name: 'StaffN', username: 'staffn', password: 'staff-pass', role: 'staff' });
+    const staff = browser(app.base); await staff.login('staffn', 'staff-pass');
+    const X = app.repo.saveProduct({ name: 'Staff Cant', sku: 'SC1', price: 100, cost: 50, stock: 0, active: 1 });
+    await staff.post(`/products/${X}/checked`);
+    assert.equal(app.repo.getProduct(X).checked_at, null);
+  });
+  test('admin edits a batch lot no. / expiry; purchase line, chosen orders and ledger follow; others can’t', async () => {
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Edit Sup' });
+    const P = app.repo.saveProduct({ name: 'Batch Fix Cream', sku: 'BFC1', price: 800, cost: 0, stock: 0, active: 1 });
+    const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+    for (const [k, v] of [['product_id', P], ['qty', 5], ['cost', 300], ['lot_no', 'TYPO1'], ['expiry', '2027-01-31']]) f.append(k, v);
+    await admin.post('/purchases', f);
+    const lot = app.repo.lotsForProduct(P)[0];
+    const drawer = await admin.text(`/products?edit=${P}`);
+    assert.match(drawer, new RegExp(`id="batches"[^]*action="/products/${P}/lots/${lot.id}"[^]*value="TYPO1"[^]*<option selected>2027</option>[^]*value="01" selected>Jan \\(1\\)[^]*value="31" selected>31`));
+    const r = await admin.post(`/products/${P}/lots/${lot.id}`, { lot_no: 'TP-01', expiry: '2027-06-00' });
+    assert.equal(r.status, 303);
+    assert.match(admin.flash().text, /Batch saved: Lot TP-01 · Exp 2027-06-00/);
+    const l2 = app.repo.lotsForProduct(P)[0];
+    assert.equal(l2.lot_no, 'TP-01'); assert.equal(l2.expiry, '2027-06-00'); assert.equal(l2.qty_left, 5);
+    assert.match(await admin.text('/purchases/history?q=batch fix'), /TP-01[^]*2027-06-00/);
+    assert.match(await admin.text(`/inventory/ledger?product=${P}`), /Batch edited/);
+    assert.equal(app.repo.getProduct(P).stock, 5);
+    assert.match((await admin.post(`/products/${P}/lots/${lot.id}`, { lot_no: '', expiry: '2027-06-00' })).headers.get('location'), /batches/);
+    assert.match(admin.flash().text, /Enter the lot/);
+    // non-admin
+    await admin.post('/users', { name: 'Mgr', username: 'mgrlot', password: 'manager-pass', role: 'manager' });
+    const mgr = browser(app.base); await mgr.login('mgrlot', 'manager-pass');
+    await mgr.post(`/products/${P}/lots/${lot.id}`, { lot_no: 'HACK', expiry: '2030-01-01' });
+    assert.equal(app.repo.lotsForProduct(P)[0].lot_no, 'TP-01');
+    assert.ok(!(await mgr.text(`/products?edit=${P}`)).includes('id="batches"'), 'batch editor is admin only');
+  });
+  test('purchase qty / cost boxes, scrolling log boxes and the background catalogue refresh are in place', async () => {
+    const form = await admin.text('/purchases/new');
+    assert.match(form, /name="qty"[^>]*class="in-qty"/);
+    assert.match(form, /name="cost"[^>]*class="in-cost"/);
+    const css = await (await admin.get('/public/style.css')).text();
+    assert.match(css, /\.in-qty \{[^}]*background: #eaf3ff/);
+    assert.match(css, /\.in-cost \{[^}]*background: #f6ede2/);
+    const agent = await admin.text('/inventory/agent');
+    assert.match(agent, /<div class="scroll10"><table class="agents-table">|No agent logins yet/);
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /function freshCatalog\(/);
+    assert.match(js, /freshCatalog\('catalog'/); assert.match(js, /freshCatalog\('p-catalog'/);
+    assert.match(js, /\.scroll10/);
+  });
+});

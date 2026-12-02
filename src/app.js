@@ -623,19 +623,19 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const search = (sp.get('q') || '').trim();
     const sort = sp.get('sort') || '';
-    const filter = ['active', 'inactive', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
+    const filter = ['new', 'active', 'inactive', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const low = S().lowStock;
     const live = repo.listProducts({ search, sort });
     const isLow = (p) => p.stock > 0 && p.stock <= (p.reorder_level ?? low);
-    const tests = { '': () => true, active: (p) => p.active, inactive: (p) => !p.active, low: isLow, out: (p) => p.stock <= 0 };
+    const tests = { '': () => true, new: (p) => !p.checked_at, active: (p) => p.active, inactive: (p) => !p.active, low: isLow, out: (p) => p.stock <= 0 };
     const deleted = repo.listProducts({ search, sort, deleted: true });
     const list = filter === 'deleted' ? deleted : live.filter(tests[filter]);
     const counts = Object.fromEntries(Object.entries(tests).map(([k, t]) => [k || 'all', live.filter(t).length]));
     counts.deleted = deleted.length;
     const pages = Math.max(1, Math.ceil(list.length / per));
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
-    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts,
+    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
       stockCost: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
       stockPrice: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
@@ -647,6 +647,44 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const edit = editId ? repo.getProduct(editId) : null;
     page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products' });
   }, { perm: 'inventory.products:view' });
+
+  // Admin: correct a batch's lot no. / expiry (stock unchanged; logged in the stock ledger)
+  on('POST', '/products/:id/lots/:lotId', async (req, res, { id, lotId }) => {
+    const b = await formBody(req);
+    const to = `/products?edit=${id}#batches`;
+    const lot = db.prepare('SELECT * FROM lots WHERE id = ? AND product_id = ?').get(lotId, id);
+    if (!lot) return redirect(res, to, { type: 'error', text: 'Batch not found' });
+    const lotNo = String(b.get('lot_no') || '').trim().slice(0, 60);
+    const expiry = String(b.get('expiry') || '').trim();
+    if (!lotNo) return redirect(res, to, { type: 'error', text: 'Enter the lot / batch no.' });
+    if (!/^\d{4}-(0[1-9]|1[0-2])-(0\d|[12]\d|3[01])$/.test(expiry)) return redirect(res, to, { type: 'error', text: 'Choose the expiry year, month and day' });
+    if (lotNo === (lot.lot_no || '') && expiry === (lot.expiry || '')) return redirect(res, to, { type: 'ok', text: 'No change' });
+    const oldKey = `${lot.lot_no || ''}|${lot.expiry || ''}`; const newKey = `${lotNo}|${expiry}`;
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE lots SET lot_no = ?, expiry = ? WHERE id = ?').run(lotNo, expiry, lot.id);
+      if (lot.purchase_item_id) db.prepare('UPDATE purchase_items SET lot_no = ?, expiry = ? WHERE id = ?').run(lotNo, expiry, lot.purchase_item_id);
+      // orders that chose this batch keep pointing at it
+      db.prepare(`UPDATE order_items SET lot_key = ? WHERE product_id = ? AND lot_key = ? AND order_id IN (SELECT id FROM orders WHERE status IN ('pending','confirmed','on_hold'))`).run(newKey, id, oldKey);
+      const stock = db.prepare('SELECT stock FROM products WHERE id = ?').get(id)?.stock ?? 0;
+      db.prepare('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
+        .run(id, 0, stock, 'Batch edited', 'lot', lot.id, `Lot ${lot.lot_no || '—'} → ${lotNo} · Exp ${lot.expiry || '—'} → ${expiry}`, req.user.name);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    redirect(res, to, { type: 'ok', text: `Batch saved: Lot ${lotNo} · Exp ${expiry}` });
+  }, { perm: 'admin' });
+
+  // New added: mark a product (or all new ones) as checked, so it leaves the "New added" list
+  on('POST', '/products/:id/checked', (req, res, { id }) => {
+    const p = repo.getProduct(id);
+    if (!p) return redirect(res, back(req, '/products'), { type: 'error', text: 'Product not found' });
+    db.prepare("UPDATE products SET checked_at = datetime('now') WHERE id = ?").run(id);
+    redirect(res, back(req, '/products?filter=new'), { type: 'ok', text: `${p.name}: checked` });
+  }, { perm: 'inventory.products:edit' });
+  on('POST', '/products/checked-all', (req, res) => {
+    const n = db.prepare("UPDATE products SET checked_at = datetime('now') WHERE checked_at IS NULL AND deleted_at IS NULL").run().changes;
+    redirect(res, '/products?filter=new', { type: 'ok', text: `${n} new product${n === 1 ? '' : 's'} marked as checked` });
+  }, { perm: 'inventory.products:edit' });
 
   on('POST', '/products', async (req, res) => {
     const b = await formBody(req, 4e6);

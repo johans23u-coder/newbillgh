@@ -3,6 +3,24 @@ const fmt = (n) => '৳' + Math.round(n).toLocaleString('en-IN');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+/**
+ * Keep a page's product list fresh without reloading the tab: re-reads the page in the background
+ * (at most every 15 s, while you search) and swaps in the newest catalogue, e.g. products just added.
+ */
+function freshCatalog(scriptId, apply) {
+  let at = Date.now(); let busy = false;
+  return async () => {
+    if (busy || Date.now() - at < 15000) return false;
+    busy = true; at = Date.now();
+    try {
+      const html = await (await fetch(location.href, { credentials: 'same-origin', headers: { Accept: 'text/html' } })).text();
+      const el = new DOMParser().parseFromString(html, 'text/html').getElementById(scriptId);
+      if (!el) return false;
+      return apply(JSON.parse(el.textContent || '[]'));
+    } catch { return false; } finally { busy = false; }
+  };
+}
+
 /** Fill a search dropdown 20 rows at a time; the next rows load as you scroll down (or arrow past the last one). */
 function lazyFill(list, items, row, heads = {}, step = 20) {
   let shown = 0;
@@ -71,6 +89,14 @@ function pickBatch({ title, sub = '', options }) {
   let catalog = [];
   try { catalog = JSON.parse(document.getElementById('catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const byId = new Map(catalog.map((p) => [String(p.id), p]));
+  // new products added in another tab appear here without reloading
+  const refreshCatalog = freshCatalog('catalog', (fresh) => {
+    if (!Array.isArray(fresh)) return false;
+    const before = JSON.stringify(catalog);
+    catalog.splice(0, catalog.length, ...fresh);
+    byId.clear(); for (const p of catalog) byId.set(String(p.id), p);
+    return JSON.stringify(catalog) !== before;
+  });
   const escH = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function recalc() {
@@ -202,6 +228,8 @@ function pickBatch({ title, sub = '', options }) {
   if (sInput) {
     sInput.addEventListener('input', search);
     sInput.addEventListener('focus', search);
+    const quietRefresh = async () => { if (await refreshCatalog() && document.activeElement === sInput) search(); };
+    sInput.addEventListener('focus', quietRefresh); sInput.addEventListener('input', quietRefresh);
     sInput.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); if (hits.length) setActive(active + 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) setActive(active - 1); }
@@ -682,6 +710,13 @@ document.addEventListener('click', (e) => {
   let pcat = [];
   try { pcat = JSON.parse(document.getElementById('p-catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const pById = new Map(pcat.map((p) => [String(p.id), p]));
+  const refreshPcat = freshCatalog('p-catalog', (fresh) => {
+    if (!Array.isArray(fresh)) return false;
+    const before = JSON.stringify(pcat);
+    pcat.splice(0, pcat.length, ...fresh);
+    pById.clear(); for (const p of pcat) pById.set(String(p.id), p);
+    return JSON.stringify(pcat) !== before;
+  });
   const escP = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const emptyP = document.getElementById('p-items-empty');
   const syncEmpty = () => { if (emptyP) emptyP.hidden = tbody.children.length > 0; };
@@ -740,6 +775,8 @@ document.addEventListener('click', (e) => {
   const pset = (i) => { pact = (i + phits.length) % phits.length; pList._upTo?.(pact); $$('li[data-i]', pList).forEach((li, n) => li.classList.toggle('on', n === pact)); $$('li[data-i]', pList)[pact]?.scrollIntoView({ block: 'nearest' }); };
   if (pIn) {
     pIn.addEventListener('input', psearch); pIn.addEventListener('focus', psearch);
+    const pQuiet = async () => { if (await refreshPcat() && document.activeElement === pIn) psearch(); };
+    pIn.addEventListener('focus', pQuiet); pIn.addEventListener('input', pQuiet);
     pIn.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); if (phits.length) pset(pact + 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); if (phits.length) pset(pact - 1); }
@@ -997,6 +1034,18 @@ document.addEventListener('change', (e) => {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, cache.has(urlFor(input.value.trim()).href) ? 0 : 120); });
   input.closest('form')?.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); run(); }); // Enter: no page reload
   document.addEventListener('submit', () => cache.clear(), true); // any save changes the data, so ask the server again
+})();
+
+// ---------- long logs: show 10 rows, scroll inside the box for more ----------
+(() => {
+  const fit = () => document.querySelectorAll('.scroll10').forEach((box) => {
+    const rows = box.querySelectorAll('tbody tr');
+    if (rows.length <= 10) { box.style.maxHeight = ''; return; }
+    const r = rows[9];
+    box.style.maxHeight = `${r.offsetTop + r.offsetHeight + 2}px`; // exactly 10 rows plus the header
+  });
+  fit();
+  addEventListener('resize', fit);
 })();
 
 // ---------- agent prices: save without reloading the page ----------
