@@ -1150,10 +1150,10 @@ document.addEventListener('change', (e) => {
   const card = table.closest('[data-live-results]') || document;
   card.classList.add('agent-ajax'); // on the card, so it survives the live search swapping the table
   let toastEl; let toastTimer;
-  const toast = (text, type) => {
+  const toast = (text, type, ms = 2600) => {
     if (!toastEl) { toastEl = document.createElement('div'); toastEl.className = 'live-toast'; toastEl.setAttribute('role', 'status'); document.body.appendChild(toastEl); }
     toastEl.textContent = text; toastEl.className = `live-toast show ${type || 'ok'}`;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
   };
   const busy = new Set();
   const save = async (form) => {
@@ -1168,7 +1168,7 @@ document.addEventListener('change', (e) => {
       if (r.redirected && /\/login/.test(new URL(r.url).pathname)) { location.reload(); return; }
       const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
       const fl = doc.querySelector('.flash');
-      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : 'ok');
+      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : fl.classList.contains('warn') ? 'warn' : 'ok', fl.classList.contains('warn') ? 9000 : 2600);
       const fresh = doc.querySelector(`.agent-table tr[data-pid="${tr.dataset.pid}"]`);
       if (fresh) tr.replaceWith(document.importNode(fresh, true));
       else { tr.classList.add('row-out'); setTimeout(() => tr.remove(), 250); } // no longer in this filter
@@ -1189,7 +1189,7 @@ document.addEventListener('change', (e) => {
       const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'text/html' }, credentials: 'same-origin' });
       const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
       const fl = doc.querySelector('.flash');
-      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : 'ok');
+      if (fl) toast(fl.textContent.trim(), fl.classList.contains('error') ? 'error' : fl.classList.contains('warn') ? 'warn' : 'ok', fl.classList.contains('warn') ? 9000 : 2600);
       const fresh = doc.querySelector('[data-live-results]');
       if (fresh) {
         [...card.children].forEach((el) => { if (!el.querySelector('[data-live-search]')) el.remove(); });
@@ -1298,6 +1298,6 @@ document.addEventListener('change', (e) => {
   const pf = document.getElementById('purchase-form');
   if (pf) guard(pf, (f) => ({ kind: 'purchase', supplier_id: val(f, 'supplier_id'), items: [...f.querySelectorAll('[name="product_id"]')].map((p) => { const tr = p.closest('tr') || f; return { product_id: p.value, qty: tr.querySelector('[name="qty"]')?.value, cost: tr.querySelector('[name="cost"]')?.value }; }) }));
   for (const f of document.querySelectorAll('form[action="/products"].drawer-form, form[action="/inventory/add"]')) {
-    if (f.querySelector('[name="cost"]')) guard(f, (x) => ({ kind: 'product', id: val(x, 'id'), name: val(x, 'name'), cost: val(x, 'cost'), price: val(x, 'price') }));
+    if (f.querySelector('[name="cost"]')) guard(f, (x) => ({ kind: 'product', id: val(x, 'id'), name: val(x, 'name'), cost: val(x, 'cost'), price: val(x, 'price'), sku: val(x, 'sku') }));
   }
 })();

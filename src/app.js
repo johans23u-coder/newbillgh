@@ -3,7 +3,8 @@ import { readFile, unlink, writeFile, mkdir } from 'node:fs/promises';
 import { join, normalize, extname, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRepo, UserError, normalizePhone, daysAgo, STATUSES } from './db.js';
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
@@ -1078,6 +1079,16 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
   const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl, sfConfig, safeEqual,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
+  // Fingerprint of a product photo (same picture saved twice = same fingerprint). Uploaded files never change, so cache them.
+  const photoHashes = new Map();
+  ctx.photoHash = (url) => {
+    if (!url) return null;
+    if (!url.startsWith('/uploads/')) return `url:${url}`;
+    if (!photoHashes.has(url)) {
+      try { photoHashes.set(url, createHash('sha1').update(readFileSync(join(UPLOAD_DIR, url.slice('/uploads/'.length)))).digest('hex')); } catch { return null; }
+    }
+    return photoHashes.get(url);
+  };
   for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor]) m.install(ctx);
 
   // ================================================================ request handling
