@@ -945,3 +945,7 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .ag-pill-note { display: block; margin-top: 4px; font-size: .78rem; color: #8a5a00; }
 .req { color: var(--danger, #c0392b); font-weight: 700; }
 .live-on tr, .live-on li, .live-on .card, .live-on tbody, .live-on .fchips a { animation: none !important; }
+.hist-sum { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; border-bottom: 1px solid var(--line); }
+.hist-sum .btn { margin-left: auto; }
+.exp-pick { display: flex; gap: 4px; } .exp-pick select { min-width: 0; padding-left: 6px; padding-right: 4px; } .exp-pick .exp-y { width: 5.4em; } .exp-pick .exp-m { width: 6.6em; } .exp-pick .exp-d { width: 7.6em; }
+.hist-tools { flex-wrap: wrap; } .hist-tools .psearch-box { flex: 1 1 280px; } .hist-dates { display: inline-flex; gap: 6px; align-items: center; } .hist-dates input { width: auto; }

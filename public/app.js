@@ -698,7 +698,7 @@ document.addEventListener('click', (e) => {
     tr.querySelector('[name="qty"]').value = item.qty || 1;
     tr.querySelector('[name="cost"]').value = item.cost ?? p.cost ?? 0;
     tr.querySelector('[name="lot_no"]').value = item.lot_no || '';
-    tr.querySelector('[name="expiry"]').value = item.expiry || '';
+    setExpPick(tr, item.expiry || '');
     tr.classList.add('row-in');
     recalc(); syncEmpty();
     return tr;
@@ -924,6 +924,26 @@ $$('[data-perms]').forEach((fs) => {
   d.querySelectorAll('[data-drawer-close]').forEach((a) => a.addEventListener('click', close));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !d.hidden) { const a = d.querySelector('[data-drawer-close]'); if (d.querySelector('input[name="id"]') || d.querySelector('.error')) location.href = a.href; else close(); } });
 })();
+
+// ---------- purchase expiry: Year / Month "Jan (1)" / Day → yyyy-mm-dd ----------
+function setExpPick(row, value) {
+  const box = row.querySelector('.exp-pick');
+  if (!box) return;
+  const [y, m, d] = String(value || '').split('-');
+  const ys = box.querySelector('.exp-y');
+  if (y && ![...ys.options].some((o) => o.value === y)) ys.add(new Option(y, y));
+  ys.value = y || ''; box.querySelector('.exp-m').value = m || ''; box.querySelector('.exp-d').value = d || '';
+  box.querySelector('[name="expiry"]').value = value || '';
+}
+document.addEventListener('change', (e) => {
+  const box = e.target.closest?.('.exp-pick');
+  if (!box) return;
+  const y = box.querySelector('.exp-y').value; const m = box.querySelector('.exp-m').value; const ds = box.querySelector('.exp-d');
+  const last = y && m ? new Date(Number(y), Number(m), 0).getDate() : 31;
+  [...ds.options].forEach((o) => { if (o.value && o.value !== '00') o.disabled = Number(o.value) > last; }); // no 31 Feb; 0 = month only
+  if (y && m && ds.value && Number(ds.value) > last) ds.value = String(last).padStart(2, '0'); // e.g. 31 → 28 for February
+  box.querySelector('[name="expiry"]').value = y && m && ds.value ? `${y}-${m}-${ds.value}` : '';
+});
 
 // ---------- products / agent prices: the list follows every letter you type, without visible reloads ----------
 (() => {

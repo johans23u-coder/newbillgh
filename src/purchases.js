@@ -158,6 +158,21 @@ export function install(ctx) {
           (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = p.id) AS lines, (SELECT SUM(qty) FROM purchase_items WHERE purchase_id = p.id) AS units
         FROM purchases p JOIN suppliers s ON s.id = p.supplier_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.date DESC, p.id DESC LIMIT ?`).all(...args, limit);
     },
+    /** Every product bought, one row per purchase line, newest first (all purchases in one list). */
+    history({ search = '', supplierId, from, to, limit = 50, offset = 0 } = {}) {
+      const where = []; const args = [];
+      if (supplierId) { where.push('p.supplier_id = ?'); args.push(supplierId); }
+      if (isDate(from)) { where.push('p.date >= ?'); args.push(from); }
+      if (isDate(to)) { where.push('p.date <= ?'); args.push(to); }
+      for (const w of String(search).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
+        where.push("LOWER(i.name || ' ' || COALESCE(pr.sku, '') || ' ' || COALESCE(i.lot_no, '')) LIKE ?"); args.push(`%${w}%`);
+      }
+      const from_ = `FROM purchase_items i JOIN purchases p ON p.id = i.purchase_id JOIN suppliers s ON s.id = p.supplier_id LEFT JOIN products pr ON pr.id = i.product_id
+        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
+      const sum = q(`SELECT COUNT(*) AS lines, COALESCE(SUM(i.qty), 0) AS units, COALESCE(SUM(i.qty * i.cost), 0) AS amount, COUNT(DISTINCT p.id) AS purchases ${from_}`).get(...args);
+      const rows = q(`SELECT i.*, p.date, p.id AS purchase_id, s.name AS supplier, p.supplier_id, pr.sku ${from_} ORDER BY p.date DESC, p.id DESC, i.id LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      return { rows, ...sum };
+    },
     ledger(supplierId) {
       const s = P.supplier(supplierId);
       const rows = [
@@ -190,7 +205,7 @@ export function install(ctx) {
 
   // ------------------------------------------------------------ views
   const tabs = (on) => `<div class="row"><h1>Purchases</h1><div class="actions"><a class="btn ghost" href="/purchases/expenses">+ Expense</a><a class="btn" href="/purchases/new">+ New purchase</a></div></div>
-<nav class="tabs">${[['dash', '/purchases', 'Dashboard'], ['new', '/purchases/new', 'New purchase'], ['list', '/purchases/list', 'All purchases'], ['suppliers', '/purchases/suppliers', 'Suppliers'], ['expenses', '/purchases/expenses', 'Expenses']]
+<nav class="tabs">${[['dash', '/purchases', 'Dashboard'], ['new', '/purchases/new', 'New purchase'], ['list', '/purchases/list', 'All purchases'], ['history', '/purchases/history', 'Purchase history'], ['suppliers', '/purchases/suppliers', 'Suppliers'], ['expenses', '/purchases/expenses', 'Expenses']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
   const balanceCell = (b) => (b > 0 ? `<b class="error-text">${tk(b)} due</b>` : b < 0 ? `<b class="ok-text">${tk(-b)} credit</b>` : '<span class="muted">settled</span>');
   const payState = (p) => (p.paid >= p.total ? '<span class="badge s-delivered">paid</span>' : p.paid > 0 ? '<span class="badge s-on_hold">partly paid</span>' : '<span class="badge s-cancelled">unpaid</span>');
@@ -266,7 +281,10 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no. <span class="req">*</span></th><th class="w-exp">Expiry <span class="req">*</span></th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
   <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
   <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
-    <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><input type="date" name="expiry" required aria-label="Expiry date (required)"></td>
+    <td><input name="lot_no" placeholder="e.g. B2412" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><div class="exp-pick"><input type="hidden" name="expiry">
+      <select class="exp-y" required aria-label="Expiry year"><option value="">Year</option>${Array.from({ length: 13 }, (_, k) => new Date().getFullYear() - 2 + k).map((y) => `<option>${y}</option>`).join('')}</select>
+      <select class="exp-m" required aria-label="Expiry month"><option value="">Month</option>${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, k) => `<option value="${String(k + 1).padStart(2, '0')}">${m} (${k + 1})</option>`).join('')}</select>
+      <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00">0 (month)</option>${Array.from({ length: 31 }, (_, k) => `<option value="${String(k + 1).padStart(2, '0')}">${k + 1}</option>`).join('')}</select></div></td>
     <td><input type="number" name="qty" min="1" value="1"></td>
     <td><input type="number" name="cost" min="0" value="0"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
@@ -304,6 +322,44 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <input type="date" name="from" value="${esc(f.from)}"><input type="date" name="to" value="${esc(f.to)}"><button class="btn ghost">Filter</button></form>
 <p class="muted">${rows.length} purchases · ${tk(rows.reduce((a, p) => a + p.total, 0))} · paid ${tk(rows.reduce((a, p) => a + p.paid, 0))}</p>
 <div class="card flush">${purchaseTable(rows)}</div>`, { active: 'purchases' });
+  }, { perm: 'purchases.purchases:view' });
+
+  on('GET', '/purchases/history', (req, res) => {
+    const sp = req.url_.searchParams;
+    const f = { q: String(sp.get('q') || '').trim().slice(0, 80), supplier: Number(sp.get('supplier')) || '', from: sp.get('from') || '', to: sp.get('to') || '' };
+    const per = [50, 100, 200].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 50;
+    const csv = sp.get('format') === 'csv';
+    const pg = Math.max(1, Number(sp.get('page')) || 1);
+    const h = P.history({ search: f.q, supplierId: f.supplier, from: f.from, to: f.to, limit: csv ? 100000 : per, offset: csv ? 0 : (pg - 1) * per });
+    const ref = (id) => `PO-${String(id).padStart(4, '0')}`;
+    if (csv) {
+      const cell = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+      const lines = [['Date', 'Purchase', 'Supplier', 'Product', 'SKU', 'Lot / batch', 'Expiry', 'Qty', 'Unit cost', 'Amount'].join(',')]
+        .concat(h.rows.map((r) => [r.date, ref(r.purchase_id), r.supplier, r.name, r.sku || '', r.lot_no || '', r.expiry || '', r.qty, r.cost, r.qty * r.cost].map(cell).join(',')));
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="purchase-history.csv"' });
+      return res.end(`﻿${lines.join('\n')}`);
+    }
+    const qs = (extra) => { const u = new URLSearchParams(); for (const [k, v] of Object.entries({ q: f.q, supplier: f.supplier, from: f.from, to: f.to, per: per === 50 ? '' : per, ...extra })) if (v) u.set(k, v); const s = u.toString(); return s ? `?${s}` : ''; };
+    const pages = Math.max(1, Math.ceil(h.lines / per));
+    page(req, res, 'Purchase history', `${tabs('history')}
+<p class="muted">Every product you bought, from all purchases in one list. Search a product to see each time you bought it, its batch, expiry and price.</p>
+<section class="card flush ptable-card" data-live-results>
+<form class="ptoolbar hist-tools" method="get">
+  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search product, SKU or lot no." value="${esc(f.q)}" autocomplete="off" data-live-search></div>
+  <select name="supplier" aria-label="Supplier" data-autosubmit><option value="">All suppliers</option>${P.suppliers({ includeInactive: true }).map((s) => `<option value="${s.id}" ${s.id === f.supplier ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+  <span class="hist-dates"><input type="date" name="from" value="${esc(f.from)}" aria-label="From date" data-autosubmit><span class="muted">to</span><input type="date" name="to" value="${esc(f.to)}" aria-label="To date" data-autosubmit></span>
+  <label class="per">Show <select name="per" data-autosubmit>${[50, 100, 200].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+</form>
+<div class="hist-sum pad"><span><b>${h.lines}</b> product lines</span><span><b>${h.units}</b> units</span><span><b>${tk(h.amount)}</b> total cost</span><span>from <b>${h.purchases}</b> purchase${h.purchases === 1 ? '' : 's'}</span>
+  ${h.lines ? `<a class="btn ghost sm" href="/purchases/history${qs({ format: 'csv' })}">Download CSV</a>` : ''}</div>
+<div class="table-wrap">${h.rows.length ? `<table><thead><tr><th>Date</th><th>Purchase</th><th>Supplier</th><th>Product</th><th>Lot / batch</th><th>Expiry</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Amount</th></tr></thead><tbody>
+${h.rows.map((r) => `<tr><td>${esc(r.date)}</td><td><a href="/purchases/${r.purchase_id}">${ref(r.purchase_id)}</a></td><td><a href="/purchases/suppliers/${r.supplier_id}">${esc(r.supplier)}</a></td>
+<td>${r.product_id ? `<a href="/inventory/ledger?product=${r.product_id}">${esc(r.name)}</a>` : esc(r.name)}${r.sku ? `<br><small class="muted">${esc(r.sku)}</small>` : ''}</td>
+<td>${r.lot_no ? esc(r.lot_no) : '<span class="muted">—</span>'}</td><td>${r.expiry ? esc(r.expiry) : '<span class="muted">—</span>'}</td>
+<td class="r">${r.qty}</td><td class="r">${tk(r.cost)}</td><td class="r">${tk(r.qty * r.cost)}</td></tr>`).join('')}
+</tbody></table>` : `<p class="empty pad">${f.q || f.supplier || f.from || f.to ? 'No purchased product matches these filters.' : 'No purchases yet. <a href="/purchases/new">Add your first purchase</a>.'}</p>`}</div>
+${pages > 1 ? `<div class="pfoot pad"><span class="muted">Page ${pg} of ${pages}</span><span class="pager">${pg > 1 ? `<a class="btn ghost sm" href="/purchases/history${qs({ page: pg - 1 })}">‹ Previous</a>` : ''}${pg < pages ? `<a class="btn ghost sm" href="/purchases/history${qs({ page: pg + 1 })}">Next ›</a>` : ''}</span></div>` : ''}
+</section>`, { active: 'purchases' });
   }, { perm: 'purchases.purchases:view' });
 
   on('GET', '/purchases/:id', (req, res, { id }) => {
