@@ -349,7 +349,11 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
 
   function priceList(who, isAgent) {
     const dOn = discOn();
-    const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({ ...p, ...agentView(p, dOn) }));
+    const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({
+      ...p, ...agentView(p, dOn),
+      // batches in stock with a lot no. or expiry, oldest first (agents see every one)
+      lots: (repo.batches?.(p.id) || []).filter((b) => b.qty > 0 && (b.lot_no || b.expiry)),
+    }));
     const avail = products.filter((p) => !p.out).length;
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
@@ -364,9 +368,9 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   ${cats.length > 1 ? `<select id="ag-cat"><option value="">All categories</option>${cats.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
 </div>
 <ul class="ag-list" id="ag-list">
-${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
+${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''} ${p.lots.map((b) => b.lot_no || '').join(' ')}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
   ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : `<span class="ag-ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
-  <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
+  <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.lots.length ? `<span class="ag-lots">${p.lots.map((b) => `<span class="ag-lot ${b.expired ? 'exp' : ''}">${b.lot_no ? `Lot ${esc(b.lot_no)}` : ''}${b.lot_no && b.expiry ? ' · ' : ''}${b.expiry ? `Exp ${esc(b.expiry)}` : ''}${b.expired ? ' ⚠' : ''}</span>`).join('')}</span>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
   <div class="ag-price">${p.discount ? `<s>${tk(p.price)}</s><b class="ag-disc">${tk(p.discount)}</b><small class="ag-save">save ${tk(p.price - p.discount)}</small>` : `<b>${tk(p.price)}</b>`}</div>
   <span class="ag-badge ${p.out ? 'out' : 'in'}">${p.out ? 'Stock out' : 'Available'}</span>
 </li>`).join('')}
@@ -391,6 +395,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-filters button span{font-size:.72rem;background:#efede6;border-radius:99px;padding:2px 7px;margin-left:3px}.ag-filters button.on{background:#2f7d4f;border-color:#2f7d4f;color:#fff}.ag-filters button.on span{background:rgba(255,255,255,.25)}
 .ag-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .ag-list li[hidden]{display:none!important}.ag-list.live li{animation:none}#ag-count{margin:2px 2px 0;font-size:.8rem;color:#7c857f;min-height:1em}
+.ag-lots{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.ag-lot{font-size:.75rem;color:#2c5d45;background:#e9f4ee;border-radius:6px;padding:2px 7px;white-space:nowrap}.ag-lot.exp{color:#9b2c22;background:#fdecea}
 .ag-note{display:block;margin-top:4px;font-size:.8rem;color:#8a5a00;background:#fff6e0;border-radius:6px;padding:3px 7px;width:fit-content;max-width:100%}
 .ag-list li{display:grid;grid-template-columns:48px 1fr auto auto;align-items:center;gap:12px;background:#fff;border:1px solid #e6e3da;border-radius:14px;padding:10px 12px;animation:in .3s ease backwards}
 .ag-list li.is-out{background:#fdf1f0;border-color:#f3c9c4}.ag-list li.is-out .ag-main b{color:#7a2a22}

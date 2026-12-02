@@ -236,13 +236,15 @@ ${C.kpis([
 
   const newView = (req, res, extra = {}, status = 200) => {
     const prods = repo.listProducts({ includeInactive: false });
+    // previous purchase price of each product (unit cost on its latest purchase line)
+    const lastCost = new Map(q('SELECT pi.product_id, pi.cost FROM purchase_items pi WHERE pi.id IN (SELECT MAX(id) FROM purchase_items WHERE product_id IS NOT NULL GROUP BY product_id)').all().map((r) => [r.product_id, r.cost]));
     const sp = req.url_.searchParams;
-    const preset = extra.values?.items || sp.getAll('pick').map((x) => { const [id, qty] = x.split(':'); const p = repo.getProduct(Number(id)); return p ? { product_id: p.id, qty: Number(qty) || 1, cost: p.cost } : null; }).filter(Boolean);
+    const preset = extra.values?.items || sp.getAll('pick').map((x) => { const [id, qty] = x.split(':'); const p = repo.getProduct(Number(id)); return p ? { product_id: p.id, qty: Number(qty) || 1, cost: lastCost.get(p.id) ?? p.cost } : null; }).filter(Boolean);
     const v = extra.values || {};
     // catalogue for the product search box (any part of name / SKU); best sellers suggested before typing
     const sold = repo.soldQtyByProduct();
     const low = ctx.S().lowStock;
-    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: p.cost || 0, stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
+    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: lastCost.get(p.id) ?? (p.cost || 0), stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
     page(req, res, 'New purchase', `${tabs('new')}
 ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <form method="post" action="/purchases" id="purchase-form" data-items='${esc(JSON.stringify(preset))}'>

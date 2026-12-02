@@ -3,6 +3,27 @@ const fmt = (n) => '৳' + Math.round(n).toLocaleString('en-IN');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+/** Fill a search dropdown 20 rows at a time; the next rows load as you scroll down (or arrow past the last one). */
+function lazyFill(list, items, row, heads = {}, step = 20) {
+  let shown = 0;
+  list.innerHTML = '';
+  list._more = () => {
+    if (shown >= items.length) return false;
+    const end = Math.min(items.length, shown + step);
+    let html = '';
+    for (let i = shown; i < end; i++) html += (heads[i] || '') + row(items[i], i);
+    list.insertAdjacentHTML('beforeend', html);
+    shown = end;
+    return true;
+  };
+  list._upTo = (i) => { while (shown <= i && list._more()) { /* load until row i exists */ } };
+  list._more();
+  if (!list._lazy) {
+    list._lazy = true;
+    list.addEventListener('scroll', () => { if (list.scrollTop + list.clientHeight >= list.scrollHeight - 80) list._more?.(); }, { passive: true });
+  }
+}
+
 /**
  * Batch picker popup (order form + packing). options: [{ key, label, qty, expired, note }].
  * Resolves with the chosen key, or null when closed. Keys 1–9 pick, Esc closes.
@@ -147,28 +168,28 @@ function pickBatch({ title, sub = '', options }) {
     for (const w of words) if (w) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'), '<mark>$1</mark>');
     return h;
   };
+  const orow = (p, i, words) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''} ${p.off ? 'off' : ''}" ${p.off ? 'aria-disabled="true" title="Inactive product — activate it in Inventory → Products"' : ''} style="--i:${i % 20}">
+      <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
+      <span class="ps-main"><b>${mark(p.name, words)}</b><small>${p.sku ? `${mark(p.sku, words)} · ` : ''}${!words.length && p.sold ? `${p.sold} sold · ` : ''}${p.lot ? `<span class="lot-line">${escH(p.lot)}</span>` : `${p.cat ? escH(p.cat) : ''}`}</small></span>
+      <span class="ps-side"><b>${fmt(p.price)}</b>${p.off ? '<small class="warn-text">inactive — not for sale</small>' : `<small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small>`}</span></li>`;
   function search() {
     const words = norm(sInput.value).split(/\s+/).filter(Boolean);
-    if (words.join('').length < 2) { // before 2 letters: suggest the 5 best sellers (most units sold)
-      hits = catalog.filter((p) => !p.off && p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+    let heads = {};
+    if (words.join('').length < 2) { // before 2 letters: the 5 best sellers first, then every product (scroll for more)
+      const best = catalog.filter((p) => !p.off && p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+      const rest = catalog.filter((p) => !p.off && !best.includes(p)).sort((a, b) => a.name.localeCompare(b.name));
+      hits = [...best, ...rest];
       if (!hits.length || document.activeElement !== sInput) { sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); return; }
-      active = 0;
-      sList.innerHTML = `<li class="ps-head">🔥 Best sellers</li>${hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i}">
-      <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
-      <span class="ps-main"><b>${escH(p.name)}</b><small>${p.sku ? `${escH(p.sku)} · ` : ''}${p.sold} sold${p.lot ? ` · <span class="lot-line">${escH(p.lot)}</span>` : ''}</small></span>
-      <span class="ps-side"><b>${fmt(p.price)}</b><small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small></span></li>`).join('')}`;
-      sList.hidden = false; sInput.setAttribute('aria-expanded', 'true');
-      return;
+      heads = best.length ? { 0: '<li class="ps-head">🔥 Best sellers</li>', [best.length]: `<li class="ps-head">All products (${rest.length})</li>` } : { 0: `<li class="ps-head">All products (${rest.length})</li>` };
+    } else {
+      hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
+        .sort((a, b) => (a.off || 0) - (b.off || 0) || (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name));
+      if (hits.length > 1) heads = { 0: `<li class="ps-head">${hits.length} products match</li>` };
     }
-    hits = catalog.filter((p) => { const hay = norm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
-      .sort((a, b) => (a.off || 0) - (b.off || 0) || (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.stock > 0) - (a.stock > 0) || a.name.localeCompare(b.name))
-      .slice(0, 12);
     active = 0;
-    sList.innerHTML = hits.length ? hits.map((p, i) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''} ${p.off ? 'off' : ''}" ${p.off ? 'aria-disabled="true" title="Inactive product — activate it in Inventory → Products"' : ''} style="--i:${i}">
-      <span class="ps-img">${p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
-      <span class="ps-main"><b>${mark(p.name, words)}</b><small>${p.sku ? `${mark(p.sku, words)} · ` : ''}${p.lot ? `<span class="lot-line">${escH(p.lot)}</span>` : `${p.cat ? escH(p.cat) : ''}`}</small></span>
-      <span class="ps-side"><b>${fmt(p.price)}</b>${p.off ? '<small class="warn-text">inactive — not for sale</small>' : `<small class="${p.stock <= 0 ? 'error-text' : ''}">${p.stock <= 0 ? 'out of stock' : `${p.stock} in stock`}</small>`}</span></li>`).join('')
-      : '<li class="ps-none">No product matches. Check the spelling or add it in Inventory.</li>';
+    if (hits.length) lazyFill(sList, hits, (p, i) => orow(p, i, words), heads);
+    else sList.innerHTML = '<li class="ps-none">No product matches. Check the spelling or add it in Inventory.</li>';
+    sList.scrollTop = 0;
     sList.hidden = false; sInput.setAttribute('aria-expanded', 'true');
   }
   const pick = (i) => {
@@ -177,7 +198,7 @@ function pickBatch({ title, sub = '', options }) {
     addRow({ product_id: p.id, qty: 1, ask: true });
     sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus();
   };
-  const setActive = (i) => { active = (i + hits.length) % hits.length; $$('li[data-i]', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li[data-i]', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
+  const setActive = (i) => { active = (i + hits.length) % hits.length; sList._upTo?.(active); $$('li[data-i]', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li[data-i]', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
   if (sInput) {
     sInput.addEventListener('input', search);
     sInput.addEventListener('focus', search);
@@ -691,26 +712,32 @@ document.addEventListener('click', (e) => {
   let phits = []; let pact = 0;
   const pnorm = (t) => String(t || '').toLowerCase();
   const pmark = (text, words) => { let h = escP(text); for (const w of words) if (w) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'), '<mark>$1</mark>'); return h; };
-  const prow = (p, i, words) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i}">
+  const prow = (p, i, words) => `<li role="option" data-i="${i}" class="${i === 0 ? 'on' : ''}" style="--i:${i % 20}">
     <span class="ps-img">${p.img ? `<img src="${escP(p.img)}" alt="">` : `<span class="ph">${escP(p.name.slice(0, 2).toUpperCase())}</span>`}</span>
-    <span class="ps-main"><b>${pmark(p.name, words)}</b><small>${p.sku ? `${pmark(p.sku, words)} · ` : ''}${words.length ? '' : `${p.sold} sold · `}last cost ${fmt(p.cost)}</small></span>
+    <span class="ps-main"><b>${pmark(p.name, words)}</b><small>${p.sku ? `${pmark(p.sku, words)} · ` : ''}${!words.length && p.sold ? `${p.sold} sold · ` : ''}last cost ${fmt(p.cost)}</small></span>
     <span class="ps-side"><b class="${p.stock <= 0 ? 'error-text' : p.low ? 'warn-text' : ''}">${p.stock} in stock</b><small>${p.low ? 'low — reorder' : ''}</small></span></li>`;
   const psearch = () => {
     const words = pnorm(pIn.value).split(/\s+/).filter(Boolean);
-    if (words.join('').length < 2) {
-      phits = pcat.filter((p) => p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+    let heads = {};
+    if (words.join('').length < 2) { // best sellers first, then every product (scroll for more)
+      const best = pcat.filter((p) => p.sold > 0).sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)).slice(0, 5);
+      const rest = pcat.filter((p) => !best.includes(p)).sort((a, b) => a.name.localeCompare(b.name));
+      phits = [...best, ...rest];
       if (!phits.length || document.activeElement !== pIn) { pList.hidden = true; pIn.setAttribute('aria-expanded', 'false'); return; }
-      pact = 0; pList.innerHTML = `<li class="ps-head">🔥 Best sellers</li>${phits.map((p, i) => prow(p, i, [])).join('')}`;
+      heads = best.length ? { 0: '<li class="ps-head">🔥 Best sellers</li>', [best.length]: `<li class="ps-head">All products (${rest.length})</li>` } : { 0: `<li class="ps-head">All products (${rest.length})</li>` };
     } else {
       phits = pcat.filter((p) => { const hay = pnorm(`${p.name} ${p.sku} ${p.cat}`); return words.every((w) => hay.includes(w)); })
-        .sort((a, b) => (pnorm(a.name).startsWith(words[0]) ? 0 : 1) - (pnorm(b.name).startsWith(words[0]) ? 0 : 1) || a.name.localeCompare(b.name)).slice(0, 12);
-      pact = 0;
-      pList.innerHTML = phits.length ? phits.map((p, i) => prow(p, i, words)).join('') : '<li class="ps-none">No product matches. Add it first in Inventory → Add products.</li>';
+        .sort((a, b) => (pnorm(a.name).startsWith(words[0]) ? 0 : 1) - (pnorm(b.name).startsWith(words[0]) ? 0 : 1) || a.name.localeCompare(b.name));
+      if (phits.length > 1) heads = { 0: `<li class="ps-head">${phits.length} products match</li>` };
     }
+    pact = 0;
+    if (phits.length) lazyFill(pList, phits, (p, i) => prow(p, i, words), heads);
+    else pList.innerHTML = '<li class="ps-none">No product matches. Add it first in Inventory → Add products.</li>';
+    pList.scrollTop = 0;
     pList.hidden = false; pIn.setAttribute('aria-expanded', 'true');
   };
   const ppick = (i) => { const p = phits[i]; if (!p) return; const tr = add({ product_id: p.id, qty: 1 }); pIn.value = ''; pList.hidden = true; tr?.querySelector('[name="lot_no"]')?.focus(); };
-  const pset = (i) => { pact = (i + phits.length) % phits.length; $$('li[data-i]', pList).forEach((li, n) => li.classList.toggle('on', n === pact)); $$('li[data-i]', pList)[pact]?.scrollIntoView({ block: 'nearest' }); };
+  const pset = (i) => { pact = (i + phits.length) % phits.length; pList._upTo?.(pact); $$('li[data-i]', pList).forEach((li, n) => li.classList.toggle('on', n === pact)); $$('li[data-i]', pList)[pact]?.scrollIntoView({ block: 'nearest' }); };
   if (pIn) {
     pIn.addEventListener('input', psearch); pIn.addEventListener('focus', psearch);
     pIn.addEventListener('keydown', (e) => {

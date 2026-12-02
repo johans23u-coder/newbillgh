@@ -858,3 +858,39 @@ describe('sub-urban delivery area', () => {
     assert.match(js, /zone\.value === 'suburban' \? form\.dataset\.suburban/);
   });
 });
+
+describe('agent page lots, purchase last price, long search lists', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  const buy = (sid, pid, qty, cost, lot, exp) => {
+    const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
+    for (const [k, v] of [['product_id', pid], ['qty', qty], ['cost', cost], ['lot_no', lot], ['expiry', exp]]) f.append(k, v);
+    return admin.post('/purchases', f);
+  };
+  test('agents see every batch’s lot and expiry; expired ones are marked', async () => {
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Lot Sup' });
+    const P = app.repo.saveProduct({ name: 'Snail Essence', sku: 'SE1', price: 1500, cost: 0, stock: 0, active: 1 });
+    await buy(sid, P, 3, 800, 'A11', '2025-01-31');
+    await buy(sid, P, 5, 820, 'B22', '2028-06-30');
+    const html = await admin.text('/prices');
+    const li = html.match(/<li[^>]*data-s="snail essence[^]*?<\/li>/)[0];
+    assert.match(li, /<span class="ag-lot exp">Lot A11 · Exp 2025-01-31 ⚠<\/span>/);
+    assert.match(li, /<span class="ag-lot ">Lot B22 · Exp 2028-06-30<\/span>/);
+    assert.match(li, /data-s="snail essence se1[^"]*a11 b22"/, 'agents can search by lot no.');
+  });
+  test('new purchase: cost box starts with the previous purchase price', async () => {
+    const P = app.repo.getProductBySku('SE1').id;
+    const form = await admin.text('/purchases/new');
+    const cat = JSON.parse(form.match(/<script type="application\/json" id="p-catalog">([^]*?)<\/script>/)[1]);
+    assert.equal(cat.find((p) => p.id === P).cost, 820, 'latest purchase price, not the average / FIFO cost');
+    const pre = await admin.text(`/purchases/new?pick=${P}:2`);
+    assert.match(pre, /data-items='[^']*&quot;cost&quot;:820/);
+  });
+  test('product searches load more rows on scroll instead of stopping at 12', async () => {
+    const js = await (await admin.get('/public/app.js')).text();
+    assert.match(js, /function lazyFill\(/);
+    assert.ok(!/\.slice\(0, 12\)/.test(js), 'no 12-row cap');
+    assert.match(js, /All products \(\$\{rest\.length\}\)/);
+  });
+});
