@@ -256,7 +256,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 ${logCard}
 <section class="card flush ptable-card" data-live-results>
 <form class="ptoolbar" method="get">
-  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search products — type 2 letters" value="${esc(search)}" autocomplete="off" data-live-search></div>
+  <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search products" value="${esc(search)}" autocomplete="off" data-live-search></div>
   <label class="per">Show <select name="per" data-autosubmit>${[10, 20, 50, 100].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> per page</label>
   ${filter ? `<input type="hidden" name="filter" value="${filter}">` : ''}${search || filter ? '<a href="/inventory/agent" class="clear">Clear</a>' : ''}
 </form>
