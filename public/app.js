@@ -409,6 +409,28 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
     beep(false); invInput.select();
   }
 
+  // order tasks (from admin) show here and must be marked done before packing
+  function showTasks() {
+    const box = $('#pk-tasks'); if (!box) return;
+    const list = order?.tasks || [];
+    box.hidden = !list.length;
+    if (list.length) setTimeout(() => box.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
+    const e = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    box.innerHTML = list.length ? `<b>📋 Task on this order — do it before packing</b>${list.map((t) => `<div class="pk-task" data-id="${t.id}"><p><b>${e(t.label)}</b> — ${e(t.text)} <small class="muted">for ${e(t.staff || '')}</small></p>
+      <div class="pk-task-done"><input placeholder="What did you do?" maxlength="500" aria-label="Note"><button type="button" class="btn sm">✓ Done</button></div></div>`).join('')}` : '';
+  }
+  $('#pk-tasks')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('.pk-task-done button'); if (!btn) return;
+    const row = btn.closest('.pk-task'); const note = row.querySelector('input').value.trim();
+    if (!note) { row.querySelector('input').focus(); row.querySelector('input').placeholder = 'Write a short note first'; return; }
+    btn.disabled = true;
+    const r = await fetch(`/tasks/${row.dataset.id}/done`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ note }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { btn.disabled = false; alertBox(d.error || 'Could not save'); return; }
+    order.tasks = order.tasks.filter((t) => String(t.id) !== row.dataset.id);
+    showTasks(); render(); skuInput?.focus();
+  });
+  const alertBox = (m) => { const s = $('#pk-status'); if (s) { s.className = 'pack-status bad'; s.textContent = m; } };
   async function loadOrder(code) {
     if (!code || busy) return;
     busy = true;
@@ -422,6 +444,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
       $('#pk-invoice').textContent = order.invoice_no;
       $('#pk-customer').innerHTML = `<b>${esc(order.customer_name)}</b> · ${esc(order.customer_phone)}<br><small class="muted">${esc(order.customer_address)}</small><br>COD <b>৳${Number(order.cod).toLocaleString('en-IN')}</b>`;
       $('#pk-note').hidden = !order.note; $('#pk-note').textContent = order.note ? `Courier note: ${order.note}` : '';
+      showTasks();
       $('#pk-repack').hidden = !order.packed_at;
       $('#pk-repack').textContent = order.packed_at ? `Already packed${order.packed_by ? ` by ${order.packed_by}` : ''} at ${order.packed_at}. Scanning again will re-pack it.` : '';
       invInput.value = '';
@@ -522,7 +545,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
     else if (complete) { status.className = 'pack-status ok'; status.textContent = '✓ All items verified. Press Enter or Confirm pack.'; }
     else { status.className = 'pack-status'; status.textContent = `${need - got} more to scan`; }
 
-    confirmBtn.disabled = !complete;
+    confirmBtn.disabled = !complete || (order?.tasks || []).length > 0; // an open order task must be done first
     skuInput.classList.toggle('has-error', bad > 0);
   }
 
@@ -1082,6 +1105,31 @@ document.addEventListener('change', (e) => {
   input.closest('form')?.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); run(); }); // Enter: no page reload
   document.addEventListener('submit', () => cache.clear(), true); // any save changes the data, so ask the server again
 })();
+
+// ---------- staff task bar: tasks roll one by one ----------
+(() => {
+  const roll = document.querySelector('[data-roll]');
+  if (!roll) return;
+  const items = [...roll.children];
+  if (items.length < 2) return;
+  let i = 0; let paused = false;
+  roll.addEventListener('mouseenter', () => { paused = true; }); roll.addEventListener('mouseleave', () => { paused = false; });
+  setInterval(() => {
+    if (paused || document.hidden) return;
+    items[i].classList.remove('on'); items[i].classList.add('off');
+    const old = items[i]; setTimeout(() => old.classList.remove('off'), 450);
+    i = (i + 1) % items.length; items[i].classList.add('on');
+  }, 3800);
+})();
+
+// ---------- task form: "Pick…" shows the date / time boxes ----------
+document.addEventListener('change', (e) => {
+  if (e.target.name !== 'due_quick') return;
+  const pick = e.target.form?.querySelector('.due-pick'); if (!pick) return;
+  pick.hidden = e.target.value !== 'pick';
+  const d = pick.querySelector('[name="due_date"]');
+  if (!pick.hidden && d && !d.value) d.value = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+});
 
 // ---------- long logs: show 10 rows, scroll inside the box for more ----------
 (() => {

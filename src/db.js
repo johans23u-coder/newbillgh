@@ -185,6 +185,7 @@ const MIGRATIONS = [
   ['orders', 'printed_at', 'TEXT'],
   ['products', 'image_url', 'TEXT'],
   ['users', 'perms', 'TEXT'],
+  ['users', 'phone', 'TEXT'], // staff mobile for task SMS
   ['products', 'untracked_cost', 'INTEGER'],
   ['products', 'deleted_at', 'TEXT'],
   ['orders', 'force_cancelled_at', 'TEXT'],
@@ -1368,7 +1369,7 @@ export function createRepo(db, opts) {
 
     // ================= users =================
     countUsers() { return q('SELECT COUNT(*) AS n FROM users').get().n; },
-    listUsers() { return q('SELECT id, name, username, role, perms, active, last_login_at, created_at FROM users ORDER BY active DESC, role, name').all(); },
+    listUsers() { return q('SELECT id, name, username, role, perms, active, phone, last_login_at, created_at FROM users ORDER BY active DESC, role, name').all(); },
     getUser(id) { return q('SELECT * FROM users WHERE id = ?').get(id); },
     getUserByUsername(u) { return q('SELECT * FROM users WHERE username = ?').get(String(u || '').trim()); },
     createUser({ name, username, password, role, perms }) {
