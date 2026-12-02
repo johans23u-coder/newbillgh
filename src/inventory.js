@@ -132,8 +132,11 @@ ${extra.result ? `<div class="flash ${extra.result.errors.length ? 'error' : 'ok
     try {
       if (values.image_data) values.image_url = await ctx.savePhoto(values.image_data);
       delete values.image_data;
-      repo.saveProduct({ ...values, stock: 0, active: true }, req.user); // stock comes in through purchases
-      redirect(res, b.get('again') ? '/inventory/add' : '/products', { type: 'ok', text: `Added “${values.name}”` });
+      const newId = repo.saveProduct({ ...values, stock: 0, active: true }, req.user); // stock comes in through purchases
+      const flagged = ctx.auditor && newId ? ctx.auditor.productSaved(null, newId, req.user, { warned: values.audit_ack === '1' }) : [];
+      redirect(res, b.get('again') ? '/inventory/add' : '/products', flagged.length && ctx.can(req.user, 'admin')
+        ? { type: 'warn', text: `Added “${values.name}”. 🛡 Auditor: ${flagged[0].reason}`, link: { href: '/inventory/auditor', label: 'Review alert' } }
+        : { type: 'ok', text: `Added “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       addView(req, res, { error: e.message, values }, 400);

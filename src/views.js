@@ -123,12 +123,13 @@ function barChart(series, { valueKey = 'amt' } = {}) {
   <p class="muted chart-max">Highest day ${tk(max)} · total ${tk(series.reduce((t, x) => t + x.amt, 0))} · ${series.reduce((t, x) => t + x.n, 0)} orders</p>`;
 }
 
-export function dashboardPage(d, { steadfastOn, user }) {
+export function dashboardPage(d, { steadfastOn, user, extra = [] }) {
   const tile = (t, v, href, sub = '', cls = '') => `<a class="tile ${cls}" href="${href}"><span>${esc(t)}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</a>`;
   const withCourier = d.byStatus.shipped + d.byStatus.in_transit + d.byStatus.on_hold;
   const alerts = [];
   if (!steadfastOn && can(user, 'admin')) alerts.push('Steadfast isn’t connected — <a href="/courier">connect it on the Courier page</a>.');
   if (d.shortCount) alerts.push(`<b>${d.shortCount}</b> pending order${d.shortCount > 1 ? 's' : ''} can’t be confirmed — not enough stock. <a href="/orders?cod=short">See which</a>${can(user, 'purchases.purchases:edit') ? ' or <a href="/purchases/new">buy stock</a>' : ''}.`);
+  alerts.push(...extra);
   if (d.pendingReturns) alerts.push(`<b>${d.pendingReturns}</b> parcel${d.pendingReturns > 1 ? 's are' : ' is'} coming back from the courier — <a href="/orders?status=pending_return">receive returns</a> when they arrive.`);
   if (d.staleCount) alerts.push(`<b>${d.staleCount}</b> pending order${d.staleCount > 1 ? 's are' : ' is'} older than 24 hours — <a href="/orders?status=pending">call to confirm</a>.`);
   if (d.byStatus.on_hold) alerts.push(`<b>${d.byStatus.on_hold}</b> parcel${d.byStatus.on_hold > 1 ? 's are' : ' is'} on hold at the courier — <a href="/orders?status=on_hold">check them</a>.`);
@@ -1271,7 +1272,7 @@ export function neededPage({ rows, shop }) {
 }
 
 export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add"${on === 'products' ? ' data-drawer-open' : ''}>+ Add product</a></div>
-<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices'], ['checker', '/inventory/checker', '🤖 Checker']]
+<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices'], ['checker', '/inventory/checker', '🤖 Checker'], ['auditor', '/inventory/auditor', '🛡 Auditor']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>

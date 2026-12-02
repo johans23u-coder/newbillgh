@@ -1,0 +1,202 @@
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { startMock, startApp, browser } from './helpers.js';
+
+describe('inventory auditor agent', () => {
+  let mock; let app; let admin; let sid; let db;
+  before(async () => {
+    mock = await startMock(); app = await startApp(mock); db = app.ctx.db;
+    admin = browser(app.base); await admin.login('admin', 'secret123');
+    sid = app.ctx.purchases.saveSupplier({ name: 'Audit Sup' });
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+  let lotSeq = 0;
+  const buy = (lines, date, extra = {}) => {
+    const f = new URLSearchParams({ supplier_id: sid, date, paid: '0', discount: '0', shipping: '0', ...extra });
+    for (const [pid, qty, cost] of lines) {
+      for (const [k, v] of [['product_id', pid], ['qty', qty], ['cost', cost], ['lot_no', `L${++lotSeq}`], ['expiry', '2028-01-31']]) f.append(k, v);
+    }
+    return admin.post('/purchases', f);
+  };
+  const prod = (name, sku, price, cost = 0) => app.repo.saveProduct({ name, sku, price, cost, stock: 0, active: 1 });
+  const alerts = () => db.prepare('SELECT * FROM inv_alerts ORDER BY id').all();
+  const lastAlert = () => db.prepare('SELECT * FROM inv_alerts ORDER BY id DESC LIMIT 1').get();
+
+  test('costs exchanged between two products in one purchase → critical alert; approving the fix corrects lots, keeps the purchase record', async () => {
+    const A = prod('Aloe Gel', 'AG', 250); const B = prod('Bakuchiol Oil', 'BO', 1500);
+    await buy([[A, 10, 120], [B, 5, 800]], '2026-10-01');
+    await buy([[A, 12, 125], [B, 6, 810]], '2026-11-01');
+    const n0 = alerts().length;
+    const r = await buy([[A, 10, 800], [B, 6, 120]], '2026-11-20');
+    assert.equal(r.status, 303);
+    const fl = admin.flash();
+    assert.equal(fl.type, 'warn');
+    assert.match(fl.text, /🛡 Auditor raised 1 alert \(critical\): Possible number exchange between 2 products/);
+    const list = alerts().slice(n0);
+    assert.equal(list.length, 1, JSON.stringify(list.map((a) => a.reason)));
+    const a = list[0];
+    assert.equal(a.category, 'exchange');
+    assert.ok(a.risk >= 80);
+    assert.equal(a.user_name, 'Admin');
+    const page = await admin.text('/inventory/auditor');
+    assert.match(page, /Possible Number Exchange/);
+    assert.match(page, /৳800 entered for Aloe Gel looks like Bakuchiol Oil&#39;s cost|৳800 entered for Aloe Gel looks like Bakuchiol Oil's cost/);
+    assert.match(page, /Suggested correction: <b>Aloe Gel ৳120, Bakuchiol Oil ৳800<\/b>/);
+    // approve
+    const pid = Number(r.headers.get('location').split('/').pop());
+    let x = await admin.post(`/inventory/auditor/${a.id}`, { action: 'fix' });
+    assert.equal(x.status, 303);
+    assert.match(admin.flash().text, /Fix applied/);
+    const items = db.prepare('SELECT * FROM purchase_items WHERE purchase_id = ? ORDER BY id').all(pid);
+    assert.deepEqual(items.map((i) => i.cost), [800, 120], 'purchase record is never overwritten');
+    const lots = db.prepare('SELECT * FROM lots WHERE purchase_id = ? ORDER BY id').all(pid);
+    assert.deepEqual(lots.map((l) => l.cost), [120, 800]);
+    assert.equal(db.prepare('SELECT status FROM inv_alerts WHERE id = ?').get(a.id).status, 'fixed');
+    const fixes = db.prepare("SELECT * FROM inv_audit_log WHERE entry_type = 'auditor_fix' AND ref_id = ?").all(a.id);
+    assert.equal(fixes.length, 2);
+    // already reviewed: can't apply twice
+    x = await admin.post(`/inventory/auditor/${a.id}`, { action: 'fix' });
+    assert.match(admin.flash().text, /already reviewed/);
+    // corrected lines count as normal history again
+    const h = app.ctx.auditor.history(A);
+    assert.equal(h.last, 120);
+  });
+
+  test('extra zero in a purchase cost and qty; manual correction moves stock and cost; legit price rise is not flagged', async () => {
+    const C = prod('Centella Toner', 'CT', 400);
+    await buy([[C, 10, 125]], '2026-10-02');
+    await buy([[C, 12, 125]], '2026-11-02');
+    let n0 = alerts().length;
+    await buy([[C, 10, 140]], '2026-11-10'); // 12% more: normal
+    assert.equal(alerts().length, n0);
+    assert.equal(admin.flash().type, 'ok');
+    n0 = alerts().length;
+    const r = await buy([[C, 100, 1250]], '2026-11-21');
+    const made = alerts().slice(n0);
+    assert.deepEqual(made.map((a) => a.category).sort(), ['extra_zero', 'extra_zero']);
+    const cost = made.find((a) => a.field === 'cost'); const qty = made.find((a) => a.field === 'qty');
+    assert.ok(cost.risk >= 80);
+    assert.match(cost.reason, /Cost ৳1,250 is 10 times higher than the previous purchase/);
+    assert.match(qty.reason, /Qty 100 is 10 times the usual/);
+    const stock0 = app.repo.getProduct(C).stock;
+    // manual correction of the qty (form lists related rows: m0_qty)
+    await admin.post(`/inventory/auditor/${qty.id}`, { action: 'manual', m0_qty: '10', note: 'Bill says 10' });
+    assert.match(admin.flash().text, /Corrected/);
+    assert.equal(app.repo.getProduct(C).stock, stock0 - 90);
+    const mv = db.prepare("SELECT * FROM stock_moves WHERE product_id = ? ORDER BY id DESC LIMIT 1").get(C);
+    assert.equal(mv.reason, 'Auditor correction'); assert.equal(mv.delta, -90);
+    const pid = Number(r.headers.get('location').split('/').pop());
+    assert.equal(db.prepare('SELECT qty_in FROM lots WHERE purchase_id = ?').get(pid).qty_in, 10);
+    assert.match(db.prepare('SELECT note FROM inv_alerts WHERE id = ?').get(qty.id).note, /Admin: Bill says 10/);
+    await admin.post(`/inventory/auditor/${cost.id}`, { action: 'fix' });
+    assert.equal(db.prepare('SELECT cost FROM lots WHERE purchase_id = ?').get(pid).cost, 125);
+  });
+
+  test('whole purchase with the cost column shifted by one row', async () => {
+    const ps = [['Shift A', 'SA', 300, 100], ['Shift B', 'SB', 900, 300], ['Shift C', 'SC', 2000, 900], ['Shift D', 'SD', 5000, 2700]].map(([n, s, p]) => prod(n, s, p));
+    const costs = [100, 300, 900, 2700];
+    await buy(ps.map((p, i) => [p, 5, costs[i]]), '2026-10-03');
+    await buy(ps.map((p, i) => [p, 5, costs[i]]), '2026-11-03');
+    const n0 = alerts().length;
+    await buy(ps.map((p, i) => [p, 5, costs[(i + 1) % 4]]), '2026-11-22'); // every cost moved up one row
+    const made = alerts().slice(n0);
+    const ex = made.find((a) => a.category === 'exchange');
+    assert.ok(ex, JSON.stringify(made.map((a) => a.reason)));
+    assert.match(ex.reason, /cost column looks shifted by one row/);
+    assert.ok(ex.risk >= 90);
+  });
+
+  test('two products’ cost edited and swapped by the same person → exchange; restore puts both back', async () => {
+    const E = prod('Eye Cream', 'EC', 900, 300); const F = prod('Face Wash', 'FW', 500, 180);
+    const edit = (id, name, price, cost) => admin.post('/products', { id, name, sku: name === 'Eye Cream' ? 'EC' : 'FW', price, cost });
+    await edit(E, 'Eye Cream', 900, 180);
+    await edit(F, 'Face Wash', 500, 300);
+    const a = lastAlert();
+    assert.equal(a.category, 'exchange');
+    assert.match(a.reason, /Possible number exchange: cost price of Face Wash changed ৳180 → ৳300, and Eye Cream changed ৳300 → ৳180/);
+    assert.equal(admin.flash().type, 'warn');
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'restore' });
+    assert.equal(app.repo.getProduct(E).cost, 300);
+    assert.equal(app.repo.getProduct(F).cost, 180);
+    assert.equal(db.prepare('SELECT status FROM inv_alerts WHERE id = ?').get(a.id).status, 'restored');
+  });
+
+  test('extra zero in selling price; typing it back is noted; false alarm teaches the auditor', async () => {
+    const G = prod('Glow Serum', 'GS', 450, 200);
+    const edit = (price) => admin.post('/products', { id: G, name: 'Glow Serum', sku: 'GS', price, cost: 200 });
+    await edit(4500);
+    let a = lastAlert();
+    assert.equal(a.category, 'extra_zero'); assert.equal(a.field, 'price');
+    await edit(450); // fixed by the person themselves
+    assert.equal(lastAlert().id, a.id, 'changing it back is not a new alert');
+    assert.match(db.prepare('SELECT note FROM inv_alerts WHERE id = ?').get(a.id).note, /changed the price back from ৳4,500 to ৳450/);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'false_positive' });
+    await new Promise((r) => setTimeout(r, 5));
+    db.prepare("UPDATE inv_audit_log SET at = datetime('now', '-8 days') WHERE product_id = ?").run(G); // old history
+    await edit(4500);
+    assert.equal(lastAlert().id, a.id, 'same value marked as false alarm → no new alert');
+    a = db.prepare('SELECT status FROM inv_alerts WHERE id = ?').get(a.id);
+    assert.equal(a.status, 'false_positive');
+  });
+
+  test('stock 45 → 450 by hand → extra zero alert; restore sets it back with a ledger line', async () => {
+    const H = prod('Hair Oil', 'HO', 300, 100);
+    await buy([[H, 45, 100]], '2026-11-04');
+    await admin.post(`/products/${H}/stock`, { delta: '405', reason: 'count', note: 'counted' });
+    const a = lastAlert();
+    assert.equal(a.category, 'extra_zero'); assert.equal(a.field, 'stock');
+    assert.match(a.reason, /Stock changed from 45 to 450: 10 times more/);
+    assert.equal(app.repo.getProduct(H).stock, 450, 'nothing changes until an admin decides');
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'restore' });
+    assert.equal(app.repo.getProduct(H).stock, 45);
+    const mv = db.prepare('SELECT * FROM stock_moves WHERE product_id = ? ORDER BY id DESC LIMIT 1').get(H);
+    assert.equal(mv.reason, 'Auditor correction'); assert.equal(mv.delta, -405);
+  });
+
+  test('before-save warning, filters, staff view, audit log, report, banner, access', async () => {
+    const C = db.prepare("SELECT id FROM products WHERE sku = 'CT'").get().id;
+    const pre = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'purchase', supplier_id: sid, items: [{ product_id: C, qty: 10, cost: 1250 }] })).json();
+    assert.match(pre.warnings[0], /10 times higher/);
+    const ok = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'purchase', items: [{ product_id: C, qty: 10, cost: 130 }] })).json();
+    assert.deepEqual(ok.warnings, []);
+    const G = db.prepare("SELECT id FROM products WHERE sku = 'HO'").get().id;
+    const pp = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'product', id: G, cost: 1000, price: 300 })).json();
+    assert.ok(pp.warnings.length);
+    // warned save is recorded as evidence
+    const n0 = alerts().length;
+    await buy([[C, 10, 1250]], '2026-11-23', { audit_ack: '1' });
+    assert.match(alerts()[n0].evidence, /Saved after the before-save warning/);
+
+    let h = await admin.text('/inventory/auditor?status=all&cat=exchange');
+    assert.match(h, /Possible Number Exchange/); assert.ok(!h.includes('Extra Zero Mistake</span>'));
+    h = await admin.text('/inventory/auditor?risk=critical&status=all');
+    assert.ok(!/risk-medium/.test(h));
+    h = await admin.text('/inventory/auditor?view=staff');
+    assert.match(h, /Possible mistakes are only flags/); assert.match(h, /<td><a [^>]+>Admin<\/a><\/td>/);
+    h = await admin.text('/inventory/auditor?view=log&q=Hair');
+    assert.match(h, /Stock adjustment/); assert.match(h, /Admin correction/);
+    h = await admin.text('/inventory/auditor?view=report');
+    assert.match(h, /Mistake report for/);
+    assert.match(await admin.text('/products'), /class="aud-banner crit" href="\/inventory\/auditor">🛡 <b>Inventory auditor: \d+ alerts? waiting for review<\/b>/);
+    assert.match(await admin.text('/'), /inventory alerts? waiting for review/);
+    // staff can't see the auditor at all, and get no auditor text after saving
+    await admin.post('/users', { name: 'Staff A', username: 'staffa', password: 'staff-pass', role: 'staff' });
+    const staff = browser(app.base); await staff.login('staffa', 'staff-pass');
+    assert.notEqual((await staff.get('/inventory/auditor')).status, 200);
+    assert.notEqual((await staff.post(`/inventory/auditor/${alerts()[0].id}`, { action: 'fix' })).status, 303);
+  });
+
+  test('daily mistake report goes to owners once', async () => {
+    await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0' });
+    const day = db.prepare("SELECT date(created_at, '+6 hours') AS d FROM inv_alerts ORDER BY id DESC LIMIT 1").get().d;
+    const A = app.ctx.auditor;
+    assert.equal(await A.runDaily(`${day} 20:59`), null);
+    const n = mock.sms.length;
+    await A.runDaily(`${day} 21:00`);
+    assert.equal(mock.sms.length, n + 1);
+    assert.match(mock.sms.at(-1).message, /Inventory check \d{4}-\d\d-\d\d: \d+ possible mistakes/);
+    await A.runDaily(`${day} 21:30`);
+    assert.equal(mock.sms.length, n + 1);
+  });
+});
