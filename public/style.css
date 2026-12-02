@@ -968,3 +968,6 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .lot-edit { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .lot-row { display: grid; grid-template-columns: 1fr; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--card, #fff); }
 .lot-row.is-empty { opacity: .65; } .lot-row label { margin: 0; } .lot-row .btn { justify-self: start; }
+.in-lot { text-transform: uppercase; } .in-lot::placeholder { text-transform: none; }
+.money { position: relative; display: inline-block; } .money::before { content: '৳'; position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: #a07850; font-weight: 700; pointer-events: none; }
+.money .in-cost { padding-left: 22px; }

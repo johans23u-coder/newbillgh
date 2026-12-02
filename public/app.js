@@ -697,11 +697,14 @@ document.addEventListener('click', (e) => {
   const tpl = document.getElementById('p-row');
   const recalc = () => {
     let sub = 0;
+    let units = 0;
     $$('tr', tbody).forEach((tr) => {
       const q = Number(tr.querySelector('[name="qty"]').value) || 0;
       const c = Number(tr.querySelector('[name="cost"]').value) || 0;
-      tr.querySelector('.line').textContent = fmt(q * c); sub += q * c;
+      tr.querySelector('.line').textContent = fmt(q * c); sub += q * c; units += q;
     });
+    const lines = $('#p-lines'); if (lines) lines.textContent = tbody.children.length;
+    const un = $('#p-units'); if (un) un.textContent = units;
     const total = Math.max(0, sub - (Number(form.elements.discount.value) || 0) + (Number(form.elements.shipping.value) || 0));
     $('#p-sub').textContent = fmt(sub); $('#p-total').textContent = fmt(total);
     const paid = Number(form.elements.paid.value) || 0;
@@ -741,6 +744,50 @@ document.addEventListener('click', (e) => {
   let items = [];
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
   items.forEach(add); syncEmpty();
+  // lot / batch in capitals while typing
+  tbody.addEventListener('input', (e) => {
+    const el = e.target;
+    if (el.name !== 'lot_no') return;
+    const up = el.value.toUpperCase();
+    if (up !== el.value) { const a = el.selectionStart; const b = el.selectionEnd; el.value = up; try { el.setSelectionRange(a, b); } catch { /* ignore */ } }
+  });
+  // keyboard: Lot → Year → Month → Day → Qty → Unit cost, Enter moves on (never saves the form by accident)
+  const order = ['lot_no', 'exp-y', 'exp-m', 'exp-d', 'qty', 'cost'];
+  const keyOf = (el) => (el.name && order.includes(el.name) ? el.name : [...el.classList].find((c) => order.includes(c)));
+  const fieldIn = (tr, k) => (k.startsWith('exp-') ? tr.querySelector(`.${k}`) : tr.querySelector(`[name="${k}"]`));
+  const typed = new WeakMap(); // select → { s, t }
+  const choose = (sel, value) => {
+    if (![...sel.options].some((o) => o.value === value && !o.disabled)) return false;
+    sel.value = value; sel.dispatchEvent(new Event('change', { bubbles: true })); return true;
+  };
+  tbody.addEventListener('keydown', (e) => {
+    const el = e.target; const tr = el.closest('tr'); const k = keyOf(el);
+    if (!tr || !k) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change', { bubbles: true }));
+      const next = order[order.indexOf(k) + 1];
+      if (next) { const n = fieldIn(tr, next); n?.focus(); n?.select?.(); } else document.getElementById('pp-search-input')?.focus(); // last box → add the next product
+      return;
+    }
+    if (el.tagName !== 'SELECT' || !/^\d$/.test(e.key)) return;
+    // numbers pick the option: year 2028 or 28, month 1–12, day 0–31
+    e.preventDefault();
+    const now = Date.now(); const prev = typed.get(el);
+    let s = prev && now - prev.t < 1200 ? prev.s + e.key : e.key;
+    if (k === 'exp-y') {
+      if (s.length > 4) s = e.key;
+      const v = s.length === 2 ? `20${s}` : s.length === 4 ? s : '';
+      if (v) choose(el, v);
+    } else {
+      if (s.length > 2) s = e.key;
+      const max = k === 'exp-m' ? 12 : 31;
+      if (Number(s) > max) s = e.key;
+      const v = k === 'exp-d' && s === '0' ? '00' : String(Number(s)).padStart(2, '0');
+      if (!choose(el, v) && s.length > 1) { s = e.key; choose(el, k === 'exp-d' && s === '0' ? '00' : s.padStart(2, '0')); }
+    }
+    typed.set(el, { s, t: now });
+  });
   tbody.addEventListener('click', (e) => { if (e.target.classList.contains('remove')) { const tr = e.target.closest('tr'); tr.classList.add('row-out'); setTimeout(() => { tr.remove(); recalc(); syncEmpty(); }, 180); } });
   // ---- product search (same as new order): any part of name / SKU / category; best sellers before typing
   const pIn = document.getElementById('pp-search-input'); const pList = document.getElementById('pp-search-list');

@@ -85,7 +85,7 @@ export function install(ctx) {
           if (qty <= 0) throw new UserError(`${p.name}: quantity must be at least 1`);
           if (cost < 0) throw new UserError(`${p.name}: cost can't be negative`);
           const expiry = String(it.expiry || '').trim();
-          const lotNo = String(it.lot_no || '').trim().slice(0, 60);
+          const lotNo = String(it.lot_no || '').trim().toUpperCase().slice(0, 60); // lot / batch always in capitals
           if (!lotNo) throw new UserError(`${p.name}: enter the lot / batch no.`);
           if (!expiry) throw new UserError(`${p.name}: enter the expiry date`);
           if (!isDate(expiry)) throw new UserError(`${p.name}: expiry date is not valid`);
@@ -281,17 +281,17 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no. <span class="req">*</span></th><th class="w-exp">Expiry <span class="req">*</span></th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
   <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
   <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
-    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><div class="exp-pick"><input type="hidden" name="expiry">
+    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" autocapitalize="characters" spellcheck="false" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><div class="exp-pick"><input type="hidden" name="expiry">
       <select class="exp-y" required aria-label="Expiry year"><option value="">Year</option>${Array.from({ length: 13 }, (_, k) => new Date().getFullYear() - 2 + k).map((y) => `<option>${y}</option>`).join('')}</select>
       <select class="exp-m" required aria-label="Expiry month"><option value="">Month</option>${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, k) => `<option value="${String(k + 1).padStart(2, '0')}">${m} (${k + 1})</option>`).join('')}</select>
       <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00">0 (month)</option>${Array.from({ length: 31 }, (_, k) => `<option value="${String(k + 1).padStart(2, '0')}">${k + 1}</option>`).join('')}</select></div></td>
     <td><input type="number" name="qty" min="1" value="1" class="in-qty" aria-label="Quantity"></td>
-    <td><input type="number" name="cost" min="0" value="0" class="in-cost" aria-label="Unit cost"></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
+    <td><span class="money"><input type="number" name="cost" min="0" value="0" class="in-cost" aria-label="Unit cost (৳)"></span></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
 </section></div>
 <div><section class="card sticky"><h2>Payment</h2>
   <div class="grid2"><label>Discount <input type="number" name="discount" min="0" value="${esc(v.discount ?? 0)}"></label><label>Shipping / carriage <input type="number" name="shipping" min="0" value="${esc(v.shipping ?? 0)}"></label></div>
-  <dl class="summary"><dt>Subtotal</dt><dd id="p-sub">৳0</dd><dt>Total</dt><dd id="p-total" class="big">৳0</dd></dl>
+  <dl class="summary"><dt>Total products</dt><dd id="p-lines">0</dd><dt>Total quantity</dt><dd id="p-units">0</dd><dt>Subtotal</dt><dd id="p-sub">৳0</dd><dt>Total</dt><dd id="p-total" class="big">৳0</dd></dl>
   <div class="grid2"><label>Paid now <input type="number" name="paid" min="0" value="${esc(v.paid ?? 0)}"></label><label>Method <select name="method">${methodOpts(v.method)}</select></label></div>
   <p class="muted" id="p-due"></p>
   <label>Note <textarea name="note" rows="2">${esc(v.note)}</textarea></label>
