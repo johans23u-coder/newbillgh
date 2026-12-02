@@ -1144,3 +1144,61 @@ describe('tasks for staff, admin notes, inventory totals', () => {
     assert.match(searched, new RegExp(`Total inventory price</span><b>৳${fmt(price)}</b>`));
   });
 });
+
+describe('cost sorting and the stock & cost checker', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  let sid;
+  const buy = (pid, qty, cost, date, lot) => {
+    const f = new URLSearchParams({ supplier_id: sid, date, paid: '0', discount: '0', shipping: '0' });
+    for (const [k, v] of [['product_id', pid], ['qty', qty], ['cost', cost], ['lot_no', lot], ['expiry', '2028-01-31']]) f.append(k, v);
+    return admin.post('/purchases', f);
+  };
+  test('products sort by cost both ways (only for people who see costs)', async () => {
+    app.repo.saveProduct({ name: 'Cheap One', sku: 'C1', price: 100, cost: 20, stock: 0, active: 1 });
+    app.repo.saveProduct({ name: 'Dear One', sku: 'D1', price: 900, cost: 700, stock: 0, active: 1 });
+    const pos = (h, a, b) => h.indexOf(a) < h.indexOf(b);
+    let h = await admin.text('/products?sort=cost_asc');
+    assert.ok(pos(h, 'Cheap One', 'Dear One'));
+    h = await admin.text('/products?sort=cost_desc');
+    assert.ok(pos(h, 'Dear One', 'Cheap One'));
+    assert.match(h, /class="r sortable desc"><a href="\/products\?sort=cost_asc"[^>]*>Cost/);
+    assert.match(h, /<option value="cost_asc"/);
+  });
+  test('finds qty/cost swapped in a purchase and warns right after saving', async () => {
+    sid = app.ctx.purchases.saveSupplier({ name: 'Check Sup' });
+    const P = app.repo.saveProduct({ name: 'Vitamin C Serum', sku: 'VCS', price: 1200, cost: 0, stock: 0, active: 1 });
+    await buy(P, 12, 450, '2026-10-01', 'V1');
+    await buy(P, 10, 460, '2026-11-01', 'V2');
+    const r = await buy(P, 450, 12, '2026-11-25', 'V3'); // typed the wrong way round
+    assert.equal(r.status, 303);
+    const fl = admin.flash();
+    assert.equal(fl.type, 'warn');
+    assert.match(fl.text, /Please check: Vitamin C Serum: PO-\d{4} \(2026-11-25\) has qty 450 at ৳12 each[^]*probably qty 12 at ৳450/);
+    const page = await admin.text('/inventory/checker');
+    assert.match(page, /class="finding lv-high"[^]*Qty and cost look swapped in a purchase[^]*Vitamin C Serum/);
+    // looks fine hides it until the numbers change
+    const key = page.match(/name="key" value="(swap_line\|[^"]+)"/)[1].replace(/&#124;|&amp;/g, (m) => (m === '&amp;' ? '&' : '|'));
+    await admin.post('/inventory/checker/ignore', { key });
+    assert.ok(!(await admin.text('/inventory/checker')).includes('Qty and cost look swapped in a purchase'));
+  });
+  test('finds cost and stock exchanged, stock changed without a record, cost above price; banner on products', async () => {
+    const P = app.repo.saveProduct({ name: 'Toner Pad', sku: 'TP', price: 900, cost: 0, stock: 0, active: 1 });
+    await buy(P, 8, 380, '2026-10-05', 'T1');
+    await buy(P, 6, 400, '2026-11-05', 'T2');
+    app.ctx.db.prepare('UPDATE products SET cost = 14, stock = 390 WHERE id = ?').run(P); // exchanged + changed outside history
+    const Q = app.repo.saveProduct({ name: 'Upside Down', sku: 'UD', price: 300, cost: 500, stock: 0, active: 1 });
+    const page = await admin.text('/inventory/checker');
+    assert.match(page, /Cost price and stock look exchanged[^]*Toner Pad[^]*Cost price is ৳14 and stock is 390/);
+    assert.match(page, /Stock doesn’t match the stock history|Stock doesn&#39;t match the stock history/);
+    assert.match(page, /Cost price is higher than the selling price[^]*Upside Down/);
+    assert.match(await admin.text('/products'), /class="checker-banner hi" href="\/inventory\/checker">🤖 <b>Checker found \d+ things to look at<\/b> · \d+ important/);
+    // staff without cost access can't open it
+    await admin.post('/users', { name: 'StaffC', username: 'staffc', password: 'staff-pass', role: 'staff' });
+    const staff = browser(app.base); await staff.login('staffc', 'staff-pass');
+    const r = await staff.get('/inventory/checker');
+    assert.notEqual(r.status, 200);
+    assert.equal(Q > 0, true);
+  });
+});

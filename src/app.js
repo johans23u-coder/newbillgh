@@ -17,6 +17,7 @@ import * as notify from './notify.js';
 import * as risk from './risk.js';
 import * as agentlink from './agentlink.js';
 import * as tasks from './tasks.js';
+import * as checker from './checker.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -625,7 +626,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const productsView = (req, { edit = null, error = null, openForm = false } = {}) => {
     const sp = req.url_.searchParams;
     const search = (sp.get('q') || '').trim();
-    const sort = sp.get('sort') || '';
+    const sort = String(sp.get('sort') || '').startsWith('cost') && !can(req.user, 'products') ? '' : sp.get('sort') || ''; // cost order only for people who see costs
     const filter = ['new', 'active', 'inactive', 'low', 'out', 'deleted'].includes(sp.get('filter')) ? sp.get('filter') : '';
     const per = [10, 20, 50, 100].includes(Number(sp.get('per'))) ? Number(sp.get('per')) : 20;
     const low = S().lowStock;
@@ -644,7 +645,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       // whole inventory (not just the search): stock × cost price and stock × selling price
       stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
       stockPrice: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
-      notesCard: ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '',
+      notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : ''),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
   on('GET', '/products', (req, res) => {
@@ -1072,7 +1073,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const runHooks = (name, ...args) => { for (const fn of hooks[name]) { try { fn(...args); } catch (e) { log.error(e); } } };
   const ctx = { on, repo, db, page, send, json, redirect, formBody, rawBody, attempt, back, S, V, tz, log, can, UserError, baseUrl, config, hooks, smsReady, savePhoto, fetchImpl, sfConfig, safeEqual,
     sendSms: (to, text) => sendSms(S().sms, to, text, fetchImpl) };
-  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks]) m.install(ctx);
+  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker]) m.install(ctx);
 
   // ================================================================ request handling
   async function handle(req, res) {
