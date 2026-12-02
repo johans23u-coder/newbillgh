@@ -330,7 +330,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
   <section class="card">
     <h2>Customer</h2>
     <div class="grid2">
-      <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="tel" autocomplete="off" data-lookup ${edit ? '' : 'autofocus'}></label>
+      <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="numeric" autocomplete="off" data-lookup ${edit ? '' : 'autofocus'}></label>
       <label>Customer name <input name="customer_name" value="${v('customer_name')}" required></label>
     </div>
     <div id="customer-info" class="customer-info" hidden></div>
