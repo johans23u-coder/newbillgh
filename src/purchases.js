@@ -306,7 +306,10 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
     values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], cost: costs[i], lot_no: lotNos[i] || '', expiry: exps[i] || '' }));
     try {
       const id = P.createPurchase(values, req.user);
-      redirect(res, `/purchases/${id}`, { type: 'ok', text: `Purchase saved — stock added` });
+      const warn = ctx.checkPurchase ? ctx.checkPurchase(id) : [];
+      redirect(res, `/purchases/${id}`, warn.length
+        ? { type: 'warn', text: `Purchase saved — stock added. 🤖 Please check: ${warn.slice(0, 2).map((f) => `${f.product.name}: ${f.detail}`).join(' · ')}`, link: { href: '/inventory/checker', label: 'Open checker' } }
+        : { type: 'ok', text: `Purchase saved — stock added` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       newView(req, res, { error: e.message, values }, 400);

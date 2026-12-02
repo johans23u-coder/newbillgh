@@ -213,6 +213,7 @@ CREATE INDEX IF NOT EXISTS idx_events_order ON order_events(order_id);
 export const PRODUCT_SORTS = {
   price_asc: 'price ASC, name', price_desc: 'price DESC, name',
   stock_asc: 'stock ASC, name', stock_desc: 'stock DESC, name',
+  cost_asc: 'cost ASC, name', cost_desc: 'cost DESC, name',
   name_asc: 'name COLLATE NOCASE ASC', name_desc: 'name COLLATE NOCASE DESC',
 };
 

@@ -65,7 +65,7 @@ ${user && !bare ? `<header class="top">
     ${section('Orders', 'orders', ['/orders'], 'orders')}
     ${section('Packing', 'packing', ['/packing'], 'orders')}
     ${section('Customers', 'customers', ['/customers'], 'customers')}
-    ${section('Inventory', 'products', ['/inventory', '/products', '/inventory/ledger', '/inventory/lots', '/inventory/low-stock', '/inventory/add'], 'products')}
+    ${section('Inventory', 'products', ['/inventory', '/products', '/inventory/ledger', '/inventory/lots', '/inventory/low-stock', '/inventory/add', '/inventory/checker'], 'products')}
     ${section('Purchases', 'purchases', ['/purchases', '/purchases/list', '/purchases/suppliers', '/purchases/expenses', '/purchases/new'], 'purchases')}
     ${section('Courier', 'courier', ['/courier'], 'courier')}
     ${section('Reports', 'reports', ['/reports', '/reports/pl', '/reports/orders', '/reports/courier', '/reports/products', '/reports/customers', '/reports/business', '/reports/areas'], 'reports')}
@@ -595,7 +595,7 @@ ${body}<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 
 // ---------------------------------------------------------------- products
-const SORT_LABELS = [['', 'Default order'], ['price_asc', 'Price: low → high'], ['price_desc', 'Price: high → low'], ['stock_asc', 'Stock: low → high'], ['stock_desc', 'Stock: high → low'], ['name_asc', 'Name: A → Z'], ['name_desc', 'Name: Z → A']];
+const SORT_LABELS = [['', 'Default order'], ['price_asc', 'Price: low → high'], ['price_desc', 'Price: high → low'], ['stock_asc', 'Stock: low → high'], ['stock_desc', 'Stock: high → low'], ['cost_asc', 'Cost: low → high'], ['cost_desc', 'Cost: high → low'], ['name_asc', 'Name: A → Z'], ['name_desc', 'Name: Z → A']];
 // clickable column header that flips asc/desc
 const sortTh = (label, key, sort, search) => {
   const cur = sort === `${key}_asc` ? 'asc' : sort === `${key}_desc` ? 'desc' : '';
@@ -657,14 +657,14 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 <section class="card flush ptable-card" data-live-results>
 <form class="ptoolbar" method="get">
   <div class="psearch-box"><span aria-hidden="true">⌕</span><input name="q" type="search" placeholder="Search name, SKU or category" value="${esc(search)}" autocomplete="off" data-live-search></div>
-  <select name="sort" aria-label="Sort" data-autosubmit>${SORT_LABELS.map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+  <select name="sort" aria-label="Sort" data-autosubmit>${SORT_LABELS.filter(([k]) => showCost || !k.startsWith('cost')).map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
   <label class="per">Show <select name="per" data-autosubmit>${[10, 20, 50, 100].map((n) => `<option ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> per page</label>
   ${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
   ${search || sort || filter ? '<a href="/products" class="clear">Clear</a>' : ''}
 </form>
 ${filter === 'new' ? `<p class="new-hint">Products added since they were last checked. Check each one’s price and details, then press <b>✓ Checked</b> and it leaves this list.${editable && counts.new ? ` <form method="post" action="/products/checked-all" class="inline"><button class="btn ghost sm" data-confirm="Mark all ${counts.new} new products as checked?">Mark all checked</button></form>` : ''}</p>` : ''}
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? '<th class="r">Cost</th><th class="r">Margin</th>' : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
 ${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>
@@ -1271,7 +1271,7 @@ export function neededPage({ rows, shop }) {
 }
 
 export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a class="btn" href="/inventory/add"${on === 'products' ? ' data-drawer-open' : ''}>+ Add product</a></div>
-<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices']]
+<nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices'], ['checker', '/inventory/checker', '🤖 Checker']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>
