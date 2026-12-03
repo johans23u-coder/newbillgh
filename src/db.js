@@ -199,6 +199,7 @@ const MIGRATIONS = [
   ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
   ['customers', 'old_amount', 'INTEGER'],
   ['customers', 'imported_at', 'TEXT'],
+  ['orders', 'courier_checked_at', 'TEXT'], // last time the status was asked from Steadfast (polling goes oldest first)
   ['orders', 'ship_unscanned', 'INTEGER'], // marked shipped by hand without the packing scan
   ['orders', 'packed_method', 'TEXT'], // 'scan' = every product scanned at Packing · 'quick' = only the invoice / parcel ID scanned
   ['products', 'favorite', 'INTEGER'], // ★ shown first in the "Click to add products" list
@@ -1492,16 +1493,19 @@ export function createRepo(db, opts) {
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1000`).all(...args);
     },
 
-    ordersToPoll() {
-      return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
-        AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at LIMIT 300`).all();
+    // Every uploaded parcel that isn't finished: uploaded orders now stay pending (or packed) until the courier moves them,
+    // so they must be polled too. Oldest-checked first, so a big list is covered over a few rounds.
+    ordersToPoll(limit = 400) {
+      return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != '' AND force_cancelled_at IS NULL AND return_received_at IS NULL
+        AND status IN ('pending','confirmed','shipped','in_transit','on_hold','pending_return') ORDER BY COALESCE(courier_checked_at, '') ASC, id ASC LIMIT ?`).all(limit);
     },
+    markCourierChecked(id) { q("UPDATE orders SET courier_checked_at = datetime('now') WHERE id = ?").run(id); },
     ordersReadyToShip() {
       return q(`SELECT * FROM orders WHERE status = 'confirmed' AND (consignment_id IS NULL OR consignment_id = '') ORDER BY id`).all();
     },
-    ordersWithCourier() {
+    ordersWithCourier() { // uploaded and not finished (pending/packed uploaded orders included)
       return q(`SELECT * FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != ''
-        AND status IN ('shipped','in_transit','on_hold') ORDER BY updated_at DESC LIMIT 300`).all();
+        AND status IN ('pending','confirmed','shipped','in_transit','on_hold') ORDER BY updated_at DESC LIMIT 300`).all();
     },
 
     // ================= dashboard & reports =================

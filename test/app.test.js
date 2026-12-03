@@ -452,6 +452,38 @@ describe('main app', () => {
     app.repo.setStatus(id, 'cancelled');
   });
 
+  test('Steadfast: uploaded pending orders are polled; webhook accepts signature, ignores unknown parcels with 200, handles retries once', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Courier Sync Gel', sku: '7711', price: 300, cost: 200, stock: 10, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Courier Sync', customer_phone: '01766666621', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    app.repo.setConsignment(id, { consignment_id: '77001', tracking_code: 'CS1', courier_status: 'in_review' });
+    assert.equal(app.repo.getOrder(id).status, 'pending');
+    assert.ok(app.repo.ordersToPoll(5000).some((o) => o.id === id), 'uploaded pending order is polled');
+    assert.ok(app.repo.ordersWithCourier().some((o) => o.id === id), 'shown under With courier on the Courier page');
+    const send = (body, headers) => fetch(`${app.base}/webhooks/steadfast`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+    const { createHmac } = await import('node:crypto');
+    // unknown parcel → 200 (a 404 made Steadfast pause the webhook)
+    let r = await send(JSON.stringify({ notification_type: 'delivery_status', consignment_id: 999999, invoice: 'INV-67890', status: 'delivered' }), { Authorization: 'Bearer hooktoken' });
+    assert.equal(r.status, 200);
+    // X-Signature only (no Bearer) works; wrong signature → 401
+    const raw = JSON.stringify({ notification_type: 'delivery_status', consignment_id: 77001, invoice: app.repo.getOrder(id).invoice_no, cod_amount: 300.0, status: 'delivered', delivery_charge: 100.0, tracking_message: 'Delivered' });
+    assert.equal((await send(raw, { 'X-Signature': 'abc' })).status, 401);
+    r = await send(raw, { 'X-Signature': createHmac('sha256', 'hooktoken').update(raw).digest('hex'), 'Idempotency-Key': 'evt-1' });
+    assert.equal(r.status, 200);
+    const o = app.repo.getOrder(id);
+    assert.equal(o.status, 'delivered', 'pending uploaded order moves to delivered');
+    assert.equal(o.courier_charge, 100);
+    // the same event again (retry) is handled once
+    const n = app.repo.getOrder(id).events.length;
+    assert.equal((await send(raw, { Authorization: 'Bearer hooktoken', 'Idempotency-Key': 'evt-1' })).status, 200);
+    assert.equal(app.repo.getOrder(id).events.length, n);
+    // other event types are recorded, not errors
+    r = await send(JSON.stringify({ notification_type: 'cancel_request', consignment_id: 77001, status: 'requested' }), { Authorization: 'Bearer hooktoken' });
+    assert.equal(r.status, 200);
+    r = await send(JSON.stringify({ notification_type: 'payment_request', amount: 5000 }), { Authorization: 'Bearer hooktoken' });
+    assert.equal(r.status, 200);
+    assert.equal(mapCourierStatus('exceptional'), 'on_hold');
+  });
+
   test('orders search finds orders by product; Pending is one page', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Zebra Snail Mucin', sku: 'ZSM-77', price: 300, cost: 200, stock: 10, active: 1 }));
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Prod Search', customer_phone: '01766666661', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
