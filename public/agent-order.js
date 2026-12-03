@@ -21,12 +21,13 @@
 
   const phoneOf = (t) => { const m = String(t).replace(/[\s-]/g, '').match(/(?:\+?88)?(01[3-9]\d{8})/); return m ? m[1] : ''; };
   const zoneName = { bn: { inside: 'ঢাকার ভিতরে', suburban: 'সাব-আরবান', outside: 'ঢাকার বাইরে', custom: '' }, en: { inside: 'inside Dhaka', suburban: 'sub-urban', outside: 'outside Dhaka', custom: '' } };
-  const totals = () => { const sub = st.items.reduce((t, i) => t + byId.get(i.id).p * i.qty, 0); const dc = Math.max(0, Math.round(Number(st.dc) || 0)); const total = sub + dc; const adv = Math.min(total, Math.max(0, Math.round(Number(st.adv) || 0))); return { sub, dc, total, adv, bill: total - adv }; };
+  const priceOf = (i) => (i.price !== undefined && i.price !== null && i.price !== '' ? Math.max(0, Math.round(Number(i.price) || 0)) : byId.get(i.id).p);
+  const totals = () => { const sub = st.items.reduce((t, i) => t + priceOf(i) * i.qty, 0); const dc = Math.max(0, Math.round(Number(st.dc) || 0)); const total = sub + dc; const adv = Math.min(total, Math.max(0, Math.round(Number(st.adv) || 0))); return { sub, dc, total, adv, bill: total - adv }; };
 
   function message() {
     if (!st.items.length) return '';
     const { dc, total, adv, bill } = totals();
-    const lines = st.items.map((i, n) => { const p = byId.get(i.id); return `${n + 1}) ${p.n} X ${i.qty} = ${tk(p.p * i.qty)}`; });
+    const lines = st.items.map((i, n) => { const p = byId.get(i.id); return `${n + 1}) ${p.n} X ${i.qty} = ${tk(priceOf(i) * i.qty)}`; });
     const raw = String(st.cust || '');
     const ph = phoneOf(raw);
     const rest = (ph ? raw.replace(/(?:\+?\s*88[\s-]*)?0\s*1[3-9](?:[\s-]*\d){8}/, '') : raw).split('\n').map((l) => l.trim().replace(/^[,;:-]+|[,;:-]+$/g, '').trim()).filter(Boolean).join('\n');
@@ -44,9 +45,10 @@
   }
 
   function renderCart() {
-    cartEl.innerHTML = st.items.map((i) => { const p = byId.get(i.id); return `<li data-id="${p.id}"><div class="nm">${p.nh || esc(p.n)}${p.h ? ` <span class="ag-hl">${esc(p.h)}</span>` : ''}<small>${tk(p.p)} each${p.p < p.r ? ` · was ${tk(p.r)}` : ''}</small></div>
+    cartEl.innerHTML = st.items.map((i) => { const p = byId.get(i.id); const pr = priceOf(i); const cut = p.p ? Math.round(((p.p - pr) / p.p) * 100) : 0; return `<li data-id="${p.id}"><div class="nm">${p.nh || esc(p.n)}${p.h ? ` <span class="ag-hl">${esc(p.h)}</span>` : ''}
+      <label class="ob-pr">৳ <input type="number" inputmode="numeric" min="0" step="1" value="${pr}" data-price aria-label="Price of ${esc(p.n)}"> each</label><small class="${cut > 12 ? 'ob-cut over' : cut > 0 ? 'ob-cut' : ''}">${cut > 0 ? `${cut}% less than ${tk(p.p)}` : cut < 0 ? `more than ${tk(p.p)}` : (p.p < p.r ? `was ${tk(p.r)}` : '')}</small></div>
       <div class="ob-q"><button type="button" data-d="-1" aria-label="One less">−</button><input type="number" inputmode="numeric" min="0" value="${i.qty}" aria-label="Quantity of ${esc(p.n)}"><button type="button" data-d="1" aria-label="One more">+</button></div>
-      <div class="lt">${tk(p.p * i.qty)}</div></li>`; }).join('');
+      <div class="lt">${tk(pr * i.qty)}</div></li>`; }).join('');
     $('ob-cart-empty').hidden = st.items.length > 0;
     const n = st.items.reduce((t, i) => t + i.qty, 0); fabN.hidden = !n; fabN.textContent = n;
     update();
@@ -83,6 +85,7 @@
     it.qty += Number(b.dataset.d); if (it.qty <= 0) st.items = st.items.filter((i) => i !== it); renderCart();
   });
   cartEl.addEventListener('change', (e) => {
+    if (e.target.matches('[data-price]')) { const it = st.items.find((i) => i.id === Number(e.target.closest('li').dataset.id)); if (it) { const p = byId.get(it.id); const v = Math.max(0, Math.round(Number(e.target.value) || 0)); it.price = v === p.p ? undefined : v; renderCart(); } return; }
     if (!e.target.matches('input')) return;
     const it = st.items.find((i) => i.id === Number(e.target.closest('li').dataset.id)); if (!it) return;
     it.qty = Math.max(0, Math.round(Number(e.target.value) || 0)); if (!it.qty) st.items = st.items.filter((i) => i !== it); renderCart();

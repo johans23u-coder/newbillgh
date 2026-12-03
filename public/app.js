@@ -104,7 +104,14 @@ function pickBatch({ title, sub = '', options }) {
     $$('tr', tbody).forEach((tr) => {
       const p = byId.get(tr.querySelector('[name="product_id"]').value);
       const qty = Number(tr.querySelector('[name="qty"]').value) || 0;
-      const price = p ? p.price : 0;
+      const pin = tr.querySelector('[name="price"]');
+      const price = pin && pin.value !== '' ? Math.max(0, Number(pin.value) || 0) : (p ? p.price : 0);
+      if (pin && p) { // price changed by hand: show the usual price and how much less / more
+        const diff = price - p.price; const pct = p.price ? Math.round((diff / p.price) * 100) : 0;
+        const lst = tr.querySelector('.it-list');
+        if (lst) { lst.textContent = diff ? `${diff < 0 ? '' : '+'}${pct}% · usual ${fmt(p.price)}` : ''; lst.className = `it-list ${diff < 0 ? (pct <= -12 ? 'error-text' : 'warn-text') : ''}`; }
+        tr.classList.toggle('price-cut', diff < 0);
+      }
       tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
@@ -114,6 +121,11 @@ function pickBatch({ title, sub = '', options }) {
     const warn = document.getElementById('stock-warn');
     if (warn) warn.hidden = !$$('tr.over', tbody).length;
     const total = Math.max(0, subtotal + num('delivery_charge') - num('discount'));
+    // price cut + discount compared with the usual prices (owners are alerted above 12%)
+    let listSum = 0; $$('tr', tbody).forEach((tr) => { const p = byId.get(tr.querySelector('[name="product_id"]').value); listSum += (p ? p.price : 0) * (Number(tr.querySelector('[name="qty"]').value) || 0); });
+    const cut = listSum ? Math.round(((listSum - (subtotal - num('discount'))) / listSum) * 100) : 0;
+    const cutEl = document.getElementById('price-cut');
+    if (cutEl) { cutEl.hidden = cut <= 0; cutEl.className = `price-cut-note ${cut > 12 ? 'over' : ''}`; cutEl.textContent = cut > 12 ? `⚠ ${cut}% below the usual prices (${fmt(listSum - (subtotal - num('discount')))}). The owner will be alerted and an admin will check this bill.` : `${cut}% below the usual prices (${fmt(listSum - (subtotal - num('discount')))})`; }
     $('#subtotal').textContent = fmt(subtotal);
     $('#total').textContent = fmt(total);
     $('#cod').textContent = fmt(Math.max(0, total - num('paid')));
@@ -132,6 +144,7 @@ function pickBatch({ title, sub = '', options }) {
     const tr = tbody.lastElementChild;
     tr.querySelector('[name="product_id"]').value = p.id;
     tr.querySelector('[name="qty"]').value = item.qty || 1;
+    const pin = tr.querySelector('[name="price"]'); if (pin) pin.value = item.price !== undefined && item.price !== null && item.price !== '' ? item.price : p.price;
     $('.it-img', tr).innerHTML = p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`;
     $('.it-name', tr).textContent = p.name;
     $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${fmt(p.price)} · ${p.stock} in stock`;

@@ -43,7 +43,7 @@ describe('agent orders saved from the price list, advance verification, totals, 
   test('copying saves the order with server prices; advance needs its number; same order updates, not duplicates', async () => {
     let r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 2 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '' });
     assert.equal(r.status, 400); assert.match((await r.json()).error, /advance number/);
-    r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 2, price: 1 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '01811111111' });
+    r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 2 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '01811111111' });
     const d = await r.json();
     assert.equal(d.total, 1460, '2 × 700 + 60, price from the price list');
     r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 3 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '01811111111' });

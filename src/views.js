@@ -324,12 +324,12 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   const src = edit && !Object.keys(values).length ? order : values;
   const v = (k, d = '') => esc(src[k] ?? d);
   const zone = src.delivery_zone || 'inside';
-  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '' })) : values.items || [];
+  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '', price: i.price })) : values.items || [];
   // For a confirmed order being edited, the stock it already holds is available to it.
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
-    id: p.id, name: p.name, sku: p.sku || '', price: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
+    id: p.id, name: p.name, sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
     lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0,
     // more than one batch in stock → the batch is chosen when the product is added
     batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
@@ -361,11 +361,12 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
       <ul class="psearch-list" id="psearch-list" role="listbox" hidden></ul>
     </div>
     <script type="application/json" id="catalog">${JSON.stringify(catalog).replace(/</g, '\\u003c')}</script>
-    <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
+    <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="w-price">Price</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
     <p class="muted items-empty" id="items-empty">No items yet — search above and press Enter to add.</p>
     <template id="item-row"><tr>
       <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
       <td><input name="qty" type="number" min="1" value="1" required></td>
+      <td class="it-pr"><span class="money"><input name="price" type="number" min="0" step="1" class="in-price" aria-label="Selling price (৳)"></span><small class="it-list"></small></td>
       <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
     </tr></template>
     <p class="stock-alert" id="stock-warn" hidden>Not enough stock for some items. ${edit && order.stock_held ? 'This order is confirmed, so it can’t be saved until stock is added.' : 'You can save it as <b>pending</b>, but it can’t be confirmed until stock arrives.'}</p>
@@ -390,6 +391,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
       <dt>Total</dt><dd id="total">৳0</dd>
       <dt>Cash to collect</dt><dd id="cod" class="big">৳0</dd>
     </dl>
+    <p class="price-cut-note" id="price-cut" hidden></p>
     <label>Order source
       <select name="source"><option value="">—</option>${allSources.map((s) => `<option ${s === (src.source || '') ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
     <label>Note for courier <input name="note" value="${v('note')}" maxlength="200" placeholder="e.g. Call before delivery"></label>

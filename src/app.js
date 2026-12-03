@@ -320,7 +320,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); return repo.listProducts().map((p) => ({ ...p, next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -340,8 +340,10 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const pids = b.getAll('product_id');
     const qtys = b.getAll('qty');
     const keys = b.getAll('lot_key');
+    const prices = b.getAll('price'); // selling price per line — staff can change it
     const values = Object.fromEntries(b);
-    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '' }));
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '', price: prices.length === pids.length ? prices[i] : undefined }));
+    values.prices_from_form = prices.length === pids.length;
     values.allow_blocked = b.get('allow_blocked') === '1';
     return values;
   };

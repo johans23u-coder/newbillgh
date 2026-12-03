@@ -127,6 +127,56 @@ export function install(ctx) {
   hooks.orderCreated.push((id, user) => discountCheck(id, user, false));
   hooks.orderEdited.push((id, user) => discountCheck(id, user, true));
 
+  // ------------------------------------------------------------ higher discount bills (price cut + discount over 12%)
+  const CUT_PCT = 12;
+  const bdt = (n) => money(n).replace('Tk', '৳'); // shown in the app; SMS keep Tk
+  /** How far a bill is below the usual prices (agents' discount price when switched on, else the price). */
+  function priceCut(items, discount = 0) {
+    let list = 0; let charged = 0; const lines = [];
+    for (const it of items) {
+      const p = it.product_id ? repo.getProduct(it.product_id) : null;
+      const usual = p ? repo.listPrice(p) : it.price;
+      list += usual * it.qty; charged += it.price * it.qty;
+      if (it.price < usual) lines.push(`${it.name} ${it.qty}x${money(it.price)} (usual ${money(usual)})`);
+    }
+    charged -= discount;
+    return { list, charged, cut: list - charged, pct: list > 0 ? ((list - charged) / list) * 100 : 0, lines };
+  }
+  function priceCutCheck(orderId, user, edited) {
+    const o = repo.getOrder(orderId);
+    if (!o || o.status === 'cancelled') return;
+    const c = priceCut(o.items, o.discount);
+    if (c.pct <= CUT_PCT) return;
+    const pct = Math.round(c.pct);
+    const detail = [...c.lines, ...(o.discount ? [`discount ${money(o.discount)}`] : [])].join('; ');
+    // 💸 auditor: a "Higher discount bill" for an admin to check
+    ctx.auditor?.raise?.({ category: 'high_discount', feature: 'orders', dedupe: `hd|order|${o.id}|${c.charged}`, risk: pct >= 30 ? 85 : pct >= 20 ? 72 : 62, money: c.cut,
+      reason: `${o.invoice_no}: sold ${pct}% below the usual prices (${bdt(c.list)} → ${bdt(c.charged)}, ${bdt(c.cut)} less)${user?.name ? ` by ${user.name}` : ''}.`,
+      evidence: [...c.lines, ...(o.discount ? [`Discount ${bdt(o.discount)}`] : []), `Customer ${o.customer_phone}`, `Limit ${CUT_PCT}%`],
+      records: [{ type: 'order', id: o.id, label: o.invoice_no, href: `/orders/${o.id}`, facts: [['Customer', o.customer_phone], ['Usual', bdt(c.list)], ['Billed', bdt(c.charged)], ['By', user?.name || o.created_by || '—']] }],
+      suggest: 'Check the reason with the staff member' }, { user, entry_type: 'order_save' });
+    // 📱 owners: SMS once per bill amount
+    const key = `Higher discount alert sent: ${c.charged}`;
+    if (o.events.some((e) => e.kind === 'alert' && e.message === key)) return;
+    if (!c.lines.length && o.events.some((e) => e.kind === 'alert' && e.message === `Discount alert sent: ${o.discount}`)) return; // owners already got the discount alert for this bill
+    const cfgNow = cfg();
+    if (!cfgNow.owners.length || !ctx.smsReady()) return;
+    repo.addEvent(o.id, 'alert', key, null);
+    const text = `${S().shop.name} higher discount: ${o.invoice_no} ${pct}% below price (${money(c.list)} -> ${money(c.charged)}). Customer ${o.customer_phone}. ${detail}.${user?.name || o.created_by ? ` By ${user?.name || o.created_by}.` : ''}${edited ? ' (edited)' : ''}`.slice(0, 480);
+    const job = sendToOwners(text, 'owner_high_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
+    pending.add(job);
+  }
+  hooks.orderCreated.push((id, user) => priceCutCheck(id, user, false));
+  hooks.orderEdited.push((id, user) => priceCutCheck(id, user, true));
+  ctx.priceCut = priceCut;
+  ctx.priceCutAlert = ({ text, finding, user }) => { // used by the agents' Create order
+    if (finding) ctx.auditor?.raise?.(finding, { user, entry_type: 'agent_order' });
+    const cfgNow = cfg();
+    if (!text || !cfgNow.owners.length || !ctx.smsReady()) return;
+    const job = sendToOwners(text.slice(0, 480), 'owner_high_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
+    pending.add(job);
+  };
+
   // ------------------------------------------------------------ settings page
   const view = (req, res, extra = {}, status = 200) => {
     const c = cfg(); const st = repo.getSettings();
