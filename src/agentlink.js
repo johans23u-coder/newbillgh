@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     };
     const c = cfg();
     const agents = A.list();
+    const LI = loginInfo();
     const offH = Number(String(ctx.tz).match(/-?\d+/)?.[0] || 0);
     const when = (t) => (t ? new Date(Date.parse(`${String(t).replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : 'never'); // stored in UTC → shop time
 
@@ -244,6 +245,26 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   <td>${r.level ? `<span class="rk rk-${esc(r.level)}">${lvl[r.level] || esc(r.level)}</span> ${r.delivered + r.cancelled ? `${r.delivered} delivered · ${r.cancelled} cancelled${r.ratio != null ? ` (${r.ratio}%)` : ''}` : ''}` : `<span class="muted">couldn’t check${r.error ? ` — ${esc(r.error)}` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>`
     : '<p class="muted">No checks yet. Agents check numbers from the price list.</p>'}
 </section>`;
+    const period = ['day', 'week', 'month'].includes(sp.get('ap')) ? sp.get('ap') : 'day';
+    const aWho = isAdmin ? (sp.get('aw') || '').slice(0, 80) : '';
+    const verifyOnly = sp.get('av') === '1';
+    const AO = isAdmin ? agentOrders(period, aWho, verifyOnly) : null;
+    const aLink = (o) => { const u = new URLSearchParams(); for (const [k, v] of Object.entries({ ap: period === 'day' ? '' : period, aw: aWho, av: verifyOnly ? '1' : '', ...o })) if (v) u.set(k, v); const s2 = u.toString(); return `/inventory/agent${s2 ? `?${s2}` : ''}#agent-orders`; };
+    const pName = { day: 'Today', week: 'Last 7 days', month: 'This month' };
+    const ordersCard = !isAdmin ? '' : `<section class="card" id="agent-orders">
+  <div class="row"><h2>🧾 Orders made by agents <small class="muted">admin only · ${esc(AO.from)}${AO.from !== AO.to ? ` – ${esc(AO.to)}` : ''}</small></h2>
+  <nav class="fchips">${['day', 'week', 'month'].map((k) => `<a href="${aLink({ ap: k === 'day' ? '' : k, av: '' })}" class="fchip ${period === k && !verifyOnly ? 'on' : ''}">${pName[k]}</a>`).join('')}<a href="${aLink({ av: '1' })}" class="fchip ${verifyOnly ? 'on' : ''}">💵 Advance to verify <span>${AO.pending.n}</span></a></nav></div>
+  ${AO.pending.n ? `<p class="warn">💵 <b>${AO.pending.n}</b> advance payment${AO.pending.n === 1 ? '' : 's'} (${tk(AO.pending.amt)}) waiting to be verified.</p>` : ''}
+  ${!verifyOnly ? (AO.people.length ? `<div class="scroll10"><table><thead><tr><th>Agent</th><th class="r">Orders</th><th class="r">Total amount</th><th class="r">Advance</th><th class="r">To verify</th></tr></thead><tbody>
+  ${AO.people.map((r) => `<tr class="${r.who === aWho ? 'on' : ''}"><td><a href="${aLink({ aw: r.who === aWho ? '' : r.who })}"><b>${esc(r.who)}</b></a></td><td class="r">${r.n}</td><td class="r"><b>${tk(r.total)}</b></td><td class="r">${tk(r.advance)}</td><td class="r">${r.to_verify || '·'}</td></tr>`).join('')}
+  <tr class="tot"><td><b>All agents</b></td><td class="r">${AO.people.reduce((t, r) => t + r.n, 0)}</td><td class="r"><b>${tk(AO.people.reduce((t, r) => t + r.total, 0))}</b></td><td class="r">${tk(AO.people.reduce((t, r) => t + r.advance, 0))}</td><td class="r">${AO.people.reduce((t, r) => t + r.to_verify, 0) || '·'}</td></tr></tbody></table></div>`
+    : `<p class="muted">No orders made on the price list ${pName[period].toLowerCase()}.</p>`) : ''}
+  ${AO.list.length ? `<h3 class="mt">${verifyOnly ? 'Advance payments to verify' : aWho ? `Orders by ${esc(aWho)}` : 'Orders'}</h3><div class="table-wrap scroll10"><table class="ao-table"><thead><tr><th>#</th><th>Time</th><th>Agent</th><th>Customer</th><th>Products</th><th class="r">Total</th><th>Advance</th></tr></thead><tbody>
+  ${AO.list.map((o) => { const its = JSON.parse(o.items || '[]'); return `<tr><td>${o.id}</td><td><small>${esc(when(o.created_at))}</small></td><td>${esc(o.who)}</td><td>${o.phone ? `<code>${esc(o.phone)}</code><br>` : ''}<small class="muted">${esc(String(o.customer || '').replace(/(?:\+?88)?0\s*1[3-9](?:[\s-]*\d){8}/, '').replace(/\s+/g, ' ').trim().slice(0, 90))}</small></td>
+    <td><small>${its.map((i) => `${esc(i.name)} × ${i.qty}`).join('<br>')}</small></td><td class="r"><b>${tk(o.total)}</b><br><small class="muted">incl. delivery ${tk(o.delivery)}</small></td>
+    <td>${o.advance ? `<b>${tk(o.advance)}</b> <small>from <code>${esc(o.advance_no || '—')}</code></small><br>${o.advance_verified_at ? `<span class="ag-pill in">✓ Verified</span> <small class="muted">${esc(o.advance_verified_by || '')}</small> <form method="post" action="/inventory/agent/orders/${o.id}/verify" class="inline"><input type="hidden" name="undo" value="1"><button class="link small">undo</button></form>`
+      : `<form method="post" action="/inventory/agent/orders/${o.id}/verify" class="inline"><button class="btn sm">✓ Mark verified</button></form>`}` : '<span class="muted">—</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : verifyOnly ? '<p class="muted">✅ No advance payments waiting.</p>' : ''}
+</section>`;
     const body = `${inventoryTabs('agent')}
 <div class="grid2 agent-top">
 <section class="card">
@@ -258,16 +279,20 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 <section class="card" id="agents">
   <h2>Agent logins <small class="muted">${agents.length}</small></h2>
   ${agents.length ? `<div class="scroll10"><table class="agents-table"><thead><tr><th>Agent</th><th>Last seen</th><th></th></tr></thead><tbody>
-  ${agents.map((a) => `<tr class="${a.active ? '' : 'muted'}"><td><b>${esc(a.name)}</b><br><small class="muted">${esc(a.username)} · ${a.devices} device${a.devices === 1 ? '' : 's'} signed in${a.active ? '' : ' · disabled'}</small></td><td><small>${esc(when(a.last_seen_at))}</small></td>
+  ${agents.map((a) => { const li = LI.get(a.id); const many = li && li.ips.size > 1; return `<tr class="${a.active ? '' : 'muted'} ${many ? 'ip-alert' : ''}"><td><b>${esc(a.name)}</b>${many ? ` <span class="ip-flag" title="Signed in from ${li.ips.size} different IP addresses in the last 30 days">⚠ ${li.ips.size} IPs</span>` : ''}<br><small class="muted">${esc(a.username)} · ${a.devices} device${a.devices === 1 ? '' : 's'} signed in${a.active ? '' : ' · disabled'}</small>
+    ${li ? `<details class="ip-log"><summary>${li.last ? `Last login IP <code>${esc(li.last.ip || '?')}</code>` : 'Logins'}${li.fails ? ` · <span class="ip-bad">${li.fails} wrong password${li.fails === 1 ? '' : 's'}</span>` : ''}</summary>
+      <div><b>IP addresses (30 days):</b> ${[...li.ips].map(([ip, n]) => `<code class="${many ? 'ip-red' : ''}">${esc(ip || '?')}</code> ×${n}`).join(' ')}</div>
+      <ul>${li.recent.map((r) => `<li><small>${esc(when(r.created_at))}</small> <code>${esc(r.ip || '?')}</code> ${r.ok ? '' : '<span class="ip-bad">wrong password</span>'} <small class="muted">${esc(String(r.ua || '').replace(/\(.*?\)/g, '').slice(0, 60))}</small></li>`).join('')}</ul></details>` : ''}</td><td><small>${esc(when(a.last_seen_at))}</small></td>
   <td class="r nowrap">${editable ? `<details class="rowmenu"><summary aria-label="Agent actions">⋮</summary><div class="menu">
     <form method="post" action="/inventory/agent/users/${a.id}" class="pw-form"><input type="hidden" name="action" value="password"><input name="password" type="text" placeholder="New password" minlength="6" required><button class="mi">🔑 Set password</button></form>
     <form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="signout"><button class="mi">↪ Sign out all devices</button></form>
     <form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="${a.active ? 'disable' : 'enable'}"><button class="mi">${a.active ? '⏸ Disable' : '▶ Enable'}</button></form>
     <hr><form method="post" action="/inventory/agent/users/${a.id}"><input type="hidden" name="action" value="delete"><button class="mi danger" data-confirm="Delete agent login ${esc(a.username)}?">🗑 Delete</button></form>
-  </div></details>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No agent logins yet. Add one below and give the username and password to your support agent.</p>'}
+  </div></details>` : ''}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">No agent logins yet. Add one below and give the username and password to your support agent.</p>'}
   ${editable ? `<form method="post" action="/inventory/agent/users" class="agent-add"><input name="name" placeholder="Agent name" required><input name="username" placeholder="username" required autocomplete="off" pattern="[A-Za-z0-9._\\-]{3,32}"><input name="password" type="text" placeholder="password (6+)" minlength="6" required autocomplete="off"><button class="btn sm">+ Add agent</button></form>` : ''}
 </section>
 </div>
+${ordersCard}
 ${logCard}
 <section class="card flush ptable-card" data-live-results>
 <form class="ptoolbar" method="get">
@@ -314,6 +339,88 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     ctx.json(res, 200, { valid: true, phone, courier: c, local: d.local, error: c ? null : (d.configured ? d.error : 'Risk check isn’t set up yet — ask the shop'), checked_at: d.checked_at });
   }, { auth: false });
 
+  // -------- agent sign-ins (IP address of every login; more than one IP is shown in red) --------
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_logins (id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL, ip TEXT, ua TEXT, ok INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE INDEX IF NOT EXISTS idx_agent_logins ON agent_logins(agent_id, id);`);
+  const loginInfo = () => {
+    const by = new Map();
+    for (const r of q("SELECT agent_id, ip, ua, ok, created_at FROM agent_logins WHERE created_at >= datetime('now', '-30 days') ORDER BY id DESC").all()) {
+      if (!by.has(r.agent_id)) by.set(r.agent_id, { ips: new Map(), last: null, fails: 0, recent: [] });
+      const x = by.get(r.agent_id);
+      if (r.ok) { x.ips.set(r.ip, (x.ips.get(r.ip) || 0) + 1); if (!x.last) x.last = r; } else x.fails += 1;
+      if (x.recent.length < 10) x.recent.push(r);
+    }
+    return by;
+  };
+
+  // -------- 🧾 orders made on the price list (message + advance to verify) --------
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_orders (
+    id INTEGER PRIMARY KEY, client_key TEXT NOT NULL UNIQUE, agent_id INTEGER, user_id INTEGER, who TEXT NOT NULL,
+    items TEXT NOT NULL, customer TEXT, phone TEXT, zone TEXT, delivery INTEGER NOT NULL DEFAULT 0, subtotal INTEGER NOT NULL, total INTEGER NOT NULL,
+    advance INTEGER NOT NULL DEFAULT 0, advance_no TEXT, advance_verified_at TEXT, advance_verified_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE INDEX IF NOT EXISTS idx_agent_orders_at ON agent_orders(created_at);`);
+  on('POST', '/prices/orders', async (req, res) => {
+    const agent = A.fromToken(req.cookies.agent_sid);
+    const staff = !agent && req.user && ctx.can(req.user, 'inventory.products:view');
+    if (!cfg().on || (!agent && !staff)) return ctx.json(res, 401, { error: 'Please sign in again' });
+    let d; try { d = JSON.parse(await ctx.rawBody(req)); } catch { return ctx.json(res, 400, { error: 'Bad request' }); }
+    const who = agent ? agent.name : req.user.name;
+    const key = String(d.key || '').replace(/[^\w-]/g, '').slice(0, 64);
+    if (key.length < 8) return ctx.json(res, 400, { error: 'Bad request' });
+    const dOn = discOn();
+    const items = [];
+    for (const it of Array.isArray(d.items) ? d.items.slice(0, 100) : []) {
+      const p = repo.getProduct(Number(it.id)); const qty = Math.round(Number(it.qty) || 0);
+      if (!p || p.deleted_at || qty <= 0 || qty > 999) continue;
+      const v = agentView(p, dOn);
+      items.push({ id: p.id, name: p.name, qty, price: v.discount || p.price }); // prices from the price list, never from the phone
+    }
+    if (!items.length) return ctx.json(res, 400, { error: 'Add at least one product' });
+    const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0);
+    const delivery = Math.max(0, Math.min(5000, Math.round(Number(d.dc) || 0)));
+    const total = subtotal + delivery;
+    const advance = Math.max(0, Math.min(total, Math.round(Number(d.advance) || 0)));
+    const advanceNo = advance ? String(d.advance_no || '').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+    if (advance && !advanceNo) return ctx.json(res, 400, { error: 'Enter the advance number (the number or TrxID the advance came from)' });
+    const customer = String(d.cust || '').slice(0, 600).trim();
+    const phone = normalizePhone((customer.replace(/[\s-]/g, '').match(/(?:\+?88)?01[3-9]\d{8}/) || [''])[0]) || null;
+    const zone = ['inside', 'suburban', 'outside', 'custom'].includes(d.zone) ? d.zone : 'custom';
+    const old = q('SELECT * FROM agent_orders WHERE client_key = ?').get(key);
+    if (old && old.who !== who) return ctx.json(res, 403, { error: 'Not your order' });
+    if (old) {
+      const keepAdv = Boolean(old.advance_verified_at); // a verified advance can't be changed from the phone
+      q(`UPDATE agent_orders SET items = ?, customer = ?, phone = ?, zone = ?, delivery = ?, subtotal = ?, total = ?, advance = ?, advance_no = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(JSON.stringify(items), customer, phone, zone, delivery, subtotal, total, keepAdv ? old.advance : advance, keepAdv ? old.advance_no : (advanceNo || null), old.id);
+      return ctx.json(res, 200, { ok: true, id: old.id, total, advance: keepAdv ? old.advance : advance, verified: keepAdv });
+    }
+    const id = Number(q(`INSERT INTO agent_orders (client_key, agent_id, user_id, who, items, customer, phone, zone, delivery, subtotal, total, advance, advance_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(key, agent ? agent.id : null, agent ? null : req.user.id, who, JSON.stringify(items), customer, phone, zone, delivery, subtotal, total, advance, advanceNo || null).lastInsertRowid);
+    ctx.json(res, 200, { ok: true, id, total, advance, verified: false });
+  }, { auth: false });
+  on('POST', '/inventory/agent/orders/:id/verify', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const o = q('SELECT * FROM agent_orders WHERE id = ?').get(id);
+    const to = back(req, '/inventory/agent#agent-orders');
+    if (!o || !o.advance) return redirect(res, to, { type: 'error', text: 'Order not found' });
+    const undo = b.get('undo') === '1';
+    q('UPDATE agent_orders SET advance_verified_at = ?, advance_verified_by = ? WHERE id = ?').run(undo ? null : new Date().toISOString().replace('T', ' ').slice(0, 19), undo ? null : req.user.name, id);
+    redirect(res, to, { type: 'ok', text: undo ? `Advance of order #${id} marked not verified` : `Advance ${tk(o.advance)} from ${o.advance_no || '—'} (order #${id}, ${o.who}) marked verified` });
+  }, { perm: 'admin' });
+  /** Totals per agent for a period, and the orders themselves (admin). */
+  const agentOrders = (period, who, onlyUnverified) => {
+    const offH = Number(String(ctx.tz).match(/-?\d+/)?.[0] || 0);
+    const local = `${offH >= 0 ? '+' : ''}${offH} hours`;
+    const today = new Date(Date.now() + offH * 3600e3).toISOString().slice(0, 10);
+    const from = period === 'week' ? new Date(Date.parse(`${today}T00:00:00Z`) - 6 * 864e5).toISOString().slice(0, 10) : period === 'month' ? `${today.slice(0, 8)}01` : today;
+    const w = `date(created_at, '${local}') BETWEEN ? AND ?`;
+    const people = q(`SELECT who, COUNT(*) AS n, SUM(total) AS total, SUM(advance) AS advance, SUM(CASE WHEN advance > 0 AND advance_verified_at IS NULL THEN 1 ELSE 0 END) AS to_verify
+      FROM agent_orders WHERE ${w} GROUP BY who ORDER BY total DESC`).all(from, today);
+    const list = q(`SELECT * FROM agent_orders WHERE ${onlyUnverified ? 'advance > 0 AND advance_verified_at IS NULL' : w} ${who ? 'AND who = ?' : ''} ORDER BY id DESC LIMIT 200`).all(...(onlyUnverified ? [] : [from, today]), ...(who ? [who] : []));
+    const pending = q('SELECT COUNT(*) AS n, COALESCE(SUM(advance), 0) AS amt FROM agent_orders WHERE advance > 0 AND advance_verified_at IS NULL').get();
+    return { from, to: today, people, list, pending };
+  };
+
   /** Admin view of who checked what. */
   const riskLog = (who) => ({
     people: q(`SELECT who, COUNT(*) AS checks, COUNT(DISTINCT phone) AS numbers, MAX(created_at) AS last,
@@ -339,11 +446,16 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     const ip = ipOf(req);
     if (blocked(ip)) return redirect(res, '/prices?e=wait');
     const token = A.login(b.get('username'), b.get('password'));
+    const ua = String(req.headers['user-agent'] || '').slice(0, 200);
     if (!token) {
       const f = failed.get(ip) || [0, 0]; failed.set(ip, [f[0] + 1, Date.now() + 15 * 60e3]);
+      const tried = q('SELECT id FROM agents WHERE username = ? COLLATE NOCASE').get(String(b.get('username') || '').trim());
+      if (tried) q('INSERT INTO agent_logins (agent_id, ip, ua, ok) VALUES (?,?,?,0)').run(tried.id, ip, ua); // wrong password on a real agent login
       return redirect(res, '/prices?e=bad');
     }
     failed.delete(ip);
+    const ag = A.fromToken(token);
+    if (ag) q('INSERT INTO agent_logins (agent_id, ip, ua, ok) VALUES (?,?,?,1)').run(ag.id, ip, ua);
     res.writeHead(303, { Location: '/prices', 'Set-Cookie': agentCookie(token, SESSION_DAYS), 'Cache-Control': 'no-store' });
     res.end();
   }, { auth: false });
@@ -416,11 +528,15 @@ ${orderBuilder(products, who)}`;
       <section class="ob-sec"><span class="ob-l">3 · Delivery charge</span>
         <div class="ob-zones" id="ob-zones">${[['inside', 'Inside Dhaka', del.inside], ['suburban', 'Sub-urban', del.suburban], ['outside', 'Outside Dhaka', del.outside]].filter(([, , v]) => v != null).map(([k, l, v]) => `<button type="button" data-z="${k}" data-v="${Number(v) || 0}">${l}<b>${tk(v)}</b></button>`).join('')}</div>
         <label class="ob-dc">Delivery ৳ <input type="number" id="ob-dc" inputmode="numeric" min="0" step="1"></label></section>
+      <section class="ob-sec"><span class="ob-l">4 · Advance <small class="ob-opt">(if the customer paid in advance)</small></span>
+        <div class="ob-adv"><label>Amount ৳ <input type="number" id="ob-adv" inputmode="numeric" min="0" step="1" placeholder="0"></label>
+        <label>Advance number <input id="ob-advno" inputmode="text" maxlength="60" placeholder="bKash / Nagad number or TrxID" autocomplete="off"></label></div>
+        <p class="ob-hint">The shop checks and verifies every advance.</p></section>
       <section class="ob-sec ob-total" id="ob-total"></section>
-      <section class="ob-sec"><div class="ob-msgh"><span class="ob-l">4 · Message for the customer</span><div class="ob-lang"><button type="button" data-lang="bn" class="on">বাংলা</button><button type="button" data-lang="en">English</button></div></div>
+      <section class="ob-sec"><div class="ob-msgh"><span class="ob-l">5 · Message for the customer</span></div>
         <textarea id="ob-msg" rows="10" readonly></textarea>
         <div class="ob-acts"><button type="button" class="ob-copy" id="ob-copy">📋 Copy message</button><button type="button" class="ob-clear" id="ob-clear">Clear</button></div>
-        <p class="ob-hint">Paste it in Meta Business Suite and send it to the customer to check. Nothing is saved here.</p></section>
+        <p class="ob-hint" id="ob-saved">Copying saves the order for the shop. Paste the message in Meta Business Suite and send it to the customer to check.</p></section>
     </div>
   </div>
 </div>
@@ -494,6 +610,8 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-total{position:sticky;bottom:-30px;z-index:2;box-shadow:0 -6px 18px rgba(24,36,30,.06)}.ob-total .row{display:flex;justify-content:space-between}.ob-total .grand{font-size:1.25rem;font-weight:800;color:#1f6b3d;border-top:1px solid #e6e3da;padding-top:6px}
 .ob-msgh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.ob-lang{display:flex;border:1.5px solid #ddd9cf;border-radius:99px;overflow:hidden}.ob-lang button{border:0;background:#fff;padding:6px 12px;font:600 .82rem inherit;cursor:pointer}.ob-lang button.on{background:#2f7d4f;color:#fff}
 #ob-msg{background:#fbfaf7;font-size:15px;line-height:1.45}.ob-acts{display:flex;gap:8px}.ob-copy{flex:1;padding:14px;border:0;border-radius:12px;background:#2f7d4f;color:#fff;font:700 1rem inherit;cursor:pointer}.ob-copy.done{background:#1d6b3d}
+.ob-adv{display:grid;grid-template-columns:1fr 1.4fr;gap:8px}.ob-adv label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:.85rem}.ob-adv input{width:100%;padding:12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit;font-size:16px}.ob-adv input:focus{outline:none;border-color:#2f7d4f}
+@media(max-width:420px){.ob-adv{grid-template-columns:1fr}}.ob-opt{font-weight:400;color:#7c857f}.ob-total .adv{color:#8a5a00}.ob-hint.ok{color:#1f6b3d;font-weight:600}.ob-hint.bad{color:#a61f1f;font-weight:600}
 .ob-clear{padding:14px 16px;border:1.5px solid #ddd9cf;border-radius:12px;background:#fff;font:600 .95rem inherit;cursor:pointer;color:#7a2a22}
 body.ob-open{overflow:hidden}.wrap{padding-bottom:90px}
 @media(max-width:560px){.ag-list li{grid-template-columns:42px 1fr auto;}.ag-badge{grid-column:2/4;justify-self:start}.ag-list img,.ag-ph{width:42px;height:42px}}

@@ -23,6 +23,58 @@ describe('agent order message builder', () => {
     assert.equal(d.del.inside, 60); assert.equal(d.del.outside, 120);
     assert.ok(!('cost' in rose), 'no cost price sent to agents');
     const js = await (await admin.get('/public/agent-order.js')).text();
-    assert.match(js, /সব ঠিক থাকলে "কনফার্ম" লিখে রিপ্লাই দিন/);
+    assert.match(js, /পার্সেল কুরিয়ারে হস্তান্তরের পর আর পরিবর্তনের সুযোগ নেই।/); assert.match(js, /✅Bill Amount: /);
+  });
+});
+
+describe('agent orders saved from the price list, advance verification, totals, login IPs', () => {
+  let mock; let app; let admin; let agent; let P;
+  before(async () => {
+    mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123');
+    P = app.repo.saveProduct({ name: 'Mint Toner', sku: '5601', price: 700, cost: 300, stock: 10, active: 1 });
+    await admin.post('/inventory/agent/users', { name: 'Rumi', username: 'rumi', password: 'agentpass1' });
+    agent = browser(app.base);
+    const r = await agent.post('/prices/login', { username: 'rumi', password: 'agentpass1' }, { 'X-Real-IP': '10.0.0.1' });
+    assert.equal(r.status, 303);
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+  const send = (body) => fetch(`${app.base}/prices/orders`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(agent.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify(body) });
+
+  test('copying saves the order with server prices; advance needs its number; same order updates, not duplicates', async () => {
+    let r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 2 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '' });
+    assert.equal(r.status, 400); assert.match((await r.json()).error, /advance number/);
+    r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 2, price: 1 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '01811111111' });
+    const d = await r.json();
+    assert.equal(d.total, 1460, '2 × 700 + 60, price from the price list');
+    r = await send({ key: 'obtestkey001', items: [{ id: P, qty: 3 }], cust: '01712345678 Rahim, Mirpur', zone: 'inside', dc: 60, advance: 200, advance_no: '01811111111' });
+    assert.equal((await r.json()).id, d.id);
+    const rows = app.ctx.db.prepare('SELECT * FROM agent_orders').all();
+    assert.equal(rows.length, 1); assert.equal(rows[0].total, 2160); assert.equal(rows[0].phone, '01712345678'); assert.equal(rows[0].who, 'Rumi');
+  });
+
+  test('admin sees totals per agent and verifies the advance', async () => {
+    let h = await admin.text('/inventory/agent');
+    assert.match(h, /Orders made by agents/); assert.match(h, /<b>Rumi<\/b><\/a><\/td><td class="r">1<\/td><td class="r"><b>৳2,160<\/b>/);
+    assert.match(h, /1<\/b> advance payment \(৳200\) waiting to be verified/);
+    for (const ap of ['week', 'month']) assert.match(await admin.text(`/inventory/agent?ap=${ap}`), /৳2,160/);
+    const id = app.ctx.db.prepare('SELECT id FROM agent_orders').get().id;
+    await admin.post(`/inventory/agent/orders/${id}/verify`, {});
+    assert.match(admin.flash().text, /Advance ৳200 from 01811111111 .* marked verified/);
+    h = await admin.text('/inventory/agent?av=1');
+    assert.match(h, /No advance payments waiting/);
+    // a verified advance can't be changed from the phone
+    await send({ key: 'obtestkey001', items: [{ id: P, qty: 3 }], cust: 'x', zone: 'inside', dc: 60, advance: 999, advance_no: 'other' });
+    assert.equal(app.ctx.db.prepare('SELECT advance FROM agent_orders').get().advance, 200);
+  });
+
+  test('agent logins from more than one IP are shown in red', async () => {
+    let h = await admin.text('/inventory/agent');
+    assert.ok(!h.includes('ip-alert'));
+    const other = browser(app.base);
+    await other.post('/prices/login', { username: 'rumi', password: 'agentpass1' }, { 'X-Real-IP': '10.0.0.2' });
+    await other.post('/prices/login', { username: 'rumi', password: 'wrong-pass' }, { 'X-Real-IP': '10.0.0.3' });
+    h = await admin.text('/inventory/agent');
+    assert.match(h, /class=" ip-alert"|class="\s*ip-alert"/);
+    assert.match(h, /⚠ 2 IPs/); assert.match(h, /1 wrong password/);
   });
 });

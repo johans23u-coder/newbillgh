@@ -1,5 +1,5 @@
-// 🧾 Agent price list → order message builder (mobile first). Nothing is sent to the server or saved;
-// the cart is kept on this device so the price list's refresh doesn't lose it.
+// 🧾 Agent price list → order message builder (mobile first). "Copy message" saves the order for the shop
+// (totals per agent, advance to verify); the order in progress is kept on this device so the refresh doesn't lose it.
 (() => {
   const data = (() => { try { return JSON.parse(document.getElementById('ob-data').textContent); } catch { return null; } })();
   if (!data) return;
@@ -11,28 +11,36 @@
   const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const norm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ঀ-৿]+/g, ' ').trim();
   const KEY = 'ob-cart-v1';
-  let st = { items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0, lang: 'bn' };
+  const newKey = () => `ob${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  let st = { items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0, adv: 0, advNo: '', key: newKey() };
   try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { /* fresh */ }
   st.items = (st.items || []).filter((i) => byId.has(i.id) && i.qty > 0);
+  if (!st.key) st.key = newKey();
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* private mode */ } };
   window.obBusy = () => !box.hidden || st.items.length > 0; // the price list doesn't reload while an order is open
 
   const phoneOf = (t) => { const m = String(t).replace(/[\s-]/g, '').match(/(?:\+?88)?(01[3-9]\d{8})/); return m ? m[1] : ''; };
   const zoneName = { bn: { inside: 'ঢাকার ভিতরে', suburban: 'সাব-আরবান', outside: 'ঢাকার বাইরে', custom: '' }, en: { inside: 'inside Dhaka', suburban: 'sub-urban', outside: 'outside Dhaka', custom: '' } };
-  const totals = () => { const sub = st.items.reduce((t, i) => t + byId.get(i.id).p * i.qty, 0); const dc = Math.max(0, Math.round(Number(st.dc) || 0)); return { sub, dc, total: sub + dc }; };
+  const totals = () => { const sub = st.items.reduce((t, i) => t + byId.get(i.id).p * i.qty, 0); const dc = Math.max(0, Math.round(Number(st.dc) || 0)); const total = sub + dc; const adv = Math.min(total, Math.max(0, Math.round(Number(st.adv) || 0))); return { sub, dc, total, adv, bill: total - adv }; };
 
   function message() {
     if (!st.items.length) return '';
-    const { sub, dc, total } = totals(); const z = zoneName[st.lang][st.zone] || '';
-    const lines = st.items.map((i, n) => { const p = byId.get(i.id); return `${n + 1}) ${p.n} × ${i.qty} = ${tk(p.p * i.qty)}`; });
+    const { dc, total, adv, bill } = totals();
+    const lines = st.items.map((i, n) => { const p = byId.get(i.id); return `${n + 1}) ${p.n} X ${i.qty} = ${tk(p.p * i.qty)}`; });
     const raw = String(st.cust || '');
     const ph = phoneOf(raw);
     const rest = (ph ? raw.replace(/(?:\+?\s*88[\s-]*)?0\s*1[3-9](?:[\s-]*\d){8}/, '') : raw).split('\n').map((l) => l.trim().replace(/^[,;:-]+|[,;:-]+$/g, '').trim()).filter(Boolean).join('\n');
-    const who = [ph ? `${st.lang === 'en' ? 'Phone' : 'মোবাইল'}: ${ph}` : '', rest].filter(Boolean).join('\n');
-    if (st.lang === 'en') {
-      return [`Hello 🌿`, `Please check your order:`, '', ...lines, '', `Products: ${tk(sub)}`, `Delivery charge${z ? ` (${z})` : ''}: ${tk(dc)}`, `Total: ${tk(total)} (cash on delivery)`, ...(who ? ['', 'Delivery to:', who] : []), '', `If everything is correct, please reply "Confirm". Thank you!`, data.shop ? `— ${data.shop}` : ''].filter((x, k, a) => !(x === '' && a[k - 1] === '')).join('\n').trim();
-    }
-    return [`আসসালামু আলাইকুম 🌿`, `আপনার অর্ডারটি একবার মিলিয়ে নিন:`, '', ...lines, '', `পণ্যের দাম: ${tk(sub)}`, `ডেলিভারি চার্জ${z ? ` (${z})` : ''}: ${tk(dc)}`, `মোট: ${tk(total)} (ক্যাশ অন ডেলিভারি)`, ...(who ? ['', 'ডেলিভারি ঠিকানা:', who] : []), '', `সব ঠিক থাকলে "কনফার্ম" লিখে রিপ্লাই দিন। ধন্যবাদ!`, data.shop ? `— ${data.shop}` : ''].join('\n').trim();
+    const addr = [ph ? `মোবাইল: ${ph}` : '', rest].filter(Boolean).join('\n');
+    return [
+      'আপনার অর্ডারটি একবার মিলিয়ে নিন:',
+      'ডেলিভারি ঠিকানা:', ...(addr ? [addr] : []), '',
+      ...lines, '',
+      `ডেলিভারি চার্জ: ${tk(dc)}`,
+      `Total amount: ${tk(total)}`,
+      ...(adv ? [`💵Advance : ${tk(adv)}`, '', `✅Bill Amount: ${tk(bill)}`] : []), '',
+      'কোনো ভুল থাকলে অনুগ্রহ করে জানাবেন।',
+      'পার্সেল কুরিয়ারে হস্তান্তরের পর আর পরিবর্তনের সুযোগ নেই।',
+    ].join('\n');
   }
 
   function renderCart() {
@@ -44,13 +52,12 @@
     update();
   }
   function update() {
-    const { sub, dc, total } = totals();
-    totalEl.innerHTML = `<div class="row"><span>Products (${st.items.reduce((t, i) => t + i.qty, 0)} pcs)</span><b>${tk(sub)}</b></div><div class="row"><span>Delivery</span><b>${tk(dc)}</b></div><div class="row grand"><span>Total (COD)</span><span>${tk(total)}</span></div>`;
+    const { sub, dc, total, adv, bill } = totals();
+    totalEl.innerHTML = `<div class="row"><span>Products (${st.items.reduce((t, i) => t + i.qty, 0)} pcs)</span><b>${tk(sub)}</b></div><div class="row"><span>Delivery</span><b>${tk(dc)}</b></div>${adv ? `<div class="row"><span>Total amount</span><b>${tk(total)}</b></div><div class="row adv"><span>💵 Advance</span><b>− ${tk(adv)}</b></div>` : ''}<div class="row grand"><span>${adv ? '✅ Bill amount' : 'Total (COD)'}</span><span>${tk(adv ? bill : total)}</span></div>`;
     document.querySelectorAll('#ob-zones button').forEach((b) => b.classList.toggle('on', b.dataset.z === st.zone));
     if (document.activeElement !== dcIn) dcIn.value = st.dc;
     const ph = phoneOf(st.cust); $('ob-phone').textContent = st.cust.trim() ? (ph ? `📞 ${ph}` : '⚠ No phone number found (01XXXXXXXXX)') : '';
     msg.value = message() || 'Add products to see the message.';
-    document.querySelectorAll('.ob-lang button').forEach((b) => b.classList.toggle('on', b.dataset.lang === st.lang));
     save();
   }
   function search() {
@@ -84,14 +91,32 @@
   cust.addEventListener('input', () => { st.cust = cust.value; update(); });
   $('ob-zones').addEventListener('click', (e) => { const b = e.target.closest('button[data-z]'); if (!b) return; st.zone = b.dataset.z; st.dc = Number(b.dataset.v) || 0; update(); });
   dcIn.addEventListener('input', () => { st.dc = Math.max(0, Math.round(Number(dcIn.value) || 0)); const z = [...document.querySelectorAll('#ob-zones button')].find((b) => Number(b.dataset.v) === st.dc); st.zone = z ? z.dataset.z : 'custom'; update(); });
-  document.querySelectorAll('.ob-lang button').forEach((b) => b.addEventListener('click', () => { st.lang = b.dataset.lang; update(); }));
+  const advIn = $('ob-adv'); const advNoIn = $('ob-advno');
+  advIn.value = st.adv || ''; advNoIn.value = st.advNo || '';
+  advIn.addEventListener('input', () => { st.adv = Math.max(0, Math.round(Number(advIn.value) || 0)); update(); });
+  advNoIn.addEventListener('input', () => { st.advNo = advNoIn.value; save(); });
+  const saved = $('ob-saved');
+  const say = (text, cls) => { saved.textContent = text; saved.className = `ob-hint ${cls || ''}`; };
+  async function saveOrder() {
+    const { adv } = totals();
+    if (adv && !String(st.advNo || '').trim()) { advNoIn.focus(); say('Enter the advance number (bKash / Nagad number or TrxID).', 'bad'); return false; }
+    try {
+      const r = await fetch('/prices/orders', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ key: st.key, items: st.items, cust: st.cust, zone: st.zone, dc: st.dc, advance: adv, advance_no: st.advNo }) });
+      if (r.status === 401) { say('Signed out — sign in again to save.', 'bad'); return true; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { say(d.error || 'Couldn’t save the order.', 'bad'); return !d.error; }
+      say(`✓ Saved for the shop as order #${d.id}${d.verified ? ' · advance already verified' : ''}`, 'ok');
+    } catch { say('Offline — the message is copied, but the order isn’t saved yet. Copy again when online.', 'bad'); }
+    return true;
+  }
   $('ob-copy').addEventListener('click', async () => {
     const text = message(); if (!text) { q.focus(); return; }
     const btn = $('ob-copy');
+    if (!(await saveOrder())) return;
     try { await navigator.clipboard.writeText(text); } catch { msg.removeAttribute('readonly'); msg.select(); document.execCommand('copy'); msg.setAttribute('readonly', ''); }
     btn.classList.add('done'); btn.textContent = '✓ Copied — paste it in Meta Business Suite';
     setTimeout(() => { btn.classList.remove('done'); btn.textContent = '📋 Copy message'; }, 2500);
   });
-  $('ob-clear').addEventListener('click', () => { if (st.items.length && !confirm('Clear this order?')) return; st = { ...st, items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0 }; cust.value = ''; q.value = ''; search(); renderCart(); q.focus(); });
+  $('ob-clear').addEventListener('click', () => { if (st.items.length && !confirm('Clear this order?')) return; st = { ...st, items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0, adv: 0, advNo: '', key: newKey() }; cust.value = ''; advIn.value = ''; advNoIn.value = ''; say('Copying saves the order for the shop. Paste the message in Meta Business Suite and send it to the customer to check.'); q.value = ''; search(); renderCart(); q.focus(); });
   renderCart();
 })();
