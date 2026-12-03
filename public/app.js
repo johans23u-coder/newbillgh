@@ -131,6 +131,7 @@ function pickBatch({ title, sub = '', options }) {
     $('#cod').textContent = fmt(Math.max(0, total - num('paid')));
   }
 
+  (window.__qpAdd ||= {}).order = (id) => addRow({ product_id: id, qty: 1, ask: true });
   function addRow(item) {
     const p = byId.get(String(item.product_id));
     if (!p) return null;
@@ -853,6 +854,7 @@ document.addEventListener('click', (e) => {
   const emptyP = document.getElementById('p-items-empty');
   const syncEmpty = () => { if (emptyP) emptyP.hidden = tbody.children.length > 0; };
   // each pick adds a row (the same product can come in two lots with different expiry)
+  (window.__qpAdd ||= {}).purchase = (id) => add({ product_id: id, qty: 1 });
   const add = (item) => {
     const p = pById.get(String(item?.product_id));
     if (!p) return null;
@@ -1571,3 +1573,65 @@ document.addEventListener('change', (e) => {
   const set = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`);
   set(); window.addEventListener('resize', set);
 })();
+
+// ---------- ★ quick pick box (New order / New purchase): 5 best sellers or best matches; picked products get their own growing box ----------
+document.querySelectorAll('[data-qpick]').forEach((box) => {
+  const kind = box.dataset.qpick;
+  let cat = [];
+  try { cat = JSON.parse(document.getElementById(box.dataset.catalog)?.textContent || '[]'); } catch { /* ignore */ }
+  const byId = new Map(cat.map((p) => [String(p.id), p]));
+  const input = box.querySelector('.qp-input'); const tiles = box.querySelector('.qp-tiles'); const picked = box.querySelector('.qp-picked');
+  const tbody = document.querySelector(box.dataset.tbody);
+  const escQ = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
+  const norm = (s) => String(s || '').toLowerCase();
+  const img = (p) => (p.img ? `<img src="${escQ(p.img)}" alt="">` : `<span class="qp-ph">${escQ(p.name.slice(0, 2).toUpperCase())}</span>`);
+  const top5 = () => {
+    const q = norm(input.value).trim(); const live = cat.filter((p) => !p.off);
+    if (!q) return [...live].sort((a, b) => (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0) || a.name.localeCompare(b.name)).slice(0, 5);
+    const words = q.split(/\s+/).filter(Boolean);
+    return live.filter((p) => words.every((w) => norm(p.name).includes(w) || norm(p.sku).includes(w)))
+      .sort((a, b) => (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0)).slice(0, 5);
+  };
+  const drawTiles = () => {
+    const list = top5();
+    tiles.innerHTML = list.length ? list.map((p, i) => `<button type="button" class="qp-tile" data-qp="${p.id}" role="listitem" style="animation-delay:${i * 40}ms">
+      ${img(p)}<b>${escQ(p.name)}</b><small>${kind === 'order' ? money(p.price) : `cost ${money(p.cost)}`} · ${p.stock} in stock${!input.value && p.s30 ? ` · ${p.s30} sold/30d` : ''}</small></button>`).join('')
+      : '<p class="muted qp-none">No product matches.</p>';
+  };
+  // picked box: one card per line in the table; − / + / × change the real line
+  const drawPicked = () => {
+    const rows = [...tbody.querySelectorAll('tr')];
+    picked.classList.toggle('on', rows.length > 0);
+    picked.innerHTML = rows.length ? `<div class="qp-ph-head">${rows.length} product${rows.length === 1 ? '' : 's'} picked</div>${rows.map((tr, i) => {
+      const p = byId.get(tr.querySelector('[name="product_id"]').value) || { name: '?' };
+      const qty = tr.querySelector('[name="qty"]')?.value || 1;
+      return `<div class="qp-card" data-row="${i}">${img(p)}<span class="qp-name">${escQ(p.name)}</span>
+        <span class="qp-qty"><button type="button" data-q="-1" aria-label="One less">−</button><b>${escQ(qty)}</b><button type="button" data-q="1" aria-label="One more">+</button></span>
+        <button type="button" class="qp-x" data-q="x" aria-label="Remove ${escQ(p.name)}">×</button></div>`;
+    }).join('')}` : '';
+  };
+  tiles.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-qp]'); if (!t) return;
+    const y = window.scrollY;
+    window.__qpAdd?.[kind]?.(t.dataset.qp);
+    t.classList.remove('qp-hit'); void t.offsetWidth; t.classList.add('qp-hit');
+    window.scrollTo({ top: y });
+    drawPicked();
+    picked.lastElementChild?.classList.add('qp-new');
+  });
+  picked.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-q]'); if (!b) return;
+    const tr = tbody.querySelectorAll('tr')[Number(b.closest('[data-row]').dataset.row)]; if (!tr) return;
+    if (b.dataset.q === 'x') { tr.querySelector('.remove, [data-remove], button[aria-label^="Remove"]')?.click(); drawPicked(); return; }
+    const q = tr.querySelector('[name="qty"]'); q.value = Math.max(1, (Number(q.value) || 1) + Number(b.dataset.q));
+    q.dispatchEvent(new Event('input', { bubbles: true })); q.dispatchEvent(new Event('change', { bubbles: true }));
+    drawPicked();
+  });
+  let t = null;
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(drawTiles, 120); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tiles.querySelector('[data-qp]')?.click(); input.select(); } });
+  new MutationObserver(drawPicked).observe(tbody, { childList: true });
+  tbody.addEventListener('input', (e) => { if (e.target.name === 'qty') drawPicked(); });
+  drawTiles(); drawPicked();
+});

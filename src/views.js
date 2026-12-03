@@ -364,7 +364,7 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
     id: p.id, name: p.name, sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
-    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0,
+    lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0, s30: p.s30 || 0,
     // more than one batch in stock → the batch is chosen when the product is added
     batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
   const allSources = [...new Set([...settings.sources, ...sources])];
@@ -388,6 +388,11 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
   </section>
   <section class="card">
     <h2>Items</h2>
+    <div class="qpick" data-qpick="order" data-catalog="catalog" data-tbody="#items tbody">
+      <div class="qp-search"><span aria-hidden="true">★</span><input type="search" class="qp-input" placeholder="Quick pick — best sellers (type to search)" autocomplete="off" aria-label="Quick pick products"></div>
+      <div class="qp-tiles" role="list"></div>
+      <div class="qp-picked" aria-live="polite"></div>
+    </div>
     <div class="psearch" id="psearch">
       <span class="psearch-ic" aria-hidden="true">⌕</span>
       <input type="search" id="psearch-input" placeholder="Search product — type any part of the name or SKU" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="psearch-list" aria-label="Search product">

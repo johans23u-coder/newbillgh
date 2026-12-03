@@ -1384,6 +1384,11 @@ export function createRepo(db, opts) {
       return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
         WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL GROUP BY i.product_id`).all().map((r) => [r.id, r.n]));
     },
+    /** Units sold per product in the last N days (best sellers for the quick pick box). */
+    soldRecent(days = 30) {
+      return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
+        WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL AND o.created_at >= datetime('now', ?) GROUP BY i.product_id`).all(`-${Number(days) || 30} days`).map((r) => [r.id, r.n]));
+    },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
     planLots, fifoCost, refreshCost, listPrice,
     /** Add a lot for stock that just came in (purchase line). */
