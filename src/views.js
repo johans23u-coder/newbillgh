@@ -849,7 +849,7 @@ export function customerPage({ c, stats, orders }) {
 }
 
 // ---------------------------------------------------------------- reports
-export function reportsPage({ r, series, from, to }) {
+export function reportsPage({ r, series, from, to, est = null }) {
   const presets = [['Today', 0], ['7 days', 6], ['30 days', 29], ['90 days', 89]];
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
   return `${reportTabs('overview')}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
@@ -867,6 +867,7 @@ export function reportsPage({ r, series, from, to }) {
   ${metric('With courier now', r.withCourier)}
   ${metric('COD received', tk(r.codReceived))}
   ${metric('Gross profit', tk(r.grossProfit), 'delivered orders, after product cost, discounts & courier fees')}
+  ${est ? metric('Estimated gross profit', tk(r.grossProfit + est.est), `+ ${est.open} orders on the way at ${est.rate}% delivery success`) : ''}
 </div>
 <section class="card"><h2>Daily sales</h2>${barChart(series)}</section>
 <div class="grid2">

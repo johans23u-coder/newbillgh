@@ -37,6 +37,37 @@ export function install(ctx) {
     ${[['0', 'Today'], ['6', '7 days'], ['29', '30 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['89', '90 days'], ['364', '1 year']].map(([v, t]) => `<button class="btn ghost sm" name="preset" value="${v}">${t}</button>`).join('')}
     <input type="date" name="from" value="${r.from}" aria-label="From"><span class="muted">to</span><input type="date" name="to" value="${r.to}" aria-label="To"><button class="btn sm">Apply</button></form>`;
 
+  // ------------------------------------------------------------ estimated profit
+  // Orders not finished yet (pending, packed, confirmed, with the courier) are counted at the expected delivery
+  // success rate: 97% up to and including December 2026, after that the shop's real rate from the 3 months before.
+  const EST = { fixedUntil: '2026-12', fixedRate: 97, minFinished: 20 };
+  function successRate(month) {
+    if (month <= EST.fixedUntil) return { rate: EST.fixedRate, why: `${EST.fixedRate}% (fixed until ${EST.fixedUntil})` };
+    const start = new Date(`${month}-01T00:00:00Z`); start.setUTCMonth(start.getUTCMonth() - 3);
+    const end = new Date(`${month}-01T00:00:00Z`); end.setUTCDate(0);
+    const a = start.toISOString().slice(0, 10); const b = end.toISOString().slice(0, 10);
+    const r = q(`SELECT COALESCE(SUM(status IN ${DONE}),0) AS d, COALESCE(SUM(status IN ('returned','pending_return')),0) AS r FROM orders o WHERE ${W()}`).get(a, b);
+    if (r.d + r.r < EST.minFinished) return { rate: EST.fixedRate, why: `${EST.fixedRate}% (not enough finished orders yet)` };
+    const rate = Math.round((r.d / (r.d + r.r)) * 1000) / 10;
+    return { rate, why: `${rate}% (real delivery success ${a.slice(0, 7)} → ${b.slice(0, 7)})` };
+  }
+  function estimate(from, to) {
+    const sr = successRate(to.slice(0, 7));
+    const avgFee = q("SELECT AVG(courier_charge) AS f FROM orders WHERE courier_charge IS NOT NULL AND created_at >= datetime('now','-90 days')").get().f;
+    const open = q(`SELECT o.id, o.discount, o.delivery_charge, o.courier_charge,
+        (SELECT COALESCE(SUM(i.price * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS sales,
+        (SELECT COALESCE(SUM(i.cost * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS cogs
+      FROM orders o WHERE status IN ('pending','confirmed','shipped','in_transit','on_hold') AND ${W()}`).all(from, to);
+    let est = 0; let value = 0;
+    for (const o of open) {
+      const margin = o.sales - o.discount + o.delivery_charge - o.cogs; // what a delivered order earns before the courier fee
+      const fee = o.courier_charge == null ? (avgFee ?? o.delivery_charge) : 0; // known fees are already in "Courier fees"
+      est += (sr.rate / 100) * margin - fee; // a returned parcel earns nothing but still costs the fee
+      value += o.sales - o.discount + o.delivery_charge;
+    }
+    return { open: open.length, openValue: value, est: Math.round(est), rate: sr.rate, rateWhy: sr.why };
+  }
+
   // ------------------------------------------------------------ profit & loss
   function pl(from, to) {
     const s = q(`SELECT COALESCE(SUM(i.price * (i.qty - i.returned_qty)),0) AS sales, COALESCE(SUM(i.cost * (i.qty - i.returned_qty)),0) AS cogs
@@ -50,7 +81,9 @@ export function install(ctx) {
     const gross = revenue - s.cogs - fees;
     const cash = q(`SELECT COALESCE(SUM(paid),0) AS adv, COALESCE(SUM(CASE WHEN status IN ${DONE} THEN COALESCE(cod_collected, total - paid) ELSE 0 END),0) AS cod,
       COALESCE(SUM(CASE WHEN cod_received = 1 THEN total - paid ELSE 0 END),0) AS received FROM orders o WHERE status IN ${SOLD} AND ${W()}`).get(from, to);
-    return { orders: o.n, sales: s.sales, discounts: o.discounts, delivery: o.delivery, revenue, cogs: s.cogs, fees, gross, expenses, exp, net: gross - exp, margin: pct(gross - exp, revenue), cash };
+    const e = estimate(from, to);
+    return { orders: o.n, sales: s.sales, discounts: o.discounts, delivery: o.delivery, revenue, cogs: s.cogs, fees, gross, expenses, exp, net: gross - exp, margin: pct(gross - exp, revenue), cash,
+      est: e.est, estOpen: e.open, estRate: e.rate, estWhy: e.rateWhy, estNet: gross - exp + e.est };
   }
 
   on('GET', '/reports/pl', (req, res) => {
@@ -63,7 +96,8 @@ ${C.kpis([
   { label: 'Revenue', value: a.revenue, money: true, trend: growth(a.revenue, b.revenue) },
   { label: 'Gross profit', value: a.gross, money: true, trend: growth(a.gross, b.gross) },
   { label: 'Expenses', value: a.exp, money: true, href: '/purchases/expenses' },
-  { label: 'Net profit', value: a.net, money: true, trend: growth(a.net, b.net), cls: a.net < 0 ? 'bad' : 'good' },
+  { label: 'Net profit', value: a.net, money: true, trend: growth(a.net, b.net), cls: a.net < 0 ? 'bad' : 'good', sub: 'delivered orders' },
+  { label: 'Estimated net profit', value: a.estNet, money: true, trend: growth(a.estNet, b.estNet), cls: a.estNet < 0 ? 'bad' : 'good', sub: `+ ${a.estOpen} orders on the way at ${a.estRate}%` },
   { label: 'Net margin', html: a.margin === null ? '—' : `${a.margin}%` },
 ])}
 <div class="grid2 wide-left">
@@ -76,7 +110,9 @@ ${row('Gross profit', a.gross, b.gross, { strong: true })}
 ${a.expenses.map((e) => row(`Expense: ${esc(e.label)}`, e.value, b.expenses.find((x) => x.label === e.label)?.value || 0, { neg: true })).join('')}
 ${row('Total expenses', a.exp, b.exp, { neg: true })}
 ${row('Net profit', a.net, b.net, { strong: true, cls: a.net < 0 ? 'loss' : 'profit' })}
-</tbody></table></section>
+${row(`Expected from ${a.estOpen} unfinished order${a.estOpen === 1 ? '' : 's'} (at ${a.estRate}% delivery success)`, a.est, b.est)}
+${row('Estimated net profit', a.estNet, b.estNet, { strong: true, cls: a.estNet < 0 ? 'loss' : 'profit' })}
+</tbody></table><p class="muted">Estimate: pending, packed, confirmed and with-courier orders are counted at ${esc(a.estWhy)}; a returned parcel earns nothing and still costs the courier fee.</p></section>
 <div>
 <section class="card"><h2>Where the money went</h2>${C.donut([{ label: 'Product cost', value: a.cogs }, { label: 'Courier fees', value: a.fees }, { label: 'Expenses', value: a.exp }, { label: 'Net profit', value: Math.max(0, a.net), color: '#2f7d4f' }], { center: tk(a.revenue), sub: 'revenue', money: true })}</section>
 <section class="card"><h2>Cash</h2><table class="narrow"><tr><td>Advance payments</td><td class="r">${tk(a.cash.adv)}</td></tr><tr><td>COD collected by courier</td><td class="r">${tk(a.cash.cod)}</td></tr>
@@ -246,14 +282,15 @@ ${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · 
 ${C.kpis([
   { label: 'This month revenue', value: cur.revenue, money: true, trend: growth(cur.revenue, prev.revenue) },
   { label: 'This month net profit', value: cur.net, money: true, trend: growth(cur.net, prev.net), cls: cur.net < 0 ? 'bad' : '' },
+  { label: 'This month est. net profit', value: cur.estNet, money: true, cls: cur.estNet < 0 ? 'bad' : '', sub: `at ${cur.estRate}% delivery success` },
   { label: 'This month orders', value: cur.orders, trend: growth(cur.orders, prev.orders) },
   { label: `Revenue ${today().slice(0, 4)} so far`, value: ytd.revenue, money: true },
   { label: `Net profit ${today().slice(0, 4)}`, value: ytd.net, money: true },
 ])}
 <section class="card"><h2>Revenue &amp; profit · 12 months</h2>${C.line(months.map((m) => m.label), [{ name: 'Revenue', values: months.map((m) => m.revenue), color: '#5b8def' }, { name: 'Gross profit', values: months.map((m) => m.gross), color: '#2f7d4f' }, { name: 'Net profit', values: months.map((m) => m.net), color: '#e0a32e' }])}</section>
-<section class="card flush"><table><thead><tr><th>Month</th><th class="r">Orders</th><th class="r">Booked</th><th class="r">Avg order</th><th class="r">Revenue</th><th class="r">Gross profit</th><th class="r">Expenses</th><th class="r">Net profit</th><th class="r">Purchases</th><th class="r">Success</th></tr></thead><tbody>
+<section class="card flush"><table><thead><tr><th>Month</th><th class="r">Orders</th><th class="r">Booked</th><th class="r">Avg order</th><th class="r">Revenue</th><th class="r">Gross profit</th><th class="r">Expenses</th><th class="r">Net profit</th><th class="r" title="Net profit + unfinished orders at the expected delivery success">Est. net</th><th class="r">Purchases</th><th class="r">Success</th></tr></thead><tbody>
 ${[...months].reverse().map((m) => `<tr><td><a href="/reports/pl?from=${m.from}&to=${m.to}">${m.label}</a></td><td class="r">${m.orders}</td><td class="r">${tk(m.booked)}</td><td class="r">${tk(m.aov)}</td><td class="r">${tk(m.revenue)}</td><td class="r">${tk(m.gross)}</td><td class="r">${tk(m.exp)}</td>
-<td class="r ${m.net < 0 ? 'error-text' : 'ok-text'}"><b>${tk(m.net)}</b></td><td class="r">${tk(m.purchases)}</td><td class="r">${m.success === null ? '—' : `${m.success}%`}</td></tr>`).join('')}
+<td class="r ${m.net < 0 ? 'error-text' : 'ok-text'}"><b>${tk(m.net)}</b></td><td class="r" title="${esc(m.estWhy)}">${tk(m.estNet)}</td><td class="r">${tk(m.purchases)}</td><td class="r">${m.success === null ? '—' : `${m.success}%`}</td></tr>`).join('')}
 </tbody></table></section>`;
     page(req, res, 'Business report', body, { active: 'reports' });
   }, { perm: 'reports.business:view' });
@@ -288,5 +325,5 @@ ${rows.map((x) => `<tr><td>${esc(x.k)}</td><td><small class="muted">${esc(divisi
     page(req, res, 'Area report', body, { active: 'reports' });
   }, { perm: 'reports.areas:view' });
 
-  ctx.reports = { pl, soldProducts };
+  ctx.reports = { pl, soldProducts, estimate, successRate };
 }

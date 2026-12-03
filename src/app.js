@@ -855,7 +855,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '')) from = daysAgo(29, tz);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(to || '')) to = daysAgo(0, tz);
     if (from > to) [from, to] = [to, from];
-    page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to }), { active: 'reports' });
+    page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to, est: ctx.reports?.estimate && from && to ? ctx.reports.estimate(from, to) : null }), { active: 'reports' });
   }, { perm: 'reports.sales:view' });
 
   // ================================================================ settings, users, account
