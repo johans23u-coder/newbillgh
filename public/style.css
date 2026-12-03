@@ -1247,3 +1247,7 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .ac-res { margin: 0; color: #1b5e20; font-weight: 600; } .ac-err { margin: 0; color: #b3261e; font-weight: 600; } .ac-tot { margin: 0; font-size: .9rem; }
 .ast-recent summary { cursor: pointer; color: var(--muted); } .ast-recent .ac-card { margin-top: 8px; }
 @media (max-width: 600px) { .am { max-width: 95%; } .ast-log { max-height: 58vh; } }
+
+/* New order / New purchase: product search stays visible while you scroll */
+#psearch, #pp-search { position: sticky; top: calc(var(--top-h, 56px) + 6px); z-index: 15; background: var(--card, #fff); padding: 6px 0; margin-top: -6px; border-radius: 12px; }
+#psearch .psearch-list, #pp-search .psearch-list { max-height: min(60vh, 420px); }
