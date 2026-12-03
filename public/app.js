@@ -1724,3 +1724,43 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   });
   if (!box.hidden) refresh();
 })();
+
+// ---------- products list: admin clicks price / cost / stock, types, and it saves by itself ----------
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button.ie');
+  if (!b || b.dataset.editing) return;
+  e.preventDefault();
+  b.dataset.editing = '1';
+  const field = b.dataset.ie; const old = b.dataset.v;
+  let keep = b.innerHTML; // what the cell shows when editing ends (updated after each save)
+  const inp = document.createElement('input');
+  inp.type = 'number'; inp.min = '0'; inp.step = '1'; inp.inputMode = 'numeric'; inp.value = old; inp.className = 'ie-in'; inp.setAttribute('aria-label', `New ${field}`);
+  b.replaceWith(inp); inp.focus(); inp.select();
+  let done = false; let timer = null;
+  const tkf = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
+  const finish = (html, v) => {
+    if (done) return; done = true; clearTimeout(timer);
+    if (v !== undefined) b.dataset.v = v;
+    b.innerHTML = html; delete b.dataset.editing; inp.replaceWith(b);
+  };
+  const save = async (close) => {
+    const v = inp.value.trim();
+    if (v === '' || v === String(b.dataset.v)) { if (close) finish(keep); return; }
+    inp.classList.add('saving');
+    try {
+      const r = await fetch(`/products/${b.dataset.id}/inline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ field, value: Number(v) }) });
+      const d = await r.json().catch(() => ({ error: 'Server error' }));
+      inp.classList.remove('saving');
+      if (!r.ok) { inp.classList.add('bad'); inp.title = d.error; if (close) { alert(d.error); finish(keep); } return; }
+      inp.classList.add('saved'); b.dataset.v = d[field];
+      const tr = inp.closest('tr');
+      const m = tr?.querySelector('.c-margin'); if (m) m.innerHTML = d.margin === null ? '<span class="muted">—</span>' : `<span class="margin ${d.margin < 0 ? 'neg' : ''}">${d.margin}%</span>`;
+      keep = field === 'price' ? `<b>${tkf(d.price)}</b>` : field === 'cost' ? (d.cost ? tkf(d.cost) : '<span class="muted">—</span>') : `<span class="stock-pill ${d.stock <= 0 ? 'out' : 'ok'}">${d.stock}</span>`;
+      b.classList.add('ie-ok'); setTimeout(() => b.classList.remove('ie-ok'), 1200);
+      if (close) finish(keep, d[field]);
+    } catch { inp.classList.remove('saving'); inp.classList.add('bad'); if (close) finish(keep); }
+  };
+  inp.addEventListener('input', () => { inp.classList.remove('saved', 'bad'); clearTimeout(timer); timer = setTimeout(() => save(false), 900); }); // auto-save while typing (pause)
+  inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); save(true); } if (ev.key === 'Escape') finish(keep); });
+  inp.addEventListener('blur', () => save(true));
+});

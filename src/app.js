@@ -780,6 +780,25 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     redirect(res, '/products?filter=new', { type: 'ok', text: `${n} new product${n === 1 ? '' : 's'} marked as checked` });
   }, { perm: 'inventory.products:edit' });
 
+  // admin: change price / cost / stock straight from the products list (saved as you type)
+  on('POST', '/products/:id/inline', async (req, res, { id }) => {
+    if (req.user?.role !== 'admin') return json(res, 403, { error: 'Admins only' });
+    let b; try { b = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    const p = repo.getProduct(id);
+    if (!p || p.deleted_at) return json(res, 404, { error: 'Product not found' });
+    const field = ['price', 'cost', 'stock'].includes(b.field) ? b.field : null;
+    const v = Number(b.value);
+    if (!field || !Number.isFinite(v) || Math.round(v) !== v || v < 0) return json(res, 422, { error: 'Type a whole number, 0 or more' });
+    try {
+      repo.saveProduct({ id: p.id, name: p.name, sku: p.sku, price: p.price, cost: p.cost, stock: p.stock, category: p.category, active: p.active, image_url: p.image_url, reorder_level: p.reorder_level, [field]: v }, req.user);
+    } catch (e) {
+      if (e instanceof UserError) return json(res, 422, { error: e.message });
+      throw e;
+    }
+    const n = repo.getProduct(id);
+    json(res, 200, { price: n.price, cost: n.cost, stock: n.stock, margin: n.cost && n.price ? Math.round(((n.price - n.cost) / n.price) * 100) : null });
+  }, { perm: 'admin' });
+
   on('POST', '/products', async (req, res) => {
     const b = await formBody(req, 4e6);
     const values = Object.fromEntries(b);
