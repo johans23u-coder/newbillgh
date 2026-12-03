@@ -598,6 +598,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     json(res, 200, { order: { ...packingJson(o), tasks: ctx.orderTasks ? ctx.orderTasks(o.id) : [] } });
   }, { perm: 'orders.packing:view' });
 
+  // quick pack: scan the invoice or parcel ID only → Pending goes to Packed
+  on('POST', '/packing/quick', async (req, res) => {
+    let body;
+    try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    try {
+      const found = repo.findOrderByScan(body.code);
+      const open = found && ctx.orderTasks ? ctx.orderTasks(found.id) : [];
+      if (open.length) throw new UserError(`${found.invoice_no}: finish the task first — ${open.map((t) => `${t.label} — ${t.text}`).join('; ')}`);
+      const o = repo.quickPack(body.code, req.user);
+      json(res, 200, { ok: true, order: { id: o.id, invoice_no: o.invoice_no, customer_name: o.customer_name, items: o.items.reduce((t, i) => t + i.qty, 0), cod: o.total - o.paid } });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      json(res, 422, { error: e.message });
+    }
+  }, { perm: 'orders.packing:edit' });
+
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
     try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }

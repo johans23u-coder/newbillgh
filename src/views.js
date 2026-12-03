@@ -275,7 +275,7 @@ function orderRow(o, ctx) {
     <div class="cl addr"><span class="ic">📍</span><span title="${esc(o.customer_address)}">${esc(o.customer_address)}</span></div>
   </td>
   <td class="c-note">${o.internal_note ? `<div class="nt" title="Internal note">${esc(o.internal_note)}</div>` : ''}${o.note ? `<div class="nt courier" title="Note for courier">🚚 ${esc(o.note)}</div>` : ''}${!o.internal_note && !o.note ? '<span class="muted">—</span>' : ''}</td>
-  <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? ' <span class="badge packed">📦 packed</span>' : ''}${o.ship_unscanned && o.status !== 'pending' ? ' <span class="badge unscanned" title="Marked shipped without the packing scan">⚠ not scanned</span>' : ''}</div>
+  <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? (o.packed_method === 'quick' && can(ctx.user, 'admin') ? ' <span class="badge packed quick" title="Packed by quick scan: only the invoice / parcel ID was scanned, products were not">⚡ quick packed</span>' : ` <span class="badge packed"${can(ctx.user, 'admin') && o.packed_method === 'scan' ? ' title="Every product scanned at Packing"' : ''}>📦 packed${can(ctx.user, 'admin') && o.packed_method === 'scan' ? ' ✓ scanned' : ''}</span>`) : ''}${o.ship_unscanned && o.status !== 'pending' ? ' <span class="badge unscanned" title="Marked shipped without the packing scan">⚠ not scanned</span>' : ''}</div>
     ${prebookBox(o)}
     ${o.items.map((i) => `<div class="pi">${i.image_url ? `<img src="${esc(i.image_url)}" alt="" loading="lazy">` : `<span class="ph">${initials(i.name)}</span>`}<div><div class="pn" title="${esc(i.name)}">${esc(i.name)}</div><small class="muted">${i.sku ? `${esc(i.sku)} · ` : ''}Qty: ${i.qty}</small></div></div>`).join('')}</td>
   <td class="c-tags">${tagCell(o, ctx)}</td>
@@ -527,7 +527,7 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}${o.
     ${o.courier_message ? `<br><span class="muted">${esc(o.courier_message)}</span>` : ''}</p>
     <p>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${encodeURIComponent(o.tracking_code)}" target="_blank" rel="noopener">Public Tracking ↗</a> · ` : ''}<a href="${esc(panelLink(panelUrl, o))}" target="_blank" rel="noopener">Panel Link ↗</a></p>` : '<p class="muted">Not sent to the courier yet.</p>'}
     ${codRow}
-    ${o.packed_at ? `<p class="ok-text">📦 Packed${o.packed_by ? ` by ${esc(o.packed_by)}` : ''} <small class="muted">${fmtDate(o.packed_at)}</small></p>` : ['confirmed', 'shipped'].includes(o.status) ? '<p class="warn-text">Not packed yet</p>' : ''}
+    ${o.packed_at ? `<p class="ok-text">📦 Packed${o.packed_by ? ` by ${esc(o.packed_by)}` : ''} <small class="muted">${fmtDate(o.packed_at)}</small>${can(user, 'admin') && o.packed_method ? `<br><small class="${o.packed_method === 'quick' ? 'warn-text' : 'muted'}">${o.packed_method === 'quick' ? '⚡ Quick pack — only the invoice / parcel ID was scanned, products were not checked' : '✓ Every product was scanned at Packing'}</small>` : ''}</p>` : ['confirmed', 'shipped'].includes(o.status) ? '<p class="warn-text">Not packed yet</p>' : ''}
   </section>
 </div>
 <section class="card"><div class="row"><h2>Items</h2><small class="muted">${o.stock_held ? '✓ Stock taken for this order' : ['cancelled', 'returned'].includes(o.status) ? 'Stock returned' : 'Stock is taken when the order is confirmed'}</small></div>
@@ -1157,6 +1157,13 @@ export const forbiddenPage = () => '<div class="card empty-state"><h1>No access<
 // ---------------------------------------------------------------- packing station
 export function packingPage({ requirePacking }) {
   return `<div class="row"><h1>📦 Packing</h1><small class="muted">Works with any USB or Bluetooth barcode scanner. You can also type a code and press Enter.</small></div>
+<nav class="tabs pack-mode" role="tablist"><button type="button" class="on" data-pack-mode="full" role="tab">Scan products</button><button type="button" data-pack-mode="quick" role="tab">⚡ Quick pack — invoice / parcel ID only</button></nav>
+<section class="card quick-pack" id="quick-pack" hidden>
+  <label for="quick-scan"><b>Scan the invoice or parcel ID</b> <small class="muted">a pending order goes straight to Packed — products are not scanned</small></label>
+  <input id="quick-scan" class="scan-input" autocomplete="off" placeholder="Scan invoice or parcel ID…" inputmode="none">
+  <p class="scan-msg" id="quick-msg" hidden></p>
+  <ul class="quick-done" id="quick-done"></ul>
+</section>
 <div id="packing" class="packing" data-require="${requirePacking ? '1' : '0'}">
   <section class="card scan-step" id="step-invoice">
     <label for="scan-invoice"><b>1. Scan the invoice</b> <small class="muted">barcode on the invoice or shipping label</small></label>

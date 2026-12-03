@@ -199,7 +199,8 @@ const MIGRATIONS = [
   ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
   ['customers', 'old_amount', 'INTEGER'],
   ['customers', 'imported_at', 'TEXT'],
-  ['orders', 'ship_unscanned', 'INTEGER'], // marked shipped by hand without the packing scan
+  ['orders', 'ship_unscanned', 'INTEGER'],
+  ['orders', 'packed_method', 'TEXT'], // 'scan' = every product scanned at Packing · 'quick' = only the invoice / parcel ID scanned // marked shipped by hand without the packing scan
   ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
   ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
   ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
@@ -1292,7 +1293,7 @@ export function createRepo(db, opts) {
         }
       });
       if (batchNotes.length) addEvent(id, 'packing', `🏷 Batch picked at packing — ${batchNotes.join('; ')}`, user?.name);
-      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, ship_unscanned = NULL, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'scan', ship_unscanned = NULL, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
       addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
       return repo.getOrder(id);
     },
@@ -1340,6 +1341,16 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    /** Quick pack: scan only the invoice or parcel ID → a pending order goes to Packed (products are not scanned). */
+    quickPack(code, user = null) {
+      const o = repo.findOrderByScan(code);
+      if (!o) throw new UserError(`No order found for “${String(code || '').trim().slice(0, 40)}”`);
+      if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status.replace(/_/g, ' ')} — only pending orders can be quick-packed`);
+      if (o.packed_at) throw new UserError(`${o.invoice_no} is already packed${o.packed_by ? ` (by ${o.packed_by})` : ''}`);
+      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'quick', updated_at = datetime('now') WHERE id = ?").run(user?.name || null, o.id);
+      addEvent(o.id, 'packing', 'Packed by quick scan — invoice / parcel ID only, products not scanned', user?.name);
+      return repo.getOrder(o.id);
+    },
     /**
      * Manual moves from the orders list: ship (packed or not — not scanned ones get a ⚠ sign), unpack (Packed → Pending),
      * back to pending (Confirmed / Shipped / In transit / On hold → Pending, stock goes back).

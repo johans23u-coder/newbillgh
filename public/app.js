@@ -698,6 +698,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
   // Keep the cursor in the right box so a scanner never types into nowhere
   document.addEventListener('click', (e) => {
     if (e.target.closest('input, button, a, select, textarea, summary')) return;
+    if (root.hidden) { document.getElementById('quick-scan')?.focus(); return; } // ⚡ quick pack mode
     (order ? skuInput : invInput).focus();
   });
 
@@ -1556,4 +1557,39 @@ document.addEventListener('change', (e) => {
     go();
   });
   scroll();
+})();
+
+// ---------- packing: ⚡ quick pack (scan the invoice or parcel ID only → Packed) ----------
+(() => {
+  const qp = document.getElementById('quick-pack');
+  if (!qp) return;
+  const full = document.getElementById('packing'); const input = document.getElementById('quick-scan');
+  const msg = document.getElementById('quick-msg'); const done = document.getElementById('quick-done');
+  const tabs = $$('[data-pack-mode]');
+  const setMode = (m, save) => {
+    tabs.forEach((t) => t.classList.toggle('on', t.dataset.packMode === m));
+    qp.hidden = m !== 'quick'; full.hidden = m === 'quick';
+    if (save) try { localStorage.setItem('packMode', m); } catch { /* storage unavailable */ }
+    (m === 'quick' ? input : document.getElementById('scan-invoice'))?.focus();
+  };
+  tabs.forEach((t) => t.addEventListener('click', () => setMode(t.dataset.packMode, true)));
+  let saved = 'full'; try { saved = localStorage.getItem('packMode') || 'full'; } catch { /* ignore */ }
+  setMode(saved === 'quick' ? 'quick' : 'full', false);
+  const beep = (ok) => { try { const a = new AudioContext(); const o = a.createOscillator(); o.frequency.value = ok ? 880 : 220; o.connect(a.destination); o.start(); o.stop(a.currentTime + (ok ? 0.08 : 0.25)); } catch { /* no sound */ } };
+  input.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = input.value.trim(); input.value = '';
+    if (!code) return;
+    const r = await fetch('/packing/quick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const d = await r.json().catch(() => ({ error: 'Server error' }));
+    msg.hidden = false;
+    if (!r.ok) { msg.className = 'scan-msg err'; msg.textContent = `✕ ${d.error}`; beep(false); return; }
+    msg.className = 'scan-msg ok'; msg.textContent = `✓ ${d.order.invoice_no} packed — ${d.order.customer_name}`; beep(true);
+    const li = document.createElement('li');
+    li.innerHTML = `<b></b> <span></span> <small class="muted"></small>`;
+    li.querySelector('b').textContent = `✓ ${d.order.invoice_no}`; li.querySelector('span').textContent = d.order.customer_name;
+    li.querySelector('small').textContent = `${d.order.items} item${d.order.items === 1 ? '' : 's'} · ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    done.prepend(li);
+  });
 })();

@@ -86,6 +86,8 @@ function browser(base) {
       assert.equal(r.status, 303, `login ${username}`);
       return r;
     },
+    postJson: (path, data) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookieHeader() }, body: JSON.stringify(data) }).then(store),
+    async text(path) { return (await b.get(path)).text(); },
   };
   return b;
 }
@@ -364,6 +366,39 @@ describe('main app', () => {
     assert.match(await (await admin.get(`/orders/print?ids=${a}`)).text(), /<div class="inv-seq">7th <small>order<\/small><\/div>/);
     assert.equal((await (await admin.get('/customers/lookup?phone=01755559999')).json()).seqText, '1st');
     app.repo.setStatus(a, 'cancelled');
+  });
+
+  test('quick pack: scan invoice or parcel ID → Packed; admin sees how it was packed', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Quick Pack Gel', sku: '7708', price: 300, cost: 200, stock: 10, active: 1 }));
+    const mk = async (ph) => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Quick Pack', customer_phone: ph, customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    const a = await mk('01766666651'); const b = await mk('01766666652');
+    app.repo.setConsignment(b, { consignment_id: '987654321', tracking_code: 'QP1', courier_status: 'in_review' });
+    const quick = (code) => admin.postJson('/packing/quick', { code });
+    assert.match(await admin.text('/packing'), /Quick pack — invoice \/ parcel ID only/);
+    let r = await quick(app.repo.getOrder(a).invoice_no);
+    assert.equal(r.status, 200);
+    assert.equal((await quick('987654321')).status, 200, 'parcel ID works too');
+    for (const id of [a, b]) { const o = app.repo.getOrder(id); assert.ok(o.packed_at); assert.equal(o.packed_method, 'quick'); assert.equal(o.status, 'pending'); }
+    assert.ok(app.repo.listOrders({ status: 'packed', limit: 500 }).rows.some((o) => o.id === a), 'in Packed tab');
+    r = await quick(app.repo.getOrder(a).invoice_no);
+    assert.equal(r.status, 422); assert.match((await r.json()).error, /already packed/);
+    assert.equal((await quick('NOPE-999')).status, 422);
+    // admin sees ⚡ quick packed; full scan shows ✓ scanned
+    assert.match(await admin.text('/orders?status=packed'), /⚡ quick packed/);
+    assert.match(await admin.text(`/orders/${a}`), /Quick pack — only the invoice \/ parcel ID was scanned/);
+    const c = await mk('01766666653');
+    await admin.postJson(`/packing/${c}`, { scans: ['7708'] });
+    assert.equal(app.repo.getOrder(c).packed_method, 'scan');
+    assert.match(await admin.text(`/orders/${c}`), /Every product was scanned at Packing/);
+    // staff can quick pack but don't see the method
+    await admin.post('/users', { name: 'Packer', username: 'packer1', password: 'packerpass1', role: 'staff' });
+    const st = browser(app.base); await st.login('packer1', 'packerpass1');
+    const d = await mk('01766666654');
+    assert.equal((await st.postJson('/packing/quick', { code: app.repo.getOrder(d).invoice_no })).status, 200);
+    assert.equal(app.repo.getOrder(d).packed_by, 'Packer');
+    const sl = await st.text('/orders?status=packed');
+    assert.doesNotMatch(sl, /quick packed/);
+    for (const id of [a, b, c, d]) app.repo.forceCancel(id, { reason: 'test cleanup' });
   });
 
   test('orders search finds orders by product; Pending is one page', async () => {
