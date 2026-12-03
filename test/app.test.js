@@ -423,6 +423,33 @@ describe('main app', () => {
     for (const id of [a, b, c]) app.repo.forceCancel(id, { reason: 'test cleanup' });
   });
 
+  test('estimated profit: unfinished orders at 97% this month (Dec 2026), real delivery success after', async () => {
+    const R = app.ctx.reports;
+    assert.equal(R.successRate('2026-12').rate, 97);
+    assert.equal(R.successRate('2026-11').rate, 97);
+    const later = R.successRate('2099-01');
+    assert.equal(later.rate, 97, 'no finished orders in that window → falls back to 97%');
+    assert.match(later.why, /not enough finished orders/);
+    const day = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    const before = R.estimate(day, day);
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Est Serum', sku: '7710', price: 1000, cost: 600, stock: 10, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Est Profit', customer_phone: '01766666631', customer_address: 'Uttara, Dhaka 1230', delivery_charge: '60' }, [[p.id, 1]])));
+    const avg = app.ctx.db.prepare("SELECT AVG(courier_charge) AS f FROM orders WHERE courier_charge IS NOT NULL AND created_at >= datetime('now','-90 days')").get().f ?? 80;
+    app.ctx.db.prepare('UPDATE orders SET courier_charge = ? WHERE id = ?').run(avg, id); // known fee (= the average, so other estimates don't move) → already counted in courier fees
+    const after = R.estimate(day, day);
+    assert.equal(after.open, before.open + 1);
+    const exp = (after.rate / 100) * (1000 + app.repo.getOrder(id).delivery_charge - 600);
+    assert.ok(Math.abs(after.est - before.est - exp) <= 1, `${after.est - before.est} ≈ ${exp}`);
+    const pl = R.pl(day, day);
+    assert.equal(pl.estNet, pl.net + pl.est);
+    const html = await admin.text(`/reports/pl?from=${day}&to=${day}`);
+    assert.match(html, /Estimated net profit/);
+    assert.match(html, /at 97% delivery success|at \d+(\.\d)?% delivery success/);
+    assert.match(await admin.text('/reports/business'), /Est\. net/);
+    assert.match(await admin.text(`/reports?from=${day}&to=${day}`), /Estimated gross profit/);
+    app.repo.setStatus(id, 'cancelled');
+  });
+
   test('orders search finds orders by product; Pending is one page', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Zebra Snail Mucin', sku: 'ZSM-77', price: 300, cost: 200, stock: 10, active: 1 }));
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Prod Search', customer_phone: '01766666661', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));

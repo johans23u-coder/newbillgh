@@ -41,7 +41,7 @@ export function install(ctx) {
     const top = q(`SELECT i.name, SUM(i.qty) AS q FROM order_items i JOIN orders o ON o.id = i.order_id WHERE o.status != 'cancelled' AND date(o.created_at, '${tz}') BETWEEN ? AND ? GROUP BY i.name ORDER BY q DESC LIMIT 1`).get(from, to);
     const p = ctx.reports ? ctx.reports.pl(from, to) : null;
     const low = repo.lowStockProducts().length;
-    return { orders: o.n || 0, amt: okAmt, confirmed: o.confirmed || 0, cancelled: o.cancelled || 0, pending: o.pending || 0, delivered: del.n || 0, deliveredAmt: del.amt || 0, returns: ret || 0, top, profit: p?.net ?? null, low };
+    return { orders: o.n || 0, amt: okAmt, confirmed: o.confirmed || 0, cancelled: o.cancelled || 0, pending: o.pending || 0, delivered: del.n || 0, deliveredAmt: del.amt || 0, returns: ret || 0, top, profit: p?.net ?? null, estProfit: p?.estNet ?? null, estRate: p?.estRate ?? null, low };
   }
 
   function reportText(kind, from, to) {
@@ -51,7 +51,7 @@ export function install(ctx) {
     const parts = [`${name} ${label}:`, `Orders ${s.orders} ${money(s.amt)}`, `Confirmed ${s.confirmed}`, `Cancelled ${s.cancelled}`, `Delivered ${s.delivered} ${money(s.deliveredAmt)}`];
     if (s.returns) parts.push(`Returns ${s.returns}`);
     if (kind === 'daily') { if (s.pending) parts.push(`Pending ${s.pending}`); if (s.low) parts.push(`Low stock ${s.low}`); }
-    else if (s.profit !== null) parts.push(`Profit ${money(s.profit)}`);
+    else if (s.estProfit !== null) parts.push(`Est. profit ${money(s.estProfit)} (${s.estRate}% success)`);
     if (kind !== 'daily' && s.top) parts.push(`Top: ${s.top.name} x${s.top.q}`);
     return parts.join(' | ').replace(': |', ':');
   }
