@@ -396,23 +396,23 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE INDEX IF NOT EXISTS idx_agent_orders_at ON agent_orders(created_at);`);
   if (!q('PRAGMA table_info(agent_orders)').all().some((c) => c.name === 'cut_alerted')) db.exec('ALTER TABLE agent_orders ADD COLUMN cut_alerted INTEGER'); // subtotal already reported
-  /** Prices cut more than 12% below the usual agent prices → Higher discount bill (auditor) + SMS to owners, once per amount. */
+  /** Prices cut more than 12% below the inventory prices → Higher discount bill (auditor) + SMS to owners, once per amount. */
   function cutAlert(id, who) {
     const o = q('SELECT * FROM agent_orders WHERE id = ?').get(id);
     if (!o) return;
     const its = JSON.parse(o.items || '[]');
-    const list = its.reduce((t, i) => t + (i.usual ?? i.price) * i.qty, 0);
+    const list = its.reduce((t, i) => t + (i.reg ?? i.usual ?? i.price) * i.qty, 0); // from the inventory price, not the discount price
     const pct = list ? ((list - o.subtotal) / list) * 100 : 0;
     if (pct <= 12 || o.cut_alerted === o.subtotal) return;
     q('UPDATE agent_orders SET cut_alerted = ? WHERE id = ?').run(o.subtotal, id);
-    const lines = its.filter((i) => i.usual != null && i.price < i.usual).map((i) => `${i.name} ${i.qty}x${tk(i.price)} (usual ${tk(i.usual)})`);
+    const lines = its.filter((i) => i.price < (i.reg ?? i.usual ?? i.price)).map((i) => `${i.name} ${i.qty}x${tk(i.price)} (price ${tk(i.reg ?? i.usual)})`);
     const p2 = Math.round(pct);
     ctx.priceCutAlert?.({
       user: { name: who },
       finding: { category: 'high_discount', feature: 'agent', dedupe: `hd|agent|${id}|${o.subtotal}`, risk: p2 >= 30 ? 85 : p2 >= 20 ? 72 : 62, money: list - o.subtotal,
-        reason: `Agent order #${id} by ${who}: prices ${p2}% below the usual (${tk(list)} → ${tk(o.subtotal)}, ${tk(list - o.subtotal)} less).`,
+        reason: `Agent order #${id} by ${who}: prices ${p2}% below the inventory prices (${tk(list)} → ${tk(o.subtotal)}, ${tk(list - o.subtotal)} less).`,
         evidence: [...lines, ...(o.phone ? [`Customer ${o.phone}`] : []), 'Limit 12%'],
-        records: [{ type: 'agent_order', id, label: `Agent order #${id}`, href: '/inventory/agent#agent-orders', facts: [['Agent', who], ['Customer', o.phone || '—'], ['Usual', tk(list)], ['Billed', tk(o.subtotal)]] }],
+        records: [{ type: 'agent_order', id, label: `Agent order #${id}`, href: '/inventory/agent#agent-orders', facts: [['Agent', who], ['Customer', o.phone || '—'], ['Inventory price', tk(list)], ['Billed', tk(o.subtotal)]] }],
         suggest: 'Check the reason with the agent' },
       text: `${S().shop?.name || 'Shop'} higher discount: agent order #${id} ${p2}% below price (${tk(list)} -> ${tk(o.subtotal)}). Customer ${o.phone || '-'}. ${lines.join('; ')}. By ${who}.`.replace(/৳/g, 'Tk'),
     });
@@ -433,7 +433,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
       const v = agentView(p, dOn);
       const usual = v.discount || p.price;
       const typed = it.price !== undefined && it.price !== null && String(it.price).trim() !== '' ? Math.round(Number(it.price)) : null; // agents may change the price
-      items.push({ id: p.id, name: p.name, qty, price: typed !== null && Number.isFinite(typed) && typed >= 0 ? typed : usual, usual });
+      items.push({ id: p.id, name: p.name, qty, price: typed !== null && Number.isFinite(typed) && typed >= 0 ? typed : usual, usual, reg: p.price });
     }
     if (!items.length) return ctx.json(res, 400, { error: 'Add at least one product' });
     const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0);
