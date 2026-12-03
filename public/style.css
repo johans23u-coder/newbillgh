@@ -1045,3 +1045,10 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .bell-toast { position: fixed; right: 18px; bottom: 18px; z-index: 1200; background: var(--ink); color: #fff; padding: 11px 16px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); font-size: .9rem; opacity: 0; transform: translateY(12px); transition: opacity .25s, transform .25s; }
 .bell-toast.show { opacity: 1; transform: none; } .bell-toast:hover { color: #fff; text-decoration: none; }
 .tabs a .tab-badge, .nav-badge.bell-like { vertical-align: 1px; }
+
+/* agent logins: more than one IP address = red */
+.agents-table tr.ip-alert td { background: #fdecea; } .agents-table tr.ip-alert b { color: #a61f1f; }
+.ip-flag { display: inline-block; background: #c62828; color: #fff; font-size: .72rem; font-weight: 800; border-radius: 99px; padding: 1px 8px; margin-left: 4px; }
+.ip-log { margin-top: 4px; font-size: .82rem; } .ip-log summary { cursor: pointer; color: var(--muted); } .ip-log ul { margin: 6px 0 0; padding-left: 16px; } .ip-log li { margin: 2px 0; }
+.ip-red { background: #fbd5d0; color: #8c241a; } .ip-bad { color: #a61f1f; font-weight: 600; }
+.ao-table td { vertical-align: top; } tr.tot td { border-top: 2px solid var(--line); }
