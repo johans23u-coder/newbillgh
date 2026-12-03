@@ -258,24 +258,29 @@ function orderRow(o, ctx) {
     ${o.items.map((i) => `<div class="pi">${i.image_url ? `<img src="${esc(i.image_url)}" alt="" loading="lazy">` : `<span class="ph">${initials(i.name)}</span>`}<div><div class="pn" title="${esc(i.name)}">${esc(i.name)}</div><small class="muted">${i.sku ? `${esc(i.sku)} · ` : ''}Qty: ${i.qty}</small></div></div>`).join('')}</td>
   <td class="c-tags">${tagCell(o, ctx)}</td>
   <td class="c-stags">${statusTagCell(o, ctx)}</td>
-  <td class="c-print">${o.printed_at ? `<span class="ok-text" title="Printed ${fmtDate(o.printed_at)}">✓</span>` : '<span class="muted" title="Not printed">—</span>'}</td>
+  <td class="c-print">${o.printed_at ? `<span class="ok-text" title="Printed ${fmtDate(o.printed_at)}">✓ Printed</span>${o.printed_invoice ? '<br><small class="ok-text">🧾 Invoice</small>' : ''}${o.printed_label ? '<br><small class="ok-text">🏷 Label</small>' : ''}` : '<small class="muted" style="white-space:nowrap">Not printed</small>'}</td>
   <td class="c-total r"><b>${tk(o.total)}</b>${o.paid ? `<br><small class="muted">COD ${tk(o.total - o.paid)}</small>` : ''}${o.cod_collected !== null && o.cod_collected !== undefined && o.cod_collected < o.total - o.paid ? `<br><small class="warn-text">Paid partial ${tk(o.cod_collected)}</small>` : ''}${['delivered', 'partial_delivered'].includes(o.status) && o.total > o.paid ? `<br><small class="${o.cod_received ? 'ok-text' : 'muted'}">${o.cod_received ? 'COD received' : 'COD due'}</small>` : ''}${o.status === 'pending_return' ? `<br><a href="/orders/${o.id}/return" class="btn ghost sm">Receive return</a>` : ''}</td>
   <td class="c-up">${o.consignment_id ? `<div class="ok-text">✓ ${esc(o.consignment_id)}</div>
       ${o.tracking_code ? `<a href="${trackLink(o)}" target="_blank" rel="noopener">Public Tracking</a><br>` : ''}
       <a href="${esc(panelLink(ctx.panelUrl, o))}" target="_blank" rel="noopener">Panel Link</a>
       ${o.courier_status ? `<br><small class="muted">${esc(label(o.courier_status))}</small>` : ''}`
-    : o.status === 'confirmed' && ctx.steadfastOn && can(ctx.user, 'courier') ? `<form method="post" action="/orders/${o.id}/send"><button class="btn ghost sm">Upload</button></form>` : '<span class="muted">—</span>'}</td>
+    : ['pending', 'confirmed'].includes(o.status) && ctx.steadfastOn && can(ctx.user, 'courier') ? `<form method="post" action="/orders/${o.id}/send"><button class="btn ghost sm">Upload</button></form>` : '<span class="muted">—</span>'}</td>
   <td class="c-user">${esc(o.created_by || '—')}</td>
   <td class="c-src">${esc(o.source || '—')}</td>
 </tr>`;
 }
 
-export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0 }) {
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const statusTabs = [['pending', 'Pending'], ['confirmed', 'Confirmed'], ['with_courier', 'With courier'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const statusTabs = [['pending', 'Pending'], ['confirmed', 'Confirmed'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
-  return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small></h1>
+  const sortTh = (label, key, cls = '') => {
+    const cur = f.sort === `${key}_asc` ? 'asc' : f.sort === `${key}_desc` ? 'desc' : '';
+    const next = cur === 'desc' ? `${key}_asc` : `${key}_desc`;
+    return `<th class="sortable ${cur} ${cls}"><a href="/orders${qs({ ...f, sort: next, page: '' })}" title="Sort by ${label.toLowerCase()} ${cur === 'desc' ? '(ascending)' : '(descending)'}">${label}<i class="sort-ic">${cur === 'asc' ? '▲' : cur === 'desc' ? '▼' : '⇅'}</i></a></th>`;
+  };
+  return `<div class="row"><h1>Orders <small class="muted">${total} · ${tk(amount)}</small> <a class="not-up${f.up === 'not_uploaded' ? ' on' : ''}" href="/orders${qs({ up: 'not_uploaded' })}" title="Pending and confirmed orders not uploaded to the courier yet">${notUploaded} not uploaded</a></h1>
   <div class="actions">
     ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
@@ -288,8 +293,10 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
+  ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
   <input name="q" placeholder="Filter orders: name, phone, invoice, parcel ID…" value="${esc(f.q)}" class="grow">
   <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+  <select name="up" aria-label="Upload / print"><option value="">Upload &amp; print: all</option>${[['uploaded', 'Uploaded'], ['not_uploaded', 'Not uploaded'], ['printed', 'Printed'], ['not_printed', 'Not printed']].map(([k, t]) => `<option value="${k}" ${f.up === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
   <select name="source" aria-label="Source"><option value="">All sources</option>${sources.map((x) => `<option ${x === f.source ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
   <input type="date" name="from" value="${esc(f.from)}" aria-label="From date">
   <input type="date" name="to" value="${esc(f.to)}" aria-label="To date">
@@ -313,7 +320,7 @@ ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed
 <datalist id="all-tags">${allTags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
 <div class="card flush otable-wrap">${rows.length ? `<table class="otable"><thead><tr>
   <th class="w1"><input type="checkbox" data-check-all="order_id" aria-label="Select all"></th>
-  <th>Date</th><th>Invoice</th><th>Customer</th><th>Note</th><th>Products</th><th>Tags</th><th>Status tags</th><th>Print</th><th class="r">Total</th><th>Upload</th><th>User</th><th>Source</th>
+  ${sortTh('Date', 'date')}${sortTh('Invoice', 'inv')}<th>Customer</th><th>Note</th><th>Products</th><th>Tags</th><th>Status tags</th>${sortTh('Print', 'print')}<th class="r">Total</th>${sortTh('Upload', 'up')}<th>User</th><th>Source</th>
 </tr></thead><tbody>${rows.map((o) => orderRow(o, ctx)).join('')}</tbody></table>` : '<p class="muted empty">No orders found.</p>'}</div>
 ${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${link(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${link(page + 1)}">Next →</a>` : ''}</p>` : ''}`;
 }

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openDb, normalizePhone } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { pollAll, mapCourierStatus } from '../src/steadfast.js';
+import { pollAll, mapCourierStatus, applyCourierStatus } from '../src/steadfast.js';
 
 const quiet = { log() {}, warn() {}, error() {} };
 const sent = [];
@@ -343,8 +343,14 @@ describe('main app', () => {
     const n = sent.length;
     await admin.post(`/orders/${id}/send`);
     assert.equal(sent.length, n + 1, 'parcel created');
-    assert.equal(app.repo.getOrder(id).status, 'shipped');
-    assert.equal(app.repo.getProduct(p.id).stock, -2, 'stock goes negative');
+    assert.equal(app.repo.getOrder(id).status, 'pending', 'stays pending after upload');
+    assert.ok(app.repo.getOrder(id).consignment_id);
+    assert.equal(app.repo.getProduct(p.id).stock, 0, 'pending holds no stock');
+    applyCourierStatus(app.repo, id, 'in_review');
+    assert.equal(app.repo.getOrder(id).status, 'pending', 'courier updates keep it pending');
+    applyCourierStatus(app.repo, id, 'delivered');
+    assert.equal(app.repo.getOrder(id).status, 'delivered');
+    assert.equal(app.repo.getProduct(p.id).stock, -2, 'stock taken on delivery');
   });
 
   test('stock rule: an order can only be confirmed when every product is in stock', async () => {
@@ -627,7 +633,10 @@ describe('main app', () => {
 
   test('orders list: EcomDrive-style columns, tags, status tags, print tracking', async () => {
     const html = await (await admin.get('/orders?status=all')).text();
-    for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'Total', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>${col}</th>`), col);
+    for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'Total', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>(<a [^>]*>)?${col}(<i class="sort-ic">.</i></a>)?</th>`), col);
+    for (const k of ['date', 'inv', 'print', 'up']) assert.match(html, new RegExp(`sort=${k}_desc`), k);
+    assert.doesNotMatch(html, />With courier</, 'With courier tab removed');
+    assert.match(html, /\d+ not uploaded<\/a>/);
     const shipped = app.repo.ordersWithCourier()[0] || app.repo.listOrders({ status: 'delivered' }).rows[0];
     assert.ok(html.includes(`✓ ${shipped.consignment_id}`), 'parcel id shown');
     assert.match(html, /Public Tracking<\/a>/);
@@ -659,6 +668,20 @@ describe('main app', () => {
     await admin.get(`/orders/print?ids=${id}&type=label`);
     assert.ok(app.repo.getOrder(id).printed_at);
     assert.ok(app.repo.getOrder(id).events.some((e) => e.message === 'Shipping label printed'));
+    // print status, filters and sorting
+    const pr = app.repo.listOrders({ up: 'printed', limit: 500 }).rows;
+    assert.ok(pr.find((r) => r.id === id)?.printed_label && !pr.find((r) => r.id === id).printed_invoice);
+    assert.ok(!app.repo.listOrders({ up: 'not_printed', limit: 500 }).rows.some((r) => r.id === id));
+    assert.ok(app.repo.listOrders({ up: 'not_uploaded', limit: 500 }).rows.some((r) => r.id === id));
+    assert.ok(!app.repo.listOrders({ up: 'uploaded', limit: 500 }).rows.some((r) => r.id === id));
+    assert.equal(app.repo.listOrders({ up: 'not_uploaded', limit: 500 }).total, app.repo.notUploadedCount());
+    const asc = app.repo.listOrders({ sort: 'inv_asc', limit: 500 }).rows.map((r) => r.invoice_no);
+    assert.deepEqual(asc, [...asc].sort());
+    assert.deepEqual(app.repo.listOrders({ sort: 'inv_desc', limit: 500 }).rows.map((r) => r.invoice_no), [...asc].reverse());
+    assert.ok(app.repo.listOrders({ sort: 'up_desc', limit: 500 }).rows[0].consignment_id, 'uploaded first');
+    const ph = await (await admin.get(`/orders?up=printed&sort=print_desc`)).text();
+    assert.match(ph, /🏷 Label/);
+    assert.match(ph, /<option value="printed" selected>/);
     // product image must be https
     assert.equal((await admin.post('/products', { id: gb.id, name: gb.name, sku: 'GB1', price: 650, cost: 400, stock: app.repo.getProduct(gb.id).stock, active: '1', image_url: 'javascript:alert(1)' })).status, 400);
     await admin.post('/products', { id: gb.id, name: 'Garnish Box', sku: 'GB1', price: 650, cost: 400, stock: app.repo.getProduct(gb.id).stock, active: '1', image_url: 'https://cdn.example.com/gb.jpg' });
