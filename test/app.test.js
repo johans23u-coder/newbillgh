@@ -453,6 +453,19 @@ describe('main app', () => {
     assert.match(html, /Estimated net profit/);
     assert.match(html, /at 97% delivery success|at \d+(\.\d)?% delivery success/);
     assert.match(await admin.text('/reports/business'), /Est\. net/);
+    // orders cancelled before reaching the courier aren't shown or counted in reports
+    const r0 = app.repo.report({ from: day, to: day });
+    const e1 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Early Cancel', customer_phone: '01766666632', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    app.repo.setStatus(e1, 'cancelled');
+    const e2 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Late Cancel', customer_phone: '01766666633', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    app.repo.setConsignment(e2, { consignment_id: 'LC-1', tracking_code: 'LC', courier_status: 'cancelled' });
+    app.repo.forceCancel(e2, { reason: 'lost by courier' });
+    const r1 = app.repo.report({ from: day, to: day });
+    assert.equal(r1.orders, r0.orders + 1, 'only the late cancel is counted');
+    assert.equal(r1.cancelled, r0.cancelled + 1);
+    const c1 = await admin.text(`/reports/calc?from=${day}&to=${day}`);
+    assert.match(c1, /📓 Estimated profit — notebook/);
+    assert.match(c1, /expected = \d+(\.\d)?% × \(sales − discount \+ delivery − cost\) − courier fee/);
     // 🧮 Calculation tab + one filter for every report
     const calc = await admin.text(`/reports/calc?from=${day}&to=${day}`);
     assert.match(calc, /Profit &amp; loss — step by step/);

@@ -9,6 +9,7 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
 const growth = (now, before) => (!before || (now < 0) !== (before < 0) ? null : Math.round(((now - before) / Math.abs(before)) * 100));
 const SOLD = "('confirmed','shipped','in_transit','on_hold','pending_return','delivered','partial_delivered')";
 const DONE = "('delivered','partial_delivered')";
+export const NOT_EARLY_CANCEL = "NOT (o.status = 'cancelled' AND COALESCE(o.courier_status,'') IN ('','in_review','pending'))";
 
 export function install(ctx) {
   const { on, db, page, send, tz } = ctx;
@@ -50,7 +51,9 @@ export function install(ctx) {
     const active = asked || PRESETS.find(([k]) => { const x = presetRange(k); return x[0] === from && x[1] === to; })?.[0] || 'custom';
     return { from, to, prevFrom: addDays(from, -len), prevTo: addDays(from, -1), len, active };
   }
-  const W = (col = 'o.created_at') => `date(${col}, '${tz}') BETWEEN ? AND ?`;
+  // Orders cancelled before they reached the courier (never shipped, or Steadfast still "in review"/"pending") are left out
+  // of every report: they never happened as far as sales, counts and success rates go.
+  const W = (col = 'o.created_at') => `date(${col}, '${tz}') BETWEEN ? AND ? AND ${NOT_EARLY_CANCEL}`;
 
   const picker = (path, r, extra = '') => `<form class="filters range" method="get" action="${path}">${extra}
     ${PRESETS.map(([v, t]) => `<button class="btn ghost sm ${r.active === v ? 'on' : ''}" name="preset" value="${v}">${t}</button>`).join('')}
@@ -72,21 +75,28 @@ export function install(ctx) {
     const rate = Math.round((r.d / (r.d + r.r)) * 1000) / 10;
     return { rate, why: `${rate}% (real delivery success ${a.slice(0, 7)} → ${b.slice(0, 7)})` };
   }
-  function estimate(from, to) {
+  /** Every unfinished order with its expected profit (the notebook lines behind the estimate). */
+  function estimateLines(from, to) {
     const sr = successRate(to.slice(0, 7));
     const avgFee = q("SELECT AVG(courier_charge) AS f FROM orders WHERE courier_charge IS NOT NULL AND created_at >= datetime('now','-90 days')").get().f;
-    const open = q(`SELECT o.id, o.discount, o.delivery_charge, o.courier_charge,
+    const open = q(`SELECT o.id, o.invoice_no, o.status, o.discount, o.delivery_charge, o.courier_charge,
         (SELECT COALESCE(SUM(i.price * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS sales,
         (SELECT COALESCE(SUM(i.cost * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS cogs
-      FROM orders o WHERE status IN ('pending','confirmed','shipped','in_transit','on_hold') AND ${W()}`).all(from, to);
-    let est = 0; let value = 0;
-    for (const o of open) {
+      FROM orders o WHERE status IN ('pending','confirmed','shipped','in_transit','on_hold') AND ${W()} ORDER BY o.id`).all(from, to);
+    const sum = { sales: 0, discount: 0, delivery: 0, cogs: 0, margin: 0, weighted: 0, fee: 0, expected: 0 };
+    const lines = open.map((o) => {
       const margin = o.sales - o.discount + o.delivery_charge - o.cogs; // what a delivered order earns before the courier fee
       const fee = o.courier_charge == null ? (avgFee ?? o.delivery_charge) : 0; // known fees are already in "Courier fees"
-      est += (sr.rate / 100) * margin - fee; // a returned parcel earns nothing but still costs the fee
-      value += o.sales - o.discount + o.delivery_charge;
-    }
-    return { open: open.length, openValue: value, est: Math.round(est), rate: sr.rate, rateWhy: sr.why };
+      const weighted = (sr.rate / 100) * margin;
+      const l = { id: o.id, invoice_no: o.invoice_no, status: o.status, sales: o.sales, discount: o.discount, delivery: o.delivery_charge, cogs: o.cogs, margin, weighted, fee, expected: weighted - fee }; // a returned parcel earns nothing but still costs the fee
+      for (const k of Object.keys(sum)) sum[k] += l[k];
+      return l;
+    });
+    return { lines, sum, rate: sr.rate, why: sr.why, avgFee };
+  }
+  function estimate(from, to) {
+    const nb = estimateLines(from, to);
+    return { open: nb.lines.length, openValue: nb.sum.sales - nb.sum.discount + nb.sum.delivery, est: Math.round(nb.sum.expected), rate: nb.rate, rateWhy: nb.why };
   }
 
   // ------------------------------------------------------------ profit & loss
@@ -362,6 +372,7 @@ ${rows.map((x) => `<tr><td>${esc(x.k)}</td><td><small class="muted">${esc(divisi
         (SELECT COALESCE(SUM(i.cost * (i.qty - i.returned_qty)),0) FROM order_items i WHERE i.order_id = o.id) AS cogs
       FROM orders o WHERE o.status IN ${DONE} AND ${W()} ORDER BY o.id DESC LIMIT 500`).all(r.from, r.to);
     const openBy = q(`SELECT status, COUNT(*) AS n FROM orders o WHERE status IN ('pending','confirmed','shipped','in_transit','on_hold') AND ${W()} GROUP BY status`).all(r.from, r.to);
+    const nb = estimateLines(r.from, r.to);
     const L = (sign, label, v, note = '') => `<tr><td class="calc-sign">${sign}</td><td>${label}${note ? `<br><small class="muted">${note}</small>` : ''}</td><td class="r">${tk(v)}</td></tr>`;
     const T = (label, v, note = '') => `<tr class="calc-total"><td>=</td><td><b>${label}</b>${note ? `<br><small class="muted">${note}</small>` : ''}</td><td class="r"><b class="${v < 0 ? 'error-text' : ''}">${tk(v)}</b></td></tr>`;
     const lbl = (st) => STATUS_LABEL?.[st] || st.replace(/_/g, ' ');
@@ -388,6 +399,13 @@ ${T('Estimated net profit', a.estNet, `${tk(a.net)} + ${tk(e.est)}`)}
 <section class="card"><h2>Cash</h2><table class="narrow"><tr><td>Advance payments</td><td class="r">${tk(a.cash.adv)}</td></tr><tr><td>COD collected by courier</td><td class="r">${tk(a.cash.cod)}</td></tr>
 <tr><td>COD received from courier</td><td class="r">${tk(a.cash.received)}</td></tr><tr class="due"><td><b>Still with courier</b></td><td class="r"><b>${tk(Math.max(0, a.cash.cod - a.cash.received))}</b></td></tr></table></section>
 </div></div>
+<section class="card notebook"><h2>📓 Estimated profit — notebook <small>${r.from === r.to ? r.from : `${r.from} → ${r.to}`}</small></h2>
+<div class="nb-rule">Each unfinished order: <b>expected = ${nb.rate}% × (sales − discount + delivery − cost) − courier fee</b><br>${esc(nb.why)} · courier fee = the parcel’s own fee if Steadfast has sent it (then it’s already in “Courier fees”, so 0 here), otherwise the 90-day average ${nb.avgFee == null ? '(none yet → the delivery charge)' : tk(Math.round(nb.avgFee))}</div>
+${nb.lines.length ? `<div class="table-wrap"><table class="nb-tbl"><thead><tr><th>#</th><th>Invoice</th><th>Status</th><th class="r">Sales</th><th class="r">− Disc.</th><th class="r">+ Deliv.</th><th class="r">− Cost</th><th class="r">= Margin</th><th class="r">× ${nb.rate}%</th><th class="r">− Fee</th><th class="r">= Expected</th></tr></thead><tbody>
+${nb.lines.map((l, i) => `<tr><td>${i + 1}</td><td><a href="/orders/${l.id}">${esc(l.invoice_no)}</a></td><td>${esc(lbl(l.status))}</td><td class="r">${tk(l.sales)}</td><td class="r">${l.discount ? tk(l.discount) : '—'}</td><td class="r">${tk(l.delivery)}</td><td class="r">${tk(l.cogs)}</td><td class="r">${tk(l.margin)}</td><td class="r">${tk(Math.round(l.weighted))}</td><td class="r">${l.fee ? tk(Math.round(l.fee)) : '0'}</td><td class="r"><b class="${l.expected < 0 ? 'error-text' : ''}">${tk(Math.round(l.expected))}</b></td></tr>`).join('')}</tbody>
+<tfoot><tr><td></td><td colspan="2"><b>Total ${nb.lines.length} order${nb.lines.length === 1 ? '' : 's'}</b></td><td class="r">${tk(nb.sum.sales)}</td><td class="r">${tk(nb.sum.discount)}</td><td class="r">${tk(nb.sum.delivery)}</td><td class="r">${tk(nb.sum.cogs)}</td><td class="r">${tk(nb.sum.margin)}</td><td class="r">${tk(Math.round(nb.sum.weighted))}</td><td class="r">${tk(Math.round(nb.sum.fee))}</td><td class="r"><b>${tk(e.est)}</b></td></tr></tfoot></table></div>
+<p class="nb-sum">Net profit ${tk(a.net)} + expected ${tk(e.est)} = <b>Estimated net profit ${tk(a.estNet)}</b></p>` : '<p class="muted">No unfinished orders in this period — estimated net profit = net profit.</p>'}
+</section>
 <section class="card flush"><h2 class="pad">Products sold <small class="muted">delivered orders</small></h2>${products.length ? `<table><thead><tr><th>Product</th><th class="r">Units</th><th class="r">Sales</th><th class="r">Cost</th><th class="r">Profit</th></tr></thead><tbody>
 ${products.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.qty}</td><td class="r">${tk(x.sales)}</td><td class="r">${tk(x.cogs)}</td><td class="r ${x.sales - x.cogs < 0 ? 'error-text' : ''}">${tk(x.sales - x.cogs)}</td></tr>`).join('')}</tbody>
 <tfoot><tr><td><b>Total</b></td><td class="r">${products.reduce((t, x) => t + x.qty, 0)}</td><td class="r"><b>${tk(a.sales)}</b></td><td class="r"><b>${tk(a.cogs)}</b></td><td class="r"><b>${tk(a.sales - a.cogs)}</b></td></tr></tfoot></table>` : '<p class="muted pad">Nothing delivered in this period.</p>'}</section>
