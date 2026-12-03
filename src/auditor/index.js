@@ -379,6 +379,13 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
           evidence: [`${mate.name}: ${mate.old_value} → ${mate.new_value || '(no SKU)'}`, `${after.name}: ${sku0 || '(no SKU)'} → ${sku1}`],
           related: [{ pid: after.id, name: after.name, sku: sku1, skuv: { entered: sku1, usual: sku0, fix: sku0 } }, { pid: mate.product_id, name: mate.name, sku: mate.cur_sku, skuv: { entered: mate.new_value || '', usual: mate.old_value, fix: mate.old_value } }],
           fixes: [{ kind: 'product_sku', product_id: after.id, to: sku0 }, { kind: 'product_sku', product_id: mate.product_id, to: mate.old_value }], restore: [], suggest: `${after.name} ${sku0 || '(no SKU)'}, ${mate.name} ${mate.old_value}`, pairKey: [after.id, mate.product_id].sort().join('-') });
+      } else if (sku1 && !/^\d+$/.test(sku1)) { // SKU rule: numbers only
+        const digits = sku1.replace(/\D/g, '');
+        const free = digits.length >= 4 && !q('SELECT 1 FROM products WHERE sku = ? AND id != ?').get(digits, after.id || 0);
+        out.push({ ...baseS, category: 'wrong_sku', risk: 60, reason: `SKU ${sku1} has ${/[a-z]/i.test(sku1) ? 'letters' : 'spaces or symbols'} in it. SKUs must be numbers only.`,
+          evidence: [`Not a number: ${[...new Set(sku1.replace(/\d/g, '').split(''))].map((c) => (c === ' ' ? 'space' : `“${c}”`)).join(', ')}`],
+          related: relS(free ? { fix: digits } : before && /^\d+$/.test(sku0) ? { fix: sku0 } : {}), fixes: free ? [{ kind: 'product_sku', product_id: after.id, to: digits }] : [],
+          suggest: free ? `SKU ${digits}` : before && /^\d+$/.test(sku0) ? `Restore SKU ${sku0}` : 'Use the barcode number as the SKU' });
       } else if (before && sku0 && !sku1) {
         out.push({ ...baseS, category: 'wrong_sku', risk: 55, reason: `SKU ${sku0} was removed from ${after.name}. It can't be scanned at packing any more.`, evidence: ['Packing and barcode search need the SKU'], related: relS({ fix: sku0 }), fixes: restoreS, suggest: `SKU ${sku0}` });
       } else if (sku1) {
@@ -911,7 +918,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 <details class="aud-settings"><summary class="btn ghost sm">⚙ Alerts & scan</summary><div class="pop">
 <form method="post" action="/inventory/auditor/settings"><label class="chk"><input type="checkbox" name="sms_critical" value="1" ${s.smsCritical ? 'checked' : ''}> SMS owners about critical alerts</label>
 <label class="chk"><input type="checkbox" name="daily" value="1" ${s.daily ? 'checked' : ''}> Daily mistake report by SMS at <input type="time" name="daily_at" value="${esc(s.dailyAt)}"></label><button class="btn sm">Save</button><small class="muted">Uses the owner numbers in Settings → Alerts.</small></form>
-<form method="post" action="/inventory/auditor/scan"><button class="btn ghost sm" data-confirm="Check all purchases from the last 90 days? Old alerts already reviewed are not repeated.">Check past purchases (90 days)</button></form></div></details></section>
+<form method="post" action="/inventory/auditor/scan"><button class="btn ghost sm" data-confirm="Check all purchases from the last 90 days? Old alerts already reviewed are not repeated.">Check past purchases (90 days) and SKUs</button></form></div></details></section>
 <div class="tiles aud-tiles">
 ${tile('Values checked', checked, { status: 'all' }, '', 'entries in this period')}
 ${tile('Suspicious', all.length, { status: 'all', cat: '', risk: '' })}
@@ -946,7 +953,9 @@ ${main}`;
     const ids = q('SELECT id FROM purchases WHERE date >= ? ORDER BY date, id').all(since).map((r) => r.id);
     let n = 0;
     for (const id of ids) n += purchaseSaved(id, null, { quiet: true, scan: true }).length;
-    redirect(res, '/inventory/auditor', { type: n ? 'warn' : 'ok', text: `Checked ${ids.length} purchase${ids.length === 1 ? '' : 's'} — ${n ? `${n} new alert${n === 1 ? '' : 's'}` : 'nothing new found'}` });
+    const bad = q("SELECT id, name, sku FROM products WHERE deleted_at IS NULL AND sku IS NOT NULL AND sku != '' AND sku GLOB '*[^0-9]*'").all(); // SKUs that aren't numbers only
+    for (const p of bad) n += saveAll(analyzeIdentity({ ...p, sku: '' }, repo.getProduct(p.id), null).filter((a) => a.category === 'wrong_sku'), { user: null, entry_type: 'product_edit', ref_type: 'product', ref_id: p.id }, { quiet: true }).length;
+    redirect(res, '/inventory/auditor', { type: n ? 'warn' : 'ok', text: `Checked ${ids.length} purchase${ids.length === 1 ? '' : 's'} and ${bad.length} SKU${bad.length === 1 ? '' : 's'} with letters — ${n ? `${n} new alert${n === 1 ? '' : 's'}` : 'nothing new found'}` });
   }, { perm: 'admin' });
   onA('POST', '/inventory/auditor/precheck', async (req, res) => {
     let body = {};
