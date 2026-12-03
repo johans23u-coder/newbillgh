@@ -109,26 +109,13 @@ export function install(ctx) {
   hooks.stop.push(() => clearInterval(timer));
 
   // ------------------------------------------------------------ discount alerts
+  // One owner alert for every big discount: the "higher discount" check below (price changes + discount,
+  // counted from the inventory prices) uses the percentage and on/off switch from Settings → Owner alerts.
   const pending = new Set();
-  function discountCheck(orderId, user, edited) {
-    const c = cfg();
-    if (!c.discount || !c.owners.length || !ctx.smsReady()) return;
-    const o = repo.getOrder(orderId);
-    if (!o || !o.discount || !o.subtotal) return;
-    const p = (o.discount / o.subtotal) * 100;
-    if (p <= c.discountPct) return;
-    const key = `Discount alert sent: ${o.discount}`;
-    if (o.events.some((e) => e.kind === 'alert' && e.message === key)) return; // already alerted for this discount
-    repo.addEvent(o.id, 'alert', key, null);
-    const text = `${S().shop.name} discount alert: ${o.invoice_no} ${Math.round(p)}% off (${money(o.discount)} of ${money(o.subtotal)}). Customer ${o.customer_phone}.${user?.name ? ` By ${user.name}.` : ''}${edited ? ' (edited)' : ''}`;
-    const job = sendToOwners(text, 'owner_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
-    pending.add(job);
-  }
-  hooks.orderCreated.push((id, user) => discountCheck(id, user, false));
-  hooks.orderEdited.push((id, user) => discountCheck(id, user, true));
 
-  // ------------------------------------------------------------ higher discount bills (price cut + discount over 12%)
-  const CUT_PCT = 12;
+  // ------------------------------------------------------------ higher discount bills (price cut + discount over the Settings %)
+  const cutPct = () => cfg().discountPct; // Settings → Owner alerts → "more than X %"
+  ctx.discountLimit = cutPct;
   const bdt = (n) => money(n).replace('Tk', '৳'); // shown in the app; SMS keep Tk
   /** How far a bill is below the inventory prices (the product's price; the agents' discount price doesn't count as the base). */
   function priceCut(items, discount = 0) {
@@ -146,21 +133,21 @@ export function install(ctx) {
     const o = repo.getOrder(orderId);
     if (!o || o.status === 'cancelled') return;
     const c = priceCut(o.items, o.discount);
-    if (c.pct <= CUT_PCT) return;
+    if (c.pct <= cutPct()) return;
     const pct = Math.round(c.pct);
     const detail = [...c.lines, ...(o.discount ? [`discount ${money(o.discount)}`] : [])].join('; ');
     // 💸 auditor: a "Higher discount bill" for an admin to check
     ctx.auditor?.raise?.({ category: 'high_discount', feature: 'orders', dedupe: `hd|order|${o.id}|${c.charged}`, risk: pct >= 30 ? 85 : pct >= 20 ? 72 : 62, money: c.cut,
       reason: `${o.invoice_no}: sold ${pct}% below the inventory prices (${bdt(c.list)} → ${bdt(c.charged)}, ${bdt(c.cut)} less)${user?.name ? ` by ${user.name}` : ''}.`,
-      evidence: [...c.lines, ...(o.discount ? [`Discount ${bdt(o.discount)}`] : []), `Customer ${o.customer_phone}`, `Limit ${CUT_PCT}%`],
+      evidence: [...c.lines, ...(o.discount ? [`Discount ${bdt(o.discount)}`] : []), `Customer ${o.customer_phone}`, `Limit ${cutPct()}%`],
       records: [{ type: 'order', id: o.id, label: o.invoice_no, href: `/orders/${o.id}`, facts: [['Customer', o.customer_phone], ["Inventory price", bdt(c.list)], ['Billed', bdt(c.charged)], ['By', user?.name || o.created_by || '—']] }],
       suggest: 'Check the reason with the staff member' }, { user, entry_type: 'order_save' });
     // 📱 owners: SMS once per bill amount
     const key = `Higher discount alert sent: ${c.charged}`;
     if (o.events.some((e) => e.kind === 'alert' && e.message === key)) return;
-    if (!c.lines.length && o.events.some((e) => e.kind === 'alert' && e.message === `Discount alert sent: ${o.discount}`)) return; // owners already got the discount alert for this bill
+    if (!c.lines.length && o.events.some((e) => e.kind === 'alert' && e.message === `Discount alert sent: ${o.discount}`)) return; // owners already got the (old) discount alert for this bill
     const cfgNow = cfg();
-    if (!cfgNow.owners.length || !ctx.smsReady()) return;
+    if (!cfgNow.discount || !cfgNow.owners.length || !ctx.smsReady()) return;
     repo.addEvent(o.id, 'alert', key, null);
     const text = [`${S().shop.name} higher discount`, o.invoice_no, o.customer_phone, `${money(c.list)} to ${money(c.charged)}`, `by ${user?.name || o.created_by || '-'}`].join('\n');
     const job = sendToOwners(text, 'owner_high_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
@@ -172,7 +159,7 @@ export function install(ctx) {
   ctx.priceCutAlert = ({ text, finding, user }) => { // used by the agents' Create order
     if (finding) ctx.auditor?.raise?.(finding, { user, entry_type: 'agent_order' });
     const cfgNow = cfg();
-    if (!text || !cfgNow.owners.length || !ctx.smsReady()) return;
+    if (!text || !cfgNow.discount || !cfgNow.owners.length || !ctx.smsReady()) return;
     const job = sendToOwners(text.slice(0, 480), 'owner_high_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
     pending.add(job);
   };
@@ -193,9 +180,9 @@ ${!ctx.smsReady() ? '<p class="warn">SMS isn’t set up yet. <a href="/settings/
   <label>Mobile numbers <small class="muted">(one per line or comma separated)</small><textarea name="owner_numbers" rows="3" placeholder="01XXXXXXXXX">${esc(st.owner_numbers || '')}</textarea></label>
   ${c.owners.length ? `<p class="muted">${c.owners.length} valid: ${c.owners.join(', ')}</p>` : ''}
   <h2 class="mt">Big discount alert</h2>
-  ${sw('notify_discount', c.discount, '<b>Alert owners when an order’s discount is more than</b>')}
-  <label class="inline-form"><input type="number" name="notify_discount_pct" min="1" max="100" value="${c.discountPct}"> % of the product price</label>
-  <p class="muted">The SMS includes the invoice number, discount, customer number and who made the order. Sent once per order (again only if the discount changes).</p>
+  ${sw('notify_discount', c.discount, '<b>Alert owners when a bill is more than</b>')}
+  <label class="inline-form"><input type="number" name="notify_discount_pct" min="1" max="100" value="${c.discountPct}"> % below the inventory prices</label>
+  <p class="muted">Counts price changes and the discount together, from the inventory price (staff orders and agents’ Create order). The SMS has the invoice, customer number, price → billed amount and who made it. Sent once per bill amount. The bill also goes to the auditor as a Higher discount bill.</p>
 </section>
 <section class="card"><h2>Sales reports</h2>
   <div class="grid2"><label>Send at <input type="time" name="notify_time" value="${c.time}"></label>
