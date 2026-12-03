@@ -1190,3 +1190,11 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 /* invoice: big customer order number between the header line and Bill to */
 .inv-seq { text-align: center; font-size: 2.1em; font-weight: 800; line-height: 1; margin: 0 0 1.5mm; }
 .inv-seq small { font-size: .42em; font-weight: 600; }
+
+/* orders: 50 / 100 / 200 per page */
+.per-page { display: inline-flex; align-items: center; gap: 4px; font-size: .85rem; color: var(--muted); margin-left: auto; }
+.per-page a { padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: inherit; font-weight: 600; }
+.per-page a.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.per-page a:hover { text-decoration: none; border-color: var(--brand); }
+.pager-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.pager-row .pager { margin: 0; }
