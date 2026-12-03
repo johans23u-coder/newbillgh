@@ -312,11 +312,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     // No "All" tab: the list opens on Pending. A search, tag, source, date or special filter still looks through every status.
     else if (!f.status && !f.q && !f.cod && !f.tag && !f.source && !f.from && !f.to && !f.up) f.status = 'pending'; // (per page doesn't count as a filter)
+    syncSoon(); // courier statuses refresh in the background when the Orders page is opened (at most every 5 minutes)
     // Pending: one long page (every order, just scroll). Other tabs: 50 / 100 / 200 per page.
     const pageSize = f.status === 'pending' ? 5000 : Number(f.per) || 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
-    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(), notUploaded: repo.notUploadedCount(), prebookCount: repo.prebookCount(),
+    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(), notUploaded: repo.notUploadedCount(), prebookCount: repo.prebookCount(), returnCount: repo.pendingReturnCount(),
       statusTags: S().statusTags, allTags: repo.allTags(), panelUrl: S().panelUrl, smsReady: smsReady() }), { active: 'orders', wide: true });
   }, { perm: 'orders.list:view' });
 
@@ -1062,6 +1063,13 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       redirect(res, '/courier', { type: 'error', text: `Connection failed: ${e.message}` });
     }
   }, { perm: 'admin' });
+
+  let lastSync = 0; let syncing = false;
+  function syncSoon() {
+    if (syncing || !courier.configured || !sfConfig().pollMinutes || Date.now() - lastSync < 5 * 60e3) return; // auto-sync off → no background sync either
+    syncing = true; lastSync = Date.now();
+    pollAll(repo, courier, log).catch((e) => log.error(e)).finally(() => { syncing = false; });
+  }
 
   on('POST', '/courier/sync', async (req, res) => {
     try {

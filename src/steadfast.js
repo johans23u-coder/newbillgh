@@ -80,8 +80,8 @@ export function mapCourierStatus(s) {
     case 'hold':
     case 'exceptional': // lost / damaged / off the normal path — needs a look, like a hold
       return 'on_hold';
-    case 'pending':
-    case 'in_review':
+    case 'in_review': return null; // just booked, Steadfast hasn't accepted it yet → the order stays where it is
+    case 'pending': return 'shipped'; // with Steadfast → Shipped
     case 'delivered_approval_pending':
     case 'partial_delivered_approval_pending':
     case 'cancelled_approval_pending':
@@ -101,8 +101,13 @@ export function applyCourierStatus(repo, orderId, courierStatus, message, charge
   if (o?.return_received_at || o?.force_cancelled_at) return; // admin force-cancelled: courier can't reopen it
   const mapped = mapCourierStatus(courierStatus);
   // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
-  if (mapped === 'in_transit' && o.status === 'pending' && !o.packed_at) return; // uploaded pending orders stay pending until delivered / returned / on hold; packed ones follow the courier
-  if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });
+  if (!mapped) return;
+  // pending at Steadfast = Shipped; the rider's "approval pending" steps keep it in Shipped / In transit
+  if (mapped === 'in_transit' && ['shipped', 'in_transit'].includes(o.status)) return;
+  if (mapped === 'shipped' && ['in_transit', 'on_hold'].includes(o.status)) return; // already further along
+  const unscanned = o.status === 'pending' && !o.packed_at && ['shipped', 'in_transit'].includes(mapped);
+  repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });
+  if (unscanned) repo.flagUnscanned?.(orderId); // went to the courier without the packing scan → ⚠ not scanned
 }
 
 /** Push one order to Steadfast. */

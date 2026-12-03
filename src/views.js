@@ -292,7 +292,7 @@ function orderRow(o, ctx) {
 </tr>`;
 }
 
-export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0 }) {
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0, returnCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
   const perNav = f.status === 'pending' ? '<span class="per-page muted">All pending orders on one page</span>' : `<nav class="per-page" aria-label="Orders per page">Show ${['50', '100', '200'].map((n) => `<a href="/orders${qs({ ...f, per: n === '50' ? '' : n, page: '' })}" class="${(f.per || '50') === n ? 'on' : ''}">${n}</a>`).join('')} per page</nav>`;
@@ -308,7 +308,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
     ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
-<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
+<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}${k === 'pending_return' && returnCount ? ` <span class="tab-count rt" title="Parcels coming back — receive them when they arrive">${returnCount}</span>` : ''}</a>`).join('')}
   <a href="/orders${qs({ status: 'confirmed' })}" class="${f.status === 'confirmed' && !f.cod ? 'on' : ''}">Confirmed</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
   <a href="/orders${qs({ cod: 'duplicate' })}" class="tab-dup ${f.cod === 'duplicate' ? 'on' : ''}">Duplicates${dupCount ? ` <span class="dup-count">${dupCount}</span>` : ''}</a>

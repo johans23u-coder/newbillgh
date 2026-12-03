@@ -150,7 +150,9 @@ test('courier status mapping', () => {
   assert.equal(mapCourierStatus('cancelled'), 'pending_return', 'cancelled parcels wait for the physical return');
   assert.equal(mapCourierStatus('partial_delivered'), 'pending_return', 'undelivered part is coming back');
   assert.equal(mapCourierStatus('hold'), 'on_hold');
-  assert.equal(mapCourierStatus('in_review'), 'in_transit');
+  assert.equal(mapCourierStatus('in_review'), null, 'just booked: order stays where it is');
+  assert.equal(mapCourierStatus('pending'), 'shipped', 'with Steadfast → Shipped');
+  assert.equal(mapCourierStatus('delivered_approval_pending'), 'in_transit');
   assert.equal(mapCourierStatus('unknown'), null);
 });
 
@@ -285,7 +287,10 @@ describe('main app', () => {
 
     nextStatus = 'pending';
     await pollAll(app.repo, app.courier, quiet);
-    assert.equal(app.repo.getOrder(id).status, 'in_transit');
+    assert.equal(app.repo.getOrder(id).status, 'shipped');
+    nextStatus = 'delivered_approval_pending';
+    await pollAll(app.repo, app.courier, quiet);
+    assert.equal(app.repo.getOrder(id).status, 'shipped', 'rider steps keep it in Shipped');
 
     const hook = (body, token = 'hooktoken') => fetch(`${app.base}/webhooks/steadfast`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     assert.equal((await hook({ consignment_id: o.consignment_id, status: 'delivered' }, 'wrong')).status, 401);
@@ -482,6 +487,18 @@ describe('main app', () => {
     r = await send(JSON.stringify({ notification_type: 'payment_request', amount: 5000 }), { Authorization: 'Bearer hooktoken' });
     assert.equal(r.status, 200);
     assert.equal(mapCourierStatus('exceptional'), 'on_hold');
+    // cancelled at Steadfast → Pending return, with a count on the tab; receive all → Returned
+    const id2 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Courier Ret', customer_phone: '01766666622', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));
+    app.repo.setConsignment(id2, { consignment_id: '77002', tracking_code: 'CS2', courier_status: 'pending' });
+    applyCourierStatus(app.repo, id2, 'pending');
+    assert.equal(app.repo.getOrder(id2).status, 'shipped');
+    assert.equal(app.repo.getOrder(id2).ship_unscanned, 1, 'went out without the packing scan');
+    applyCourierStatus(app.repo, id2, 'cancelled');
+    assert.equal(app.repo.getOrder(id2).status, 'pending_return');
+    assert.match(await admin.text('/orders'), new RegExp(`Pending return <span class="tab-count rt"[^>]*>${app.repo.pendingReturnCount()}</span>`));
+    const it = app.repo.getOrder(id2).items[0];
+    assert.equal(app.repo.receiveReturn(id2, { [it.id]: 1 }), 'partial_delivered', 'part back → Partial');
+    assert.equal(app.repo.receiveReturn(id2, { [it.id]: 1 }), 'returned', 'all back → Returned');
   });
 
   test('orders search finds orders by product; Pending is one page', async () => {
@@ -566,7 +583,7 @@ describe('main app', () => {
     assert.ok(app.repo.getOrder(id).consignment_id);
     assert.equal(app.repo.getProduct(p.id).stock, 0, 'pending holds no stock');
     applyCourierStatus(app.repo, id, 'in_review');
-    assert.equal(app.repo.getOrder(id).status, 'pending', 'courier updates keep it pending');
+    assert.equal(app.repo.getOrder(id).status, 'pending', 'in review keeps it pending');
     applyCourierStatus(app.repo, id, 'delivered');
     assert.equal(app.repo.getOrder(id).status, 'delivered');
     assert.equal(app.repo.getProduct(p.id).stock, -2, 'stock taken on delivery');
@@ -808,7 +825,10 @@ describe('main app', () => {
     // b: the courier moves it
     app.repo.setConsignment(b, { consignment_id: 'PK-1', tracking_code: 'T1', courier_status: 'in_review' });
     applyCourierStatus(app.repo, b, 'in_review');
-    assert.equal(app.repo.getOrder(b).status, 'in_transit');
+    assert.equal(app.repo.getOrder(b).status, 'pending', 'in review: stays Packed');
+    applyCourierStatus(app.repo, b, 'pending');
+    assert.equal(app.repo.getOrder(b).status, 'shipped', 'pending at Steadfast → Shipped');
+    assert.equal(app.repo.getOrder(b).ship_unscanned, null, 'it was packed');
     assert.ok(ids('with_courier').includes(b));
     // an order not scanned at packing can be shipped by hand → ⚠ not scanned
     const c = await mk('01766666683');

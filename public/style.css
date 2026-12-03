@@ -1300,3 +1300,5 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .keep-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; max-height: 40vh; overflow: auto; }
 .keep-list li { background: #fdecea; border-radius: 8px; padding: 6px 10px; display: flex; gap: 8px; align-items: center; }
 .keep-list li button { margin-left: auto; }
+.tab-count { display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 99px; font-size: .72rem; font-weight: 800; line-height: 18px; text-align: center; color: #fff; background: var(--danger, #c62828); vertical-align: 1px; animation: tc-pop .4s cubic-bezier(.3,1.6,.5,1) both; }
+@keyframes tc-pop { from { transform: scale(.4); opacity: 0; } }
