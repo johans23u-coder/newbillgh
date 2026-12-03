@@ -390,6 +390,21 @@ describe('inventory auditor agent', () => {
     assert.notEqual((await staff.get('/inventory/auditor?view=suppliers')).status, 200);
   });
 
+  test('🔔 bell: alerts counted in the top bar, listed in /notifications, numbers on the tabs; staff see none', async () => {
+    const n = await (await admin.get('/notifications')).json();
+    const g = n.groups.find((x) => x.key === 'auditor');
+    assert.ok(g && g.count > 0 && g.items.length > 0); assert.equal(n.count, n.groups.reduce((t, x) => t + x.count, 0));
+    const h = await admin.text('/products');
+    assert.match(h, /data-bell aria-label="Notifications: \d+"/);
+    assert.match(h, /href="\/inventory\/auditor"[^>]*>🛡 Auditor<span class="tab-badge lv-\w+">\d+<\/span>/);
+    const a = await admin.text('/inventory/auditor');
+    assert.match(a, />Alerts<span class="tab-badge lv-\w+">\d+<\/span>/);
+    await admin.post('/users', { name: 'Staff B', username: 'staffbell', password: 'staff-pass', role: 'staff' });
+    const staff = browser(app.base); await staff.login('staffbell', 'staff-pass');
+    const sn = await (await staff.get('/notifications')).json();
+    assert.ok(!sn.groups.some((x) => x.key === 'auditor'));
+  });
+
   test('daily mistake report goes to owners once', async () => {
     await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
     await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0' });
