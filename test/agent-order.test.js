@@ -130,10 +130,13 @@ describe('📣 stock news pops up full screen for agents', () => {
     await admin.post(`/inventory/agent/${P}/stockout`, { out: '1' });
     await admin.post(`/inventory/agent/${Q}/stockout`, { out: '1' });
     n = await news(); assert.deepEqual(n.map((x) => x.n), ['Neem Soap', 'Aloe Cream']);
+    const live = await (await agent.get('/prices/news')).json(); // news that arrives after the page was opened
+    assert.deepEqual(live.news.map((x) => x.n), ['Neem Soap', 'Aloe Cream']);
     // a new agent doesn't get old news
     await admin.post('/inventory/agent/users', { name: 'Nila', username: 'nila', password: 'agentpass1' });
     const nila = browser(app.base); await nila.post('/prices/login', { username: 'nila', password: 'agentpass1' });
-    assert.ok(!(await nila.text('/prices')).includes('nw-data'));
+    const nn = (await nila.text('/prices')).match(/<script type="application\/json" id="nw-data">([^<]*)<\/script>/);
+    assert.deepEqual(nn ? JSON.parse(nn[1]) : [], []);
     // billing staff looking at the price list don't get the screens
     assert.ok(!(await admin.text('/prices')).includes('nw-data'));
   });
