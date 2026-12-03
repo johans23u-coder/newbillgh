@@ -1499,6 +1499,12 @@ export function createRepo(db, opts) {
       return q(`SELECT id, consignment_id FROM orders WHERE consignment_id IS NOT NULL AND consignment_id != '' AND force_cancelled_at IS NULL AND return_received_at IS NULL
         AND status IN ('pending','confirmed','shipped','in_transit','on_hold','pending_return') ORDER BY COALESCE(courier_checked_at, '') ASC, id ASC LIMIT ?`).all(limit);
     },
+    /** Pending orders packed before "packing takes stock" existed: take their stock now (runs at start, does nothing when none). */
+    takeStockForPacked() {
+      const list = q("SELECT id FROM orders WHERE status = 'pending' AND packed_at IS NOT NULL AND stock_held = 0").all();
+      for (const o of list) tx(db, () => takeOnPack(o.id, { name: 'system' }));
+      return list.length;
+    },
     pendingReturnCount() { return q("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending_return'").get().n; },
     flagUnscanned(id) { q('UPDATE orders SET ship_unscanned = 1 WHERE id = ?').run(id); },
     markCourierChecked(id) { q("UPDATE orders SET courier_checked_at = datetime('now') WHERE id = ?").run(id); },
@@ -1668,6 +1674,7 @@ export function createRepo(db, opts) {
       return k || null;
     },
   };
+  repo.takeStockForPacked();
   return repo;
 }
 

@@ -487,6 +487,15 @@ describe('main app', () => {
     r = await send(JSON.stringify({ notification_type: 'payment_request', amount: 5000 }), { Authorization: 'Bearer hooktoken' });
     assert.equal(r.status, 200);
     assert.equal(mapCourierStatus('exceptional'), 'on_hold');
+    // pending orders packed before "packing takes stock": stock is taken at start
+    const old = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Old Packed', customer_phone: '01766666623', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    app.ctx.db.prepare("UPDATE orders SET packed_at = datetime('now'), packed_method = 'bulk' WHERE id = ?").run(old);
+    const s1 = app.repo.getProduct(p.id).stock;
+    assert.equal(app.repo.takeStockForPacked(), 1);
+    assert.equal(app.repo.getProduct(p.id).stock, s1 - 1);
+    assert.equal(app.repo.getOrder(old).stock_held, 1);
+    assert.equal(app.repo.takeStockForPacked(), 0, 'only once');
+    app.repo.setStatus(old, 'cancelled');
     // cancelled at Steadfast → Pending return, with a count on the tab; receive all → Returned
     const id2 = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Courier Ret', customer_phone: '01766666622', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));
     app.repo.setConsignment(id2, { consignment_id: '77002', tracking_code: 'CS2', courier_status: 'pending' });
@@ -547,7 +556,7 @@ describe('main app', () => {
     assert.match(html, /row-prebook/);
     assert.match(html, /Ask customer: dispatch tomorrow, sure\?/);
     assert.match(html, /Ask customer: you want to receive on/);
-    assert.match(html, />Confirmed<\/a>/);
+    assert.doesNotMatch(html, />Confirmed<\/a>/, 'Confirmed tab removed');
     assert.doesNotMatch(html, />To pack</);
     assert.match(await (await admin.get('/orders?status=prebook')).text(), /comes to Pending on/);
     // 50 / 100 / 200 per page
