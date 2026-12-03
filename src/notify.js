@@ -130,14 +130,14 @@ export function install(ctx) {
   // ------------------------------------------------------------ higher discount bills (price cut + discount over 12%)
   const CUT_PCT = 12;
   const bdt = (n) => money(n).replace('Tk', '৳'); // shown in the app; SMS keep Tk
-  /** How far a bill is below the usual prices (agents' discount price when switched on, else the price). */
+  /** How far a bill is below the inventory prices (the product's price; the agents' discount price doesn't count as the base). */
   function priceCut(items, discount = 0) {
     let list = 0; let charged = 0; const lines = [];
     for (const it of items) {
       const p = it.product_id ? repo.getProduct(it.product_id) : null;
-      const usual = p ? repo.listPrice(p) : it.price;
+      const usual = p ? p.price : it.price; // inventory price — not the agents' discount price
       list += usual * it.qty; charged += it.price * it.qty;
-      if (it.price < usual) lines.push(`${it.name} ${it.qty}x${money(it.price)} (usual ${money(usual)})`);
+      if (it.price < usual) lines.push(`${it.name} ${it.qty}x${money(it.price)} (price ${money(usual)})`);
     }
     charged -= discount;
     return { list, charged, cut: list - charged, pct: list > 0 ? ((list - charged) / list) * 100 : 0, lines };
@@ -151,9 +151,9 @@ export function install(ctx) {
     const detail = [...c.lines, ...(o.discount ? [`discount ${money(o.discount)}`] : [])].join('; ');
     // 💸 auditor: a "Higher discount bill" for an admin to check
     ctx.auditor?.raise?.({ category: 'high_discount', feature: 'orders', dedupe: `hd|order|${o.id}|${c.charged}`, risk: pct >= 30 ? 85 : pct >= 20 ? 72 : 62, money: c.cut,
-      reason: `${o.invoice_no}: sold ${pct}% below the usual prices (${bdt(c.list)} → ${bdt(c.charged)}, ${bdt(c.cut)} less)${user?.name ? ` by ${user.name}` : ''}.`,
+      reason: `${o.invoice_no}: sold ${pct}% below the inventory prices (${bdt(c.list)} → ${bdt(c.charged)}, ${bdt(c.cut)} less)${user?.name ? ` by ${user.name}` : ''}.`,
       evidence: [...c.lines, ...(o.discount ? [`Discount ${bdt(o.discount)}`] : []), `Customer ${o.customer_phone}`, `Limit ${CUT_PCT}%`],
-      records: [{ type: 'order', id: o.id, label: o.invoice_no, href: `/orders/${o.id}`, facts: [['Customer', o.customer_phone], ['Usual', bdt(c.list)], ['Billed', bdt(c.charged)], ['By', user?.name || o.created_by || '—']] }],
+      records: [{ type: 'order', id: o.id, label: o.invoice_no, href: `/orders/${o.id}`, facts: [['Customer', o.customer_phone], ["Inventory price", bdt(c.list)], ['Billed', bdt(c.charged)], ['By', user?.name || o.created_by || '—']] }],
       suggest: 'Check the reason with the staff member' }, { user, entry_type: 'order_save' });
     // 📱 owners: SMS once per bill amount
     const key = `Higher discount alert sent: ${c.charged}`;

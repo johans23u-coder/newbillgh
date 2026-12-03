@@ -43,15 +43,29 @@ describe('order prices and higher discount bills', () => {
     o = app.repo.getOrder(id);
     await settle();
     assert.equal(mock.sms.length, n + 1);
-    assert.match(mock.sms.at(-1).message, new RegExp(`higher discount: ${o.invoice_no} 20% below price \\(Tk2,500 -> Tk2,000\\)\\. Customer 01799000111\\. Snail Cream 2xTk800 \\(usual Tk1,000\\); discount Tk100\\. By Admin\\.`));
+    assert.match(mock.sms.at(-1).message, new RegExp(`higher discount: ${o.invoice_no} 20% below price \\(Tk2,500 -> Tk2,000\\)\\. Customer 01799000111\\. Snail Cream 2xTk800 \\(price Tk1,000\\); discount Tk100\\. By Admin\\.`));
     const a = app.ctx.db.prepare("SELECT * FROM inv_alerts WHERE category = 'high_discount' ORDER BY id DESC").get();
-    assert.match(a.reason, /sold 20% below the usual prices \(৳2,500 → ৳2,000, ৳500 less\) by Admin/);
+    assert.match(a.reason, /sold 20% below the inventory prices \(৳2,500 → ৳2,000, ৳500 less\) by Admin/);
     assert.match(await admin.text('/inventory/auditor?view=discount'), /Higher Discount Bill|sold 20% below/);
     // saving again without changes: no second SMS
     const f = new URLSearchParams({ customer_name: o.customer_name, customer_phone: o.customer_phone, customer_address: o.customer_address, discount: '100', delivery_charge: String(o.delivery_charge) });
     for (const it of o.items) { f.append('product_id', it.product_id); f.append('qty', it.qty); f.append('price', it.price); }
     await admin.post(`/orders/${id}/edit`, f); await settle();
     assert.equal(mock.sms.length, n + 1);
+  });
+
+  test('12% is counted from the inventory price, not the agents’ discount price', async () => {
+    app.ctx.db.prepare('UPDATE products SET discount_price = 900 WHERE id = ?').run(P); // 10% off for agents
+    app.repo.setSettings({ agent_discount_on: '1' });
+    const n = mock.sms.length;
+    idFrom(await order([[P, 1, 900]])); await settle();
+    assert.equal(mock.sms.length, n, 'the discount price itself is 10% below: no alert');
+    const id = idFrom(await order([[P, 1, 850]])); await settle(); // 15% below ৳1,000 (only 5.6% below ৳900)
+    assert.equal(mock.sms.length, n + 1);
+    assert.match(mock.sms.at(-1).message, new RegExp(`${app.repo.getOrder(id).invoice_no} 15% below price \\(Tk1,000 -> Tk850\\)`));
+    app.repo.setSettings({ agent_discount_on: '0' });
+    // staff don't see anything about owners being alerted
+    assert.ok(!(await (await admin.get('/public/app.js')).text()).includes('owner will be alerted'));
   });
 
   test('agents can change the price in Create order; more than 12% below → alert + SMS once', async () => {
@@ -63,7 +77,7 @@ describe('order prices and higher discount bills', () => {
     assert.equal(d.total, 860, '2 × 400 + 60');
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(mock.sms.length, n + 1);
-    assert.match(mock.sms.at(-1).message, /higher discount: agent order #\d+ 20% below price \(Tk1,000 -> Tk800\)\. Customer 01788000222\. Sun Gel 2xTk400 \(usual Tk500\)\. By Mim\./);
+    assert.match(mock.sms.at(-1).message, /higher discount: agent order #\d+ 20% below price \(Tk1,000 -> Tk800\)\. Customer 01788000222\. Sun Gel 2xTk400 \(price Tk500\)\. By Mim\./);
     d = await (await send({ key: 'obpricekey01', items: [{ id: Q, qty: 2, price: 400 }], cust: '01788000222 Tuli', zone: 'inside', dc: 60 })).json();
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(mock.sms.length, n + 1, 'copied again: no second SMS');

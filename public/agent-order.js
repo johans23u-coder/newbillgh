@@ -46,7 +46,7 @@
 
   function renderCart() {
     cartEl.innerHTML = st.items.map((i) => { const p = byId.get(i.id); const pr = priceOf(i); const cut = p.p ? Math.round(((p.p - pr) / p.p) * 100) : 0; return `<li data-id="${p.id}"><div class="nm">${p.nh || esc(p.n)}${p.h ? ` <span class="ag-hl">${esc(p.h)}</span>` : ''}
-      <label class="ob-pr">৳ <input type="number" inputmode="numeric" min="0" step="1" value="${pr}" data-price aria-label="Price of ${esc(p.n)}"> each</label><small class="${cut > 12 ? 'ob-cut over' : cut > 0 ? 'ob-cut' : ''}">${cut > 0 ? `${cut}% less than ${tk(p.p)}` : cut < 0 ? `more than ${tk(p.p)}` : (p.p < p.r ? `was ${tk(p.r)}` : '')}</small></div>
+      <label class="ob-pr">৳ <input type="number" inputmode="numeric" min="0" step="1" value="${pr}" data-price aria-label="Price of ${esc(p.n)}"> each</label><small class="${cut > 0 ? 'ob-cut' : ''}">${cut > 0 ? `${cut}% less than ${tk(p.p)}` : cut < 0 ? `more than ${tk(p.p)}` : (p.p < p.r ? `was ${tk(p.r)}` : '')}</small></div>
       <div class="ob-q"><button type="button" data-d="-1" aria-label="One less">−</button><input type="number" inputmode="numeric" min="0" value="${i.qty}" aria-label="Quantity of ${esc(p.n)}"><button type="button" data-d="1" aria-label="One more">+</button></div>
       <div class="lt">${tk(pr * i.qty)}</div></li>`; }).join('');
     $('ob-cart-empty').hidden = st.items.length > 0;
