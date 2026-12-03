@@ -1262,3 +1262,56 @@ document.addEventListener('change', (e) => {
   });
   window.addEventListener('pageshow', () => document.body.classList.remove('leaving'));
 })();
+
+// ---------- 🔔 notification bell (same code in Garnish Hunt and Avenik) ----------
+(() => {
+  const btn = document.querySelector('[data-bell]');
+  if (!btn) return;
+  const pop = document.querySelector('[data-bell-pop]');
+  const badge = btn.querySelector('[data-bell-n]');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let last = Number(badge.textContent.replace('+', '')) || 0;
+  const setCount = (n, level) => {
+    badge.hidden = !n; badge.textContent = n > 99 ? '99+' : String(n);
+    btn.className = `bell ${n ? `has lv-${level || 'info'}` : ''}`;
+    btn.setAttribute('aria-label', `Notifications${n ? `: ${n}` : ''}`);
+  };
+  const render = (d) => {
+    if (!d.groups.length) { pop.innerHTML = '<p class="bell-empty">✅ Nothing to check right now.</p>'; return; }
+    pop.innerHTML = `<div class="bell-head"><b>${d.count} to check</b></div>${d.groups.map((g) => `<section class="bell-g lv-${esc(g.level)}">
+      <a class="bell-gt" href="${esc(g.href)}"><span>${esc(g.icon || '•')} ${esc(g.title)}</span><b>${g.count}</b></a>
+      ${(g.items || []).map((i) => `<a class="bell-i lv-${esc(i.level)}" href="${esc(i.href)}"><i></i><span>${esc(i.text)}</span></a>`).join('')}
+      ${g.count > (g.items || []).length ? `<a class="bell-more" href="${esc(g.href)}">See all ${g.count}</a>` : ''}</section>`).join('')}`;
+  };
+  const load = async () => {
+    try {
+      const r = await fetch('/notifications', { headers: { Accept: 'application/json' } });
+      if (!r.ok) return null;
+      const d = await r.json();
+      setCount(d.count, d.level);
+      return d;
+    } catch { return null; }
+  };
+  const toast = (text) => {
+    const t = document.createElement('a'); t.className = 'bell-toast'; t.href = '#'; t.textContent = text;
+    t.addEventListener('click', (e) => { e.preventDefault(); t.remove(); open(); });
+    document.body.append(t); requestAnimationFrame(() => t.classList.add('show'));
+    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 6000);
+  };
+  const open = async () => {
+    pop.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    const d = await load(); if (d) { render(d); last = d.count; }
+  };
+  const close = () => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  btn.addEventListener('click', (e) => { e.stopPropagation(); if (pop.hidden) open(); else close(); });
+  document.addEventListener('click', (e) => { if (!pop.hidden && !e.target.closest('.bell-wrap')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { close(); btn.focus(); } });
+  // check every minute; pop up a note when new alerts arrive
+  setInterval(async () => {
+    if (document.hidden) return;
+    const d = await load(); if (!d) return;
+    if (d.count > last) { btn.classList.add('ring'); setTimeout(() => btn.classList.remove('ring'), 1200); toast(`🔔 ${d.count - last} new alert${d.count - last === 1 ? '' : 's'} to check`); }
+    if (!pop.hidden) render(d);
+    last = d.count;
+  }, 60e3);
+})();

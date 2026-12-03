@@ -1016,6 +1016,15 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const c = pendingCounts(); if (!c.n) return '';
     return `<a class="aud-banner ${c.crit ? 'crit' : ''}" href="/inventory/auditor">🛡 <b>Inventory auditor: ${c.n} alert${c.n === 1 ? '' : 's'} waiting for review</b>${c.crit ? ` · ${c.crit} critical` : ''} <span>Review</span></a>`;
   };
+  // 🔔 bell in the top bar (when the app has one): alerts waiting for review, most serious first
+  if (Array.isArray(ctx.notifications)) ctx.notifications.push((user) => {
+    if (!enabled() || !isAdmin(user)) return null;
+    try { skuSweep(); } catch (e) { log.error(e); }
+    const c = pendingCounts(); if (!c.n) return null;
+    const top = q("SELECT id, reason, risk FROM inv_alerts WHERE status = 'pending' ORDER BY risk DESC, id DESC LIMIT 8").all();
+    return { key: 'auditor', title: 'Inventory auditor', icon: '🛡', count: c.n, level: riskLevel(top[0]?.risk ?? 0), href: '/inventory/auditor', tab: '/inventory/auditor',
+      items: top.map((a) => ({ text: a.reason.length > 140 ? `${a.reason.slice(0, 137)}…` : a.reason, href: `/inventory/auditor?status=open#a${a.id}`, level: riskLevel(a.risk) })) };
+  });
   ctx.auditorAlertLine = (user) => {
     if (!enabled() || !isAdmin(user)) return null;
     try { skuSweep(); } catch (e) { log.error(e); }
@@ -1221,6 +1230,10 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       main = list.length ? `<div class="aud-list">${list.map(alertCard).join('')}</div>`
         : `<section class="card empty"><p>${f.status === 'open' ? '✅ No alerts waiting for review. Every entry checked so far looks normal.' : 'No alerts match these filters.'}</p></section>`;
     }
+    const pc = q("SELECT COUNT(*) AS n, COALESCE(MAX(risk), 0) AS top, COALESCE(SUM(risk >= 50), 0) AS serious FROM inv_alerts WHERE status = 'pending'").get();
+    const todayN = q("SELECT COUNT(*) AS n FROM inv_alerts WHERE date(created_at, ?) = ?").get(tz, daysAgo(0)).n;
+    let ups = 0; try { ups = supplierPrices({ from: daysAgo(6), to: daysAgo(0) }).increases.length; } catch { /* none */ }
+    const subBadge = { alerts: pc.n ? { n: pc.n, level: riskLevel(pc.top) } : null, health: pc.serious ? { n: pc.serious, level: pc.top >= 80 ? 'critical' : 'high' } : null, report: todayN ? { n: todayN, level: 'info' } : null, suppliers: ups ? { n: ups, level: 'warning' } : null };
     const body = `${V.inventoryTabs('auditor')}
 <section class="card aud-head"><div><h2>🛡 Inventory auditor</h2><p class="muted">Checks every purchase, cost or price edit and stock adjustment as it is saved. It flags numbers that look mistyped — extra zeros, swapped values, costs far from what you usually pay — and never changes anything until you approve.</p></div>
 <details class="aud-settings"><summary class="btn ghost sm">⚙ Alerts & scan</summary><div class="pop">
@@ -1240,7 +1253,7 @@ ${tile('Resolved', cnt((a) => a.status !== 'pending'), { status: 'resolved' }, '
 ${tile('Pending', cnt((a) => a.status === 'pending'), { status: 'open' }, cnt((a) => a.status === 'pending') ? 'hot' : '')}
 ${tile('Money at risk', money(all.filter((a) => a.status === 'pending').reduce((t, a) => t + a.money, 0)), { status: 'open' }, '', 'open alerts')}
 </div>
-<nav class="tabs sub">${[['alerts', 'Alerts'], ['health', 'Data check report'], ['staff', 'Staff'], ['suppliers', 'Supplier prices'], ['log', 'Audit log'], ['report', 'Daily report']].map(([k, t]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
+<nav class="tabs sub">${[['alerts', 'Alerts', subBadge.alerts], ['health', 'Data check report', subBadge.health], ['staff', 'Staff'], ['suppliers', 'Supplier prices', subBadge.suppliers], ['log', 'Audit log'], ['report', 'Daily report', subBadge.report]].map(([k, t, n]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}${n ? `<span class="tab-badge lv-${n.level}">${n.n}</span>` : ''}</a>`).join('')}</nav>
 ${['report', 'health'].includes(f.view) ? '' : `<form method="get" class="filters aud-filters"><input type="hidden" name="view" value="${esc(f.view)}">
 <label>From <input type="date" name="from" value="${esc(f.from)}" data-autosubmit></label><label>To <input type="date" name="to" value="${esc(f.to)}" data-autosubmit></label>
 ${f.view === 'suppliers' ? '' : sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}

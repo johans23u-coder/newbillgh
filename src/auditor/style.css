@@ -49,3 +49,5 @@
 .aud-score b { font-size: 2rem; line-height: 1; } .aud-score span { font-size: .72rem; color: var(--muted); }
 .aud-score.good, .aud-pill.good { color: var(--ok); } .aud-score.ok, .aud-pill.ok { color: #b07a00; } .aud-score.bad, .aud-pill.bad { color: var(--danger); }
 .aud-pill { font-weight: 700; } .aud-tops { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; } .aud-tops h3 { margin-top: 0; }
+.tabs a .tab-badge, .tab-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 6px; border-radius: 99px; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; background: #e8eef5; color: #3e5268; vertical-align: 1px; }
+.tab-badge.lv-critical { background: #c62828; color: #fff; } .tab-badge.lv-high { background: #e8762c; color: #fff; } .tab-badge.lv-warning { background: #f2c14e; color: #4a3600; }

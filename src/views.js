@@ -41,7 +41,13 @@ const ago = (d) => {
 const waLink = (phone) => `https://wa.me/88${esc(phone)}`;
 
 // ---------------------------------------------------------------- layout
-export function layout({ title, body, shop, user, flash, active = '', bare = false, wide = false, allow = null, tasks = [] }) {
+/** 🔔 Notification bell: number of alerts; the list opens on click (public/app.js loads /notifications). */
+export const bellButton = (bell) => (bell ? `<div class="bell-wrap"><button type="button" class="bell ${bell.count ? `has lv-${esc(bell.level || 'info')}` : ''}" data-bell aria-label="Notifications${bell.count ? `: ${bell.count}` : ''}" aria-expanded="false">
+  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z"/></svg>
+  <span class="bell-n" data-bell-n ${bell.count ? '' : 'hidden'}>${bell.count > 99 ? '99+' : bell.count}</span></button>
+  <div class="bell-pop" data-bell-pop hidden role="dialog" aria-label="Notifications"><p class="muted">Loading…</p></div></div>` : '');
+
+export function layout({ title, body, shop, user, flash, active = '', bare = false, wide = false, allow = null, tasks = [], bell = null }) {
   const link = (href, text, key, perm) => ((allow ? allow(href) : !perm || can(user, perm))
     ? `<a href="${href}" class="${active === key ? 'on' : ''}">${text}</a>` : '');
   // a menu section links to the first of its pages this user may open
@@ -77,6 +83,7 @@ ${user && !bare ? `<header class="top">
     <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
+  ${bellButton(bell)}
 </header>
 ${tasks.length && active !== 'tasks' ? `<div class="task-bar" role="region" aria-label="Your tasks"><a href="/tasks" class="tb-label">📋 ${tasks.length} task${tasks.length === 1 ? '' : 's'}</a>
   <div class="tb-roll" data-roll>${tasks.map((t, i) => `<a href="/tasks#task-${t.id}" class="tb-item ${i === 0 ? 'on' : ''} ${t.late ? 'late' : ''}">${esc(t.text)}${t.due ? ` <small>⏰ ${esc(t.due)}</small>` : ''}</a>`).join('')}</div>

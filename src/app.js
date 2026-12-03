@@ -20,6 +20,7 @@ import * as agentlink from './agentlink.js';
 import * as tasks from './tasks.js';
 import * as checker from './checker.js';
 import * as auditor from './auditor/index.js';
+import * as notifications from './notifications.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -191,7 +192,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const page = (req, res, title, body, { status = 200, active = '', wide = false } = {}) => {
     const headers = { 'Cache-Control': 'no-store' };
     if (req.flash) headers['Set-Cookie'] = cookie('flash', '', 0);
-    send(res, status, V.layout({ title, body: hideForbidden(req.user, body), shop: S().shop, user: req.user, flash: req.flash, active, wide, allow: (href) => canOpen(req.user, href), tasks: req.user && ctx.myTasks ? ctx.myTasks(req.user) : [] }), headers);
+    const shown = hideForbidden(req.user, body);
+    send(res, status, V.layout({ title, body: req.user && ctx.tabBadges ? ctx.tabBadges(req.user, shown) : shown, shop: S().shop, user: req.user, flash: req.flash, active, wide, allow: (href) => canOpen(req.user, href), tasks: req.user && ctx.myTasks ? ctx.myTasks(req.user) : [], bell: req.user && ctx.bell ? ctx.bell(req.user) : null }), headers);
   };
   const barePage = (res, title, body, status = 200) => send(res, status, V.layout({ title, body, shop: S().shop, bare: true }), { 'Cache-Control': 'no-store' });
   const back = (req, fallback) => {
@@ -1089,7 +1091,15 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     return photoHashes.get(url);
   };
-  for (const m of [inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor]) m.install(ctx);
+  ctx.notifications = []; // 🔔 bell providers (auditor, checker, …)
+  for (const m of [notifications, inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor]) m.install(ctx);
+  // 🔔 your open tasks are in the bell too
+  ctx.notifications.push((user) => {
+    const t = ctx.myTasks ? ctx.myTasks(user) : [];
+    if (!t.length) return null;
+    return { key: 'tasks', title: 'Your tasks', icon: '📋', count: t.length, level: t.some((x) => x.late) ? 'high' : 'info', href: '/tasks',
+      items: t.slice(0, 6).map((x) => ({ text: `${x.text}${x.due ? ` · ⏰ ${x.due}` : ''}`, href: `/tasks#task-${x.id}`, level: x.late ? 'high' : 'info' })) };
+  });
 
   // ================================================================ request handling
   async function handle(req, res) {

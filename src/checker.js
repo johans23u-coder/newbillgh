@@ -96,6 +96,16 @@ export function install(ctx) {
   }
   const allowed = (u) => can(u, 'inventory.products:view') && can(u, 'products'); // needs to see costs
   ctx.checker = { run };
+  // 🔔 bell: checker findings (cached for a minute — the full check reads every product)
+  let bellCache = { at: 0, list: [] };
+  if (Array.isArray(ctx.notifications)) ctx.notifications.push((user) => {
+    if (!allowed(user)) return null;
+    if (Date.now() - bellCache.at > 60e3) bellCache = { at: Date.now(), list: run() };
+    const list = bellCache.list; if (!list.length) return null;
+    const lv = { high: 'high', medium: 'warning', low: 'info' };
+    return { key: 'checker', title: 'Stock & cost checker', icon: '🤖', count: list.length, level: lv[list[0].level] || 'info', href: '/inventory/checker', tab: '/inventory/checker',
+      items: list.slice(0, 6).map((f) => ({ text: `${f.product.name}: ${f.title}`, href: '/inventory/checker', level: lv[f.level] || 'info' })) };
+  });
   ctx.checkerBanner = (user) => {
     if (!allowed(user)) return '';
     const f = run(); if (!f.length) return '';
