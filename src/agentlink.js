@@ -5,6 +5,7 @@
 import { newToken, hashPassword, verifyPassword, sha256 } from './auth.js';
 import { esc, inventoryTabs } from './views.js';
 import { normalizePhone } from './db.js';
+import { sizeColors, markSizes } from './sizes.js';
 
 const tk = (n) => `৳${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 const SESSION_DAYS = 400; // browsers cap cookies at ~400 days; renewed on every visit, so agents never have to sign in again
@@ -236,6 +237,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const pages = Math.max(1, Math.ceil(list.length / per));
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
     const rows = list.slice((pg - 1) * per, pg * per);
+    const sizeCol = sizeColors(search ? repo.listProducts({ sort: 'name_asc' }) : all); // colours compare with every product, not just this page
     const link = (o) => {
       const u = new URLSearchParams();
       for (const [k, v] of Object.entries({ q: search, filter, per: per === 20 ? '' : per, ...o })) if (v !== '' && v !== undefined && v !== null) u.set(k, v);
@@ -252,7 +254,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
       const v = agentView(p, dOn);
       return `<tr class="${p.stock_out ? 'row-so' : ''}" data-pid="${p.id}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
-    <div class="pinfo"><b class="pname">${esc(p.name)}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}${p.agent_checked_at ? '' : ' · <span class="pill new">New</span>'}</span>
+    <div class="pinfo"><b class="pname">${markSizes(p.name, esc, sizeCol.get(p.id))}</b><span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code> · ` : ''}stock ${p.stock}${p.agent_checked_at ? '' : ' · <span class="pill new">New</span>'}</span>
     ${!p.agent_checked_at && editable ? `<form method="post" action="/inventory/agent/${p.id}/checked" class="inline"><button class="chk-btn" title="Checked — remove from New added">✓ Checked</button></form>` : ''}</div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/discount" class="disc-form"><input name="discount_price" type="number" min="1" value="${esc(p.discount_price ?? '')}" placeholder="—" aria-label="Discount price for ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (hasDisc ? tk(p.discount_price) : '—')}</td>
@@ -560,6 +562,7 @@ ${rows.map((o) => `<tr><td>${o.id}<br><small class="muted">${esc(when(o.created_
       lots: (repo.batches?.(p.id) || []).filter((b) => b.qty > 0 && (b.lot_no || b.expiry)),
     }));
     const avail = products.filter((p) => !p.out).length;
+    const sizeCol = sizeColors(products);
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
 <form class="ag-risk" id="ag-risk" autocomplete="off">
@@ -575,21 +578,21 @@ ${rows.map((o) => `<tr><td>${o.id}<br><small class="muted">${esc(when(o.created_
 <ul class="ag-list" id="ag-list">
 ${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''} ${p.highlight || ''} ${p.lots.map((b) => b.lot_no || '').join(' ')}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
   ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : `<span class="ag-ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
-  <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.lots.length ? `<span class="ag-lots">${p.lots.map((b) => `<span class="ag-lot ${b.expired ? 'exp' : ''}">${b.lot_no ? `Lot ${esc(b.lot_no)}` : ''}${b.lot_no && b.expiry ? ' · ' : ''}${b.expiry ? `Exp ${esc(b.expiry)}` : ''}${b.expired ? ' ⚠' : ''}</span>`).join('')}</span>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
+  <div class="ag-main"><b>${markSizes(p.name, esc, sizeCol.get(p.id))}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.lots.length ? `<span class="ag-lots">${p.lots.map((b) => `<span class="ag-lot ${b.expired ? 'exp' : ''}">${b.lot_no ? `Lot ${esc(b.lot_no)}` : ''}${b.lot_no && b.expiry ? ' · ' : ''}${b.expiry ? `Exp ${esc(b.expiry)}` : ''}${b.expired ? ' ⚠' : ''}</span>`).join('')}</span>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
   <div class="ag-price">${p.highlight ? `<span class="ag-hl">${esc(p.highlight)}</span>` : ''}${p.discount ? `<s>${tk(p.price)}</s><b class="ag-disc">${tk(p.discount)}</b><small class="ag-save">save ${tk(p.price - p.discount)}</small>` : `<b>${tk(p.price)}</b>`}</div>
   <span class="ag-badge ${p.out ? 'out' : 'in'}">${p.out ? 'Stock out' : 'Available'}</span>
 </li>`).join('')}
 </ul>
 <p class="ag-empty" id="ag-none" hidden>No product matches.</p>
-${orderBuilder(products, who)}
+${orderBuilder(products, who, sizeCol)}
 ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-live="assertive" hidden></div><script type="application/json" id="nw-data">${JSON.stringify(news.map((n) => ({ id: n.id, k: n.kind, n: n.name, s: n.sku || '', p: n.price, i: n.image_url || '', t: n.created_at }))).replace(/</g, '\\u003c')}</script>` : ''}`;
   }
 
   /** 🧾 Order message builder for agents: pick products, add the customer's number and address and the delivery
    *  charge, get the total and a ready message to send the customer (Meta Business Suite) to check. Nothing is saved. */
-  function orderBuilder(products, who) {
+  function orderBuilder(products, who, sizeCol = new Map()) {
     const st = S();
-    const cat = products.map((p) => ({ id: p.id, n: p.name, s: p.sku || '', p: p.discount || p.price, r: p.price, o: p.out ? 1 : 0, i: p.image_url || '', h: p.highlight || '' }));
+    const cat = products.map((p) => ({ id: p.id, n: p.name, s: p.sku || '', p: p.discount || p.price, r: p.price, o: p.out ? 1 : 0, i: p.image_url || '', h: p.highlight || '', nh: markSizes(p.name, esc, sizeCol.get(p.id)) }));
     const del = { inside: st.deliveryInside, suburban: st.deliverySuburban ?? null, outside: st.deliveryOutside };
     return `<button type="button" class="ob-fab" id="ob-open" aria-haspopup="dialog">🧾 Create order<span id="ob-fab-n" hidden></span></button>
 <div class="ob" id="ob" hidden role="dialog" aria-modal="true" aria-labelledby="ob-t">
@@ -646,6 +649,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-main{min-width:0;display:flex;flex-direction:column}.ag-main b{font-weight:600}.ag-main small{color:#7c857f;font-size:.78rem}
 .ag-price{text-align:right;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}.ag-price b{font-size:1.05rem}.ag-price s{color:#9aa19c;font-size:.82rem}
 .ag-hl{display:inline-block;margin-bottom:3px;background:#ffeb3b;color:#3a2f00;border:1.5px solid #f9a825;border-radius:7px;padding:2px 8px;font-weight:800;font-size:.8rem;line-height:1.3;white-space:nowrap;box-shadow:0 1px 0 rgba(0,0,0,.08)}
+.sz{font-weight:800;font-size:1.08em}.sz-red{color:#d32f2f}.sz-blue{color:#1565c0}.sz-purple{color:#7b1fa2}.sz-orange{color:#e65100}.sz-teal{color:#00796b}
 .ag-disc{color:#c62828}.ag-save{color:#c62828;font-size:.72rem;font-weight:600}
 .ag-badge{font-size:.78rem;font-weight:700;padding:5px 10px;border-radius:99px;white-space:nowrap}.ag-badge.in{background:#e3f4e8;color:#1f6b3d}.ag-badge.out{background:#c62828;color:#fff}
 .ag-empty{text-align:center;color:#7c857f;padding:30px}
