@@ -391,7 +391,40 @@ ${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.n
   <span class="ag-badge ${p.out ? 'out' : 'in'}">${p.out ? 'Stock out' : 'Available'}</span>
 </li>`).join('')}
 </ul>
-<p class="ag-empty" id="ag-none" hidden>No product matches.</p>`;
+<p class="ag-empty" id="ag-none" hidden>No product matches.</p>
+${orderBuilder(products, who)}`;
+  }
+
+  /** 🧾 Order message builder for agents: pick products, add the customer's number and address and the delivery
+   *  charge, get the total and a ready message to send the customer (Meta Business Suite) to check. Nothing is saved. */
+  function orderBuilder(products, who) {
+    const st = S();
+    const cat = products.map((p) => ({ id: p.id, n: p.name, s: p.sku || '', p: p.discount || p.price, r: p.price, o: p.out ? 1 : 0, i: p.image_url || '' }));
+    const del = { inside: st.deliveryInside, suburban: st.deliverySuburban ?? null, outside: st.deliveryOutside };
+    return `<button type="button" class="ob-fab" id="ob-open" aria-haspopup="dialog">🧾 Create order<span id="ob-fab-n" hidden></span></button>
+<div class="ob" id="ob" hidden role="dialog" aria-modal="true" aria-labelledby="ob-t">
+  <div class="ob-sheet">
+    <div class="ob-head"><b id="ob-t">🧾 New order message</b><button type="button" class="ob-x" id="ob-close" aria-label="Close">✕</button></div>
+    <div class="ob-body">
+      <section class="ob-sec"><label class="ob-l" for="ob-q">1 · Products</label>
+        <input type="search" id="ob-q" placeholder="Search product or SKU…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
+        <ul class="ob-res" id="ob-res"></ul>
+        <ul class="ob-cart" id="ob-cart"></ul><p class="ob-hint" id="ob-cart-empty">Search and tap a product to add it.</p></section>
+      <section class="ob-sec"><label class="ob-l" for="ob-cust">2 · Customer number, name &amp; address</label>
+        <textarea id="ob-cust" rows="4" placeholder="01XXXXXXXXX&#10;Name&#10;House, road, area, district"></textarea>
+        <p class="ob-hint" id="ob-phone"></p></section>
+      <section class="ob-sec"><span class="ob-l">3 · Delivery charge</span>
+        <div class="ob-zones" id="ob-zones">${[['inside', 'Inside Dhaka', del.inside], ['suburban', 'Sub-urban', del.suburban], ['outside', 'Outside Dhaka', del.outside]].filter(([, , v]) => v != null).map(([k, l, v]) => `<button type="button" data-z="${k}" data-v="${Number(v) || 0}">${l}<b>${tk(v)}</b></button>`).join('')}</div>
+        <label class="ob-dc">Delivery ৳ <input type="number" id="ob-dc" inputmode="numeric" min="0" step="1"></label></section>
+      <section class="ob-sec ob-total" id="ob-total"></section>
+      <section class="ob-sec"><div class="ob-msgh"><span class="ob-l">4 · Message for the customer</span><div class="ob-lang"><button type="button" data-lang="bn" class="on">বাংলা</button><button type="button" data-lang="en">English</button></div></div>
+        <textarea id="ob-msg" rows="10" readonly></textarea>
+        <div class="ob-acts"><button type="button" class="ob-copy" id="ob-copy">📋 Copy message</button><button type="button" class="ob-clear" id="ob-clear">Clear</button></div>
+        <p class="ob-hint">Paste it in Meta Business Suite and send it to the customer to check. Nothing is saved here.</p></section>
+    </div>
+  </div>
+</div>
+<script type="application/json" id="ob-data">${JSON.stringify({ cat, del, shop: st.shop?.name || '', who }).replace(/</g, '\\u003c')}</script>`;
   }
 
   function shell(shop, body, list = false) {
@@ -435,6 +468,34 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-login input{padding:12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit}.ag-login input:focus{outline:none;border-color:#2f7d4f}
 .ag-login button{padding:12px;border:0;border-radius:10px;background:#2f7d4f;color:#fff;font:700 1rem inherit;cursor:pointer}.ag-err{background:#fdecea;color:#a61f1f;border-radius:8px;padding:8px 10px;margin:0;font-size:.88rem}
 @keyframes in{from{opacity:0;transform:translateY(4px)}}
+.ob-fab{position:fixed;right:16px;bottom:16px;z-index:20;border:0;border-radius:99px;background:#2f7d4f;color:#fff;font:700 1rem inherit;padding:14px 20px;box-shadow:0 10px 28px rgba(24,36,30,.28);cursor:pointer;display:flex;gap:8px;align-items:center}
+.ob-fab span{background:#fff;color:#2f7d4f;border-radius:99px;padding:1px 8px;font-size:.8rem}
+.ob[hidden]{display:none!important}.ob{position:fixed;inset:0;z-index:30;background:rgba(16,24,20,.5);display:flex;align-items:flex-end;justify-content:center}
+.ob-sheet{background:#f4f3ee;width:100%;max-width:640px;height:94dvh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;animation:up .25s ease}
+@keyframes up{from{transform:translateY(30px);opacity:.6}}
+@media(min-width:700px){.ob{align-items:center}.ob-sheet{height:90vh;border-radius:18px}}
+.ob-head{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;background:#16241c;color:#fff;border-radius:18px 18px 0 0}
+.ob-x{background:rgba(255,255,255,.12);border:0;color:#fff;width:38px;height:38px;border-radius:10px;font-size:1.05rem;cursor:pointer}
+.ob-body{overflow:auto;padding:12px 14px 30px;display:flex;flex-direction:column;gap:12px;-webkit-overflow-scrolling:touch}
+.ob-sec{background:#fff;border:1px solid #e6e3da;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.ob-l{font-weight:700;font-size:.9rem}.ob-hint{margin:0;font-size:.82rem;color:#7c857f}
+#ob-q,#ob-cust,#ob-msg,.ob-dc input{width:100%;padding:12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit;font-size:16px;background:#fff}
+#ob-q:focus,#ob-cust:focus,.ob-dc input:focus{outline:none;border-color:#2f7d4f;box-shadow:0 0 0 4px rgba(47,125,79,.12)}
+.ob-res,.ob-cart{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ob-res li button{width:100%;display:grid;grid-template-columns:36px 1fr auto;gap:10px;align-items:center;text-align:left;border:1px solid #e6e3da;background:#fbfaf7;border-radius:10px;padding:8px;font:inherit;cursor:pointer;color:inherit}
+.ob-res li button:disabled{opacity:.55;cursor:not-allowed}.ob-res img,.ob-res .ph{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-size:.7rem;font-weight:700;color:#7c857f}
+.ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
+.ob-cart li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;border-bottom:1px dashed #e6e3da;padding:8px 0}
+.ob-cart .nm{font-weight:600;line-height:1.25}.ob-cart .nm small{display:block;color:#7c857f;font-weight:400}
+.ob-q{display:flex;align-items:center;border:1.5px solid #ddd9cf;border-radius:10px;overflow:hidden}.ob-q button{width:38px;height:38px;border:0;background:#f4f3ee;font:700 1.1rem inherit;cursor:pointer}.ob-q input{width:44px;height:38px;border:0;text-align:center;font:700 16px inherit;-moz-appearance:textfield}
+.ob-q input::-webkit-inner-spin-button{-webkit-appearance:none}.ob-cart .lt{font-weight:700;min-width:70px;text-align:right}
+.ob-zones{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px}.ob-zones button{border:1.5px solid #ddd9cf;background:#fff;border-radius:10px;padding:10px 8px;font:600 .85rem inherit;cursor:pointer;display:flex;flex-direction:column;gap:2px;color:#3d4a43}
+.ob-zones button b{font-size:1rem;color:#18241e}.ob-zones button.on{border-color:#2f7d4f;background:#e7f3ec}.ob-dc{display:flex;align-items:center;gap:8px;font-weight:600;font-size:.88rem}.ob-dc input{max-width:140px}
+.ob-total{position:sticky;bottom:-30px;z-index:2;box-shadow:0 -6px 18px rgba(24,36,30,.06)}.ob-total .row{display:flex;justify-content:space-between}.ob-total .grand{font-size:1.25rem;font-weight:800;color:#1f6b3d;border-top:1px solid #e6e3da;padding-top:6px}
+.ob-msgh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.ob-lang{display:flex;border:1.5px solid #ddd9cf;border-radius:99px;overflow:hidden}.ob-lang button{border:0;background:#fff;padding:6px 12px;font:600 .82rem inherit;cursor:pointer}.ob-lang button.on{background:#2f7d4f;color:#fff}
+#ob-msg{background:#fbfaf7;font-size:15px;line-height:1.45}.ob-acts{display:flex;gap:8px}.ob-copy{flex:1;padding:14px;border:0;border-radius:12px;background:#2f7d4f;color:#fff;font:700 1rem inherit;cursor:pointer}.ob-copy.done{background:#1d6b3d}
+.ob-clear{padding:14px 16px;border:1.5px solid #ddd9cf;border-radius:12px;background:#fff;font:600 .95rem inherit;cursor:pointer;color:#7a2a22}
+body.ob-open{overflow:hidden}.wrap{padding-bottom:90px}
 @media(max-width:560px){.ag-list li{grid-template-columns:42px 1fr auto;}.ag-badge{grid-column:2/4;justify-self:start}.ag-list img,.ag-ph{width:42px;height:42px}}
 </style></head><body>
 <header><b>${esc(shop.name)} · Price list</b>${list ? `<small>updated ${now} · refreshes every minute</small>` : ''}</header>
@@ -464,7 +525,7 @@ items.forEach(li=>{const ok=(!words.length||words.every(w=>li._s.includes(w))||l
 document.getElementById('ag-none').hidden=n>0;cnt.textContent=words.length||f||(cat&&cat.value)?n+' of '+items.length+' products':'';document.querySelectorAll('.ag-filters button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));
 try{sessionStorage.setItem(key,JSON.stringify({q:q.value,f,c:cat?cat.value:''}));}catch(e){}};
 q.addEventListener('input',later);q.addEventListener('search',later);q.addEventListener('keydown',(ev)=>{if(ev.key==='Escape'){q.value='';apply();}else if(ev.key==='Enter'){ev.preventDefault();q.blur();}});cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
-setInterval(()=>{if(document.activeElement!==q||!q.value)location.reload();},60000);})();
-</script>` : ''}</body></html>`;
+setInterval(()=>{if(window.obBusy&&window.obBusy())return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
+</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
   }
 }
