@@ -259,7 +259,8 @@ ${C.kpis([
     // catalogue for the product search box (any part of name / SKU); best sellers suggested before typing
     const sold = repo.soldQtyByProduct();
     const low = ctx.S().lowStock;
-    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: lastCost.get(p.id) ?? (p.cost || 0), stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
+    const s30 = repo.soldRecent(30);
+    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: lastCost.get(p.id) ?? (p.cost || 0), stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
     page(req, res, 'New purchase', `${tabs('new')}
 ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <form method="post" action="/purchases" id="purchase-form" data-items='${esc(JSON.stringify(preset))}'>
@@ -271,6 +272,11 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <label>Supplier invoice / memo no. <input name="ref_no" value="${esc(v.ref_no)}"></label>
 </section>
 <section class="card"><h2>Products received</h2>
+  <div class="qpick" data-qpick="purchase" data-catalog="p-catalog" data-tbody="#p-items tbody">
+      <div class="qp-search"><span aria-hidden="true">★</span><input type="search" class="qp-input" placeholder="Quick pick — best sellers (type to search)" autocomplete="off" aria-label="Quick pick products"></div>
+      <div class="qp-tiles" role="list"></div>
+      <div class="qp-picked" aria-live="polite"></div>
+    </div>
   <div class="psearch" id="pp-search">
     <span class="psearch-ic" aria-hidden="true">⌕</span>
     <input type="search" id="pp-search-input" placeholder="Search product — type any part of the name or SKU" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="pp-search-list" aria-label="Search product">
