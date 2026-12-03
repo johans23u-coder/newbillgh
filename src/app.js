@@ -710,7 +710,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       const savedId = repo.saveProduct({ ...values, id: values.id ? Number(values.id) : null, active: existing ? Boolean(existing.active) : true }, req.user); // active/inactive is changed with the Deactivate button
       const flagged = ctx.auditor ? ctx.auditor.productSaved(existing, existing ? existing.id : savedId, req.user, { warned: values.audit_ack === '1' }) : [];
       redirect(res, back(req, '/products').replace(/([?&])(edit|new)=[^&]*&?/g, '$1').replace(/[?&]$/, ''), flagged.length && can(req.user, 'admin')
-        ? { type: 'warn', text: `Saved “${values.name}”. 🛡 Auditor: ${flagged[0].reason}`, link: { href: '/inventory/auditor', label: 'Review alert' } }
+        ? { type: 'warn', text: `Saved “${values.name}”. 🛡 Auditor: ${flagged[0].reason}`, link: { href: ctx.auditorLink ? ctx.auditorLink(req.user) : '/inventory/auditor', label: 'Review alert' } }
         : { type: 'ok', text: `Saved “${values.name}”` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;

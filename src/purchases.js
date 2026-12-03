@@ -311,8 +311,8 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
       const admin = ctx.can(req.user, 'admin');
       const aud = admin && flagged.length ? `🛡 Auditor raised ${flagged.length} alert${flagged.length === 1 ? '' : 's'}${flagged.some((a) => a.risk >= 80) ? ' (critical)' : ''}: ${flagged[0].reason}` : '';
       redirect(res, `/purchases/${id}`, warn.length
-        ? { type: 'warn', text: `Purchase saved — stock added. 🤖 Please check: ${warn.slice(0, 2).map((f) => `${f.product.name}: ${f.detail}`).join(' · ')}${aud ? ` · ${aud}` : ''}`, link: aud ? { href: '/inventory/auditor', label: 'Review alerts' } : { href: '/inventory/checker', label: 'Open checker' } }
-        : aud ? { type: 'warn', text: `Purchase saved — stock added. ${aud}`, link: { href: '/inventory/auditor', label: 'Review alerts' } }
+        ? { type: 'warn', text: `Purchase saved — stock added. 🤖 Please check: ${warn.slice(0, 2).map((f) => `${f.product.name}: ${f.detail}`).join(' · ')}${aud ? ` · ${aud}` : ''}`, link: aud ? { href: ctx.auditorLink ? ctx.auditorLink(req.user) : '/inventory/auditor', label: 'Review alerts' } : { href: '/inventory/checker', label: 'Open checker' } }
+        : aud ? { type: 'warn', text: `Purchase saved — stock added. ${aud}`, link: { href: ctx.auditorLink ? ctx.auditorLink(req.user) : '/inventory/auditor', label: 'Review alerts' } }
           : { type: 'ok', text: `Purchase saved — stock added` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
