@@ -287,7 +287,7 @@ function orderRow(o, ctx) {
 export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const perNav = `<nav class="per-page" aria-label="Orders per page">Show ${['50', '100', '200'].map((n) => `<a href="/orders${qs({ ...f, per: n === '50' ? '' : n, page: '' })}" class="${(f.per || '50') === n ? 'on' : ''}">${n}</a>`).join('')} per page</nav>`;
+  const perNav = f.status === 'pending' ? '<span class="per-page muted">All pending orders on one page</span>' : `<nav class="per-page" aria-label="Orders per page">Show ${['50', '100', '200'].map((n) => `<a href="/orders${qs({ ...f, per: n === '50' ? '' : n, page: '' })}" class="${(f.per || '50') === n ? 'on' : ''}">${n}</a>`).join('')} per page</nav>`;
   const statusTabs = [['pending', 'Pending'], ['packed', 'Packed'], ['with_courier', 'Shipped'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   const sortTh = (label, key, cls = '') => {
@@ -311,7 +311,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
   ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
   ${f.per ? `<input type="hidden" name="per" value="${esc(f.per)}">` : ''}
-  <input name="q" placeholder="Filter orders: name, phone, invoice, parcel ID…" value="${esc(f.q)}" class="grow">
+  <input name="q" placeholder="Search: name, phone, invoice, parcel ID or product…" value="${esc(f.q)}" class="grow">
   <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
   <select name="up" aria-label="Upload / print"><option value="">Upload &amp; print: all</option>${[['uploaded', 'Uploaded'], ['not_uploaded', 'Not uploaded'], ['printed', 'Printed'], ['not_printed', 'Not printed']].map(([k, t]) => `<option value="${k}" ${f.up === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
   <select name="source" aria-label="Source"><option value="">All sources</option>${sources.map((x) => `<option ${x === f.source ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
