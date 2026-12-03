@@ -162,7 +162,7 @@ export function install(ctx) {
     const cfgNow = cfg();
     if (!cfgNow.owners.length || !ctx.smsReady()) return;
     repo.addEvent(o.id, 'alert', key, null);
-    const text = [`${S().shop.name} higher discount`, `Invoice: ${o.invoice_no}`, `Customer: ${o.customer_phone}`, `Original price: ${money(c.list)}`, `Discount price: ${money(c.charged)}`, `Staff: ${user?.name || o.created_by || '-'}`].join('\n');
+    const text = [`${S().shop.name} higher discount`, o.invoice_no, o.customer_phone, `${money(c.list)} to ${money(c.charged)}`, `by ${user?.name || o.created_by || '-'}`].join('\n');
     const job = sendToOwners(text, 'owner_high_discount').catch((e) => log.error(e)).finally(() => pending.delete(job));
     pending.add(job);
   }

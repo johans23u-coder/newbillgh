@@ -43,7 +43,7 @@ describe('order prices and higher discount bills', () => {
     o = app.repo.getOrder(id);
     await settle();
     assert.equal(mock.sms.length, n + 1);
-    assert.equal(mock.sms.at(-1).message, `Garnish Hunt higher discount\nInvoice: ${o.invoice_no}\nCustomer: 01799000111\nOriginal price: Tk2,500\nDiscount price: Tk2,000\nStaff: Admin`);
+    assert.equal(mock.sms.at(-1).message, `Garnish Hunt higher discount\n${o.invoice_no}\n01799000111\nTk2,500 to Tk2,000\nby Admin`);
     const a = app.ctx.db.prepare("SELECT * FROM inv_alerts WHERE category = 'high_discount' ORDER BY id DESC").get();
     assert.match(a.reason, /sold 20% below the inventory prices \(৳2,500 → ৳2,000, ৳500 less\) by Admin/);
     assert.match(await admin.text('/inventory/auditor?view=discount'), /Higher Discount Bill|sold 20% below/);
@@ -62,7 +62,7 @@ describe('order prices and higher discount bills', () => {
     assert.equal(mock.sms.length, n, 'the discount price itself is 10% below: no alert');
     const id = idFrom(await order([[P, 1, 850]])); await settle(); // 15% below ৳1,000 (only 5.6% below ৳900)
     assert.equal(mock.sms.length, n + 1);
-    assert.match(mock.sms.at(-1).message, new RegExp(`Invoice: ${app.repo.getOrder(id).invoice_no}\\nCustomer: 01799000111\\nOriginal price: Tk1,000\\nDiscount price: Tk850\\nStaff: Admin`));
+    assert.match(mock.sms.at(-1).message, new RegExp(`${app.repo.getOrder(id).invoice_no}\\n01799000111\\nTk1,000 to Tk850\\nby Admin`));
     app.repo.setSettings({ agent_discount_on: '0' });
     // staff don't see anything about owners being alerted
     assert.ok(!(await (await admin.get('/public/app.js')).text()).includes('owner will be alerted'));
@@ -77,7 +77,7 @@ describe('order prices and higher discount bills', () => {
     assert.equal(d.total, 860, '2 × 400 + 60');
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(mock.sms.length, n + 1);
-    assert.match(mock.sms.at(-1).message, /^Garnish Hunt higher discount\nInvoice: Agent order #\d+\nCustomer: 01788000222\nOriginal price: Tk1,000\nDiscount price: Tk800\nStaff: Mim$/);
+    assert.match(mock.sms.at(-1).message, /^Garnish Hunt higher discount\nAgent order #\d+\n01788000222\nTk1,000 to Tk800\nby Mim$/);
     d = await (await send({ key: 'obpricekey01', items: [{ id: Q, qty: 2, price: 400 }], cust: '01788000222 Tuli', zone: 'inside', dc: 60 })).json();
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(mock.sms.length, n + 1, 'copied again: no second SMS');
