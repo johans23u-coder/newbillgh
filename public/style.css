@@ -1201,3 +1201,4 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 /* orders list: COD bold, total bill light */
 .otable .c-total .cod-big { font-size: 1.05rem; font-weight: 800; }
 .otable .c-total .bill-lite { color: #9aa39d; font-weight: 400; }
+.printbar .print-tip { color: #7a4b00; background: #fff4dc; border: 1px solid #f1d39a; border-radius: 6px; padding: 2px 8px; }

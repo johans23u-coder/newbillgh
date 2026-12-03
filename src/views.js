@@ -649,7 +649,7 @@ export function printPage(orders, type, shop, layout = 'a4') {
 <div class="noprint printbar"><b>${orders.length} invoice${orders.length === 1 ? '' : 's'}</b>
   <span class="lay-pick" role="group" aria-label="Paper"><button type="button" class="btn ghost" data-inv-lay="a4">2 per A4 landscape (cut line)</button><button type="button" class="btn ghost" data-inv-lay="a5">1 A5 portrait</button></span>
   <button class="btn" data-print>Print</button>
-  <small class="muted">In the print dialog choose Margins: None / Default and Scale: 100%.</small></div>
+  <small class="print-tip">Print dialog → <b>More settings</b> → untick <b>Headers and footers</b> (stops the web address and date printing) · Margins: Default · Scale: 100%</small></div>
 <div class="inv-pages">${pairs.map((two) => `<div class="pair">${two.map((o) => invoiceSheet(o, shop)).join('')}</div>`).join('')}</div>
 <script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
