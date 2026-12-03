@@ -456,7 +456,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('GET', '/orders/:id/edit', (req, res, { id }) => {
     const o = repo.getOrder(id);
     if (!o) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
-    if (o.consignment_id || !['pending', 'confirmed'].includes(o.status)) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order can no longer be edited' });
+    // pending orders can be edited even after upload / packing; confirmed only before upload; never once shipped
+    if (o.status !== 'pending' && (o.consignment_id || o.status !== 'confirmed')) return redirect(res, `/orders/${id}`, { type: 'error', text: 'This order can no longer be edited (only pending orders, or confirmed orders not uploaded)' });
     formPage(req, res, { mode: 'edit', order: o });
   }, { perm: 'orders.edit:edit' });
 

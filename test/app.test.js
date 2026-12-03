@@ -721,6 +721,20 @@ describe('main app', () => {
     await admin.post(`/orders/${d}/edit`, new URLSearchParams([['customer_name', 'Edited Name'], ['customer_phone', od.customer_phone], ['customer_address', od.customer_address], ['delivery_charge', String(od.delivery_charge)], ['product_id', String(p.id)], ['qty', '2']]));
     assert.equal(app.repo.getOrder(d).customer_name, 'Edited Name');
     assert.match(admin.flash().text, /already uploaded to Steadfast/);
+    // uploaded + packed pending order: edit page opens; same products keep it packed, other products → scan again
+    await fetch(`${app.base}/packing/${d}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans: ['7703', '7703'] }) });
+    assert.ok(app.repo.getOrder(d).packed_at, 'packed');
+    assert.match(await (await admin.get(`/orders/${d}/edit`)).text(), /Edited Name/);
+    const editTo = (qty, name) => admin.post(`/orders/${d}/edit`, new URLSearchParams([['customer_name', name], ['customer_phone', od.customer_phone], ['customer_address', od.customer_address], ['delivery_charge', String(od.delivery_charge)], ['product_id', String(p.id)], ['qty', String(qty)]]));
+    await editTo(2, 'Edited Again');
+    assert.ok(app.repo.getOrder(d).packed_at, 'same products: still packed');
+    await editTo(3, 'Edited Again');
+    assert.equal(app.repo.getOrder(d).packed_at, null, 'products changed: back to Pending to scan again');
+    assert.equal(app.repo.getOrder(d).items[0].qty, 3);
+    // shipped: no edit
+    app.repo.moveOrder(d, 'ship');
+    const r = await admin.get(`/orders/${d}/edit`);
+    assert.equal(r.status, 303);
     app.repo.forceCancel(d, { reason: 'test cleanup' });
     for (const id of [a, b, c]) app.repo.forceCancel(id, { reason: 'test cleanup' });
   });
