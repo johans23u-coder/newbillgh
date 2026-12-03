@@ -1572,7 +1572,7 @@ export function createRepo(db, opts) {
           COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN COALESCE(courier_charge,0) ELSE 0 END),0) AS courierCost,
           COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN delivery_charge ELSE 0 END),0) AS deliveryCollected,
           COALESCE(SUM(CASE WHEN status IN ('delivered','partial_delivered') THEN discount ELSE 0 END),0) AS discounts
-        FROM orders o WHERE 1=1 ${w}`).get(...args);
+        FROM orders o WHERE ${NOT_EARLY_CANCEL} ${w}`).get(...args);
       const finished = t.delivered + t.returned;
       t.successRate = finished ? Math.round((t.delivered / finished) * 100) : null;
       t.aov = t.placed ? Math.round(t.gross / t.placed) : 0;
@@ -1700,7 +1700,9 @@ export { daysAgo };
 
 /** SQL expression: 1 if any product in order `o` has less stock than the order needs (for orders not holding stock). */
 // Open orders for the same phone: pending, confirmed or with the courier → possible duplicate
-export const DUP_STATUSES = ['pending', 'confirmed', 'shipped', 'in_transit', 'on_hold'];
+export // Reports leave out orders cancelled before they reached the courier (never shipped / Steadfast still in review or pending)
+const NOT_EARLY_CANCEL = "NOT (o.status = 'cancelled' AND COALESCE(o.courier_status,'') IN ('','in_review','pending'))";
+const DUP_STATUSES = ['pending', 'confirmed', 'shipped', 'in_transit', 'on_hold'];
 const DUP_IN = `(${DUP_STATUSES.map((s) => `'${s}'`).join(',')})`;
 // cancelled orders never count — also parcels the courier cancelled (e.g. "cancelled_approval_pending")
 const dupOpen = (t) => `(${t}.status IN ${DUP_IN} AND COALESCE(${t}.courier_status,'') NOT LIKE '%cancel%')`;

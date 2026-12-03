@@ -1318,3 +1318,23 @@ button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: backgr
 .calc-tbl .calc-sign { width: 22px; color: var(--muted); font-weight: 700; text-align: center; }
 .calc-tbl tr.calc-total td { background: #f4f8f4; border-top: 2px solid #c9dccb; font-size: 1.02rem; }
 .calc-tbl tr.calc-total td:first-child { color: var(--brand); font-weight: 800; }
+
+/* 📓 estimated profit notebook */
+.card.notebook { background: #fffdf5 repeating-linear-gradient(180deg, transparent 0 27px, #e8eef8 27px 28px); border: 1px solid #eadfbf; position: relative; padding-left: 34px; }
+.card.notebook::before { content: ""; position: absolute; top: 0; bottom: 0; left: 22px; border-left: 2px solid #f2b8b5; }
+.card.notebook h2 { font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive; color: #2b3a67; }
+.card.notebook h2 small { font-family: inherit; color: #7b86a8; font-size: .8rem; }
+.nb-rule { font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive; color: #34407a; font-size: .9rem; line-height: 28px; margin-bottom: 8px; }
+.nb-tbl { width: 100%; border-collapse: collapse; font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; font-size: .82rem; background: transparent; }
+.nb-tbl th { color: #7b86a8; font-weight: 600; text-transform: none; letter-spacing: 0; border-bottom: 1.5px solid #c8d1ea; background: transparent; }
+.nb-tbl td { border-bottom: 1px dashed #d9e0f0; line-height: 26px; padding: 0 6px; background: transparent; }
+.nb-tbl tfoot td { border-top: 2px solid #2b3a67; border-bottom: 3px double #2b3a67; font-weight: 700; color: #2b3a67; }
+.nb-sum { font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive; color: #2b3a67; font-size: 1rem; margin: 12px 0 0; }
+.nb-sum b { background: #fff3a8; padding: 0 6px; }
+
+/* no up/down arrows on the click-to-edit price / cost / stock boxes */
+.ie-in { -moz-appearance: textfield; appearance: textfield; }
+.ie-in::-webkit-outer-spin-button, .ie-in::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.drawer-form input[name="cost"], .drawer-form input[name="price"] { -moz-appearance: textfield; appearance: textfield; }
+.drawer-form input[name="cost"]::-webkit-outer-spin-button, .drawer-form input[name="cost"]::-webkit-inner-spin-button,
+.drawer-form input[name="price"]::-webkit-outer-spin-button, .drawer-form input[name="price"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
