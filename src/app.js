@@ -20,6 +20,7 @@ import * as agentlink from './agentlink.js';
 import * as tasks from './tasks.js';
 import * as checker from './checker.js';
 import * as auditor from './auditor/index.js';
+import * as assistant from './assistant.js';
 import * as notifications from './notifications.js';
 import { sizeColors } from './sizes.js';
 
@@ -1130,7 +1131,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     return photoHashes.get(url);
   };
   ctx.notifications = []; // 🔔 bell providers (auditor, checker, …)
-  for (const m of [notifications, inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor]) m.install(ctx);
+  for (const m of [notifications, inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor, assistant]) m.install(ctx);
   // 🔔 your open tasks are in the bell too
   ctx.notifications.push((user) => {
     const t = ctx.myTasks ? ctx.myTasks(user) : [];

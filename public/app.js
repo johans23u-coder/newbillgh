@@ -1472,3 +1472,88 @@ document.addEventListener('change', (e) => {
   r.onload = () => { const ta = f.closest('form').querySelector('textarea[name="csv"]'); ta.value = String(r.result || ''); };
   r.readAsText(f.files[0]);
 });
+
+// ---------- 🤖 Shop Assistant (admin only) ----------
+(() => {
+  const form = document.getElementById('ast-form');
+  if (!form) return;
+  const log = document.getElementById('ast-log'); const ta = document.getElementById('ast-text');
+  const thumbs = document.getElementById('ast-thumbs'); const sendBtn = document.getElementById('ast-send');
+  let pics = []; // data URLs, resized in the browser
+  const escH = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const md = (s) => escH(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>');
+  const scroll = () => { log.scrollTop = log.scrollHeight; window.scrollTo({ top: document.body.scrollHeight }); };
+  const bubble = (cls, html) => { const d = document.createElement('div'); d.className = `am ${cls}`; d.innerHTML = html; log.append(d); scroll(); return d; };
+  const resize = (file) => new Promise((ok, bad) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const max = 1600; const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      ok(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => bad(new Error('Not an image')); img.src = url;
+  });
+  const drawThumbs = () => {
+    thumbs.innerHTML = pics.map((p, i) => `<span class="ast-thumb"><img src="${p}" alt=""><button type="button" data-rm="${i}" aria-label="Remove photo">×</button></span>`).join('');
+  };
+  document.addEventListener('change', async (e) => {
+    const f = e.target.closest('[data-ast-file]');
+    if (!f) return;
+    for (const file of [...f.files].slice(0, 4 - pics.length)) { try { pics.push(await resize(file)); } catch { /* skip */ } }
+    f.value = ''; drawThumbs(); ta.focus();
+  });
+  thumbs.addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { pics.splice(Number(b.dataset.rm), 1); drawThumbs(); } });
+  const send = async (text) => {
+    if (!text.trim() && !pics.length) return;
+    bubble('am-me', `${md(text)}${pics.length ? `<div class="am-pics">${pics.map((p) => `<img src="${p}" alt="">`).join('')}</div>` : ''}`);
+    const images = pics; pics = []; drawThumbs(); ta.value = '';
+    const wait = bubble('am-ai am-wait', '<span class="dots"><i></i><i></i><i></i></span>');
+    sendBtn.disabled = true;
+    try {
+      const r = await fetch('/assistant/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, images }) });
+      const d = await r.json().catch(() => ({ error: 'Server error' }));
+      wait.remove();
+      if (!r.ok) { bubble('am-ai am-err', `⚠ ${escH(d.error || 'Something went wrong')}`); return; }
+      bubble('am-ai', md(d.reply || ''));
+      for (const c of d.cards || []) log.insertAdjacentHTML('beforeend', c);
+      scroll();
+    } catch { wait.remove(); bubble('am-ai am-err', '⚠ Network problem — try again'); } finally { sendBtn.disabled = false; ta.focus(); }
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); send(ta.value); });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(ta.value); } });
+  const CHIPS = { 'Add product': 'Add product: ', 'Update prices': 'Change price: ', 'Purchase from bill': 'Here is the supplier bill — please make the purchase.', 'Low stock': 'What is low in stock?', 'Today’s sales': 'Today’s sales?', 'Expiring in 60 days': 'Which products expire in the next 60 days?' };
+  document.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-chip]');
+    if (chip) {
+      const t = CHIPS[chip.dataset.chip] || chip.dataset.chip;
+      if (/\?$/.test(t)) return send(t);
+      ta.value = t; ta.focus();
+      if (chip.dataset.chip === 'Purchase from bill') form.querySelector('[data-ast-file]').click();
+    }
+  });
+  // preview cards: Confirm / Cancel / Undo
+  log.parentElement.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ac]');
+    if (!b) return;
+    const card = b.closest('[data-action]'); const op = b.dataset.ac;
+    const body = {};
+    if (op === 'confirm' && card.querySelector('.ac-in')) {
+      const items = [];
+      card.querySelectorAll('.ac-in').forEach((i) => { (items[i.dataset.line] ||= {})[i.dataset.k] = i.value; });
+      body.edits = { items };
+    }
+    if (op === 'undo' && !confirm('Undo this change?')) return;
+    const go = async (extra = {}) => {
+      b.disabled = true;
+      const r = await fetch(`/assistant/actions/${card.dataset.action}/${op}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...extra }) });
+      const d = await r.json().catch(() => ({ error: 'Server error' }));
+      b.disabled = false;
+      if (d.needSure) { if (confirm(d.message)) return go({ sure: true }); return; }
+      if (d.card) { card.insertAdjacentHTML('afterend', d.card); const nc = card.nextElementSibling; card.remove(); if (d.error) nc.insertAdjacentHTML('beforeend', `<p class="ac-err">⚠ ${escH(d.error)}</p>`); }
+      else if (d.error) card.insertAdjacentHTML('beforeend', `<p class="ac-err">⚠ ${escH(d.error)}</p>`);
+    };
+    go();
+  });
+  scroll();
+})();

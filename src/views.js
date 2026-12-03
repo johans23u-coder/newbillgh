@@ -80,12 +80,14 @@ ${user && !bare ? `<header class="top">
     ${section('HRM', 'hrm', ['/hrm'], 'hrm')}
     <a href="/tasks" class="${active === 'tasks' ? 'on' : ''}">Tasks${tasks.length ? ` <span class="nav-badge">${tasks.length}</span>` : ''}</a>
     ${link('/settings', 'Settings', 'settings', 'admin')}
+    ${user.role === 'admin' ? `<a href="/assistant" class="${active === 'assistant' ? 'on' : ''}" title="Shop Assistant (admin only)">🤖 AI</a>` : ''}
     ${(allow ? allow('/orders/new') : can(user, 'orders')) ? '<a href="/orders/new" class="btn sm new">+ New order</a>' : ''}
     <span class="who"><a href="/account" title="My account">${esc(user.name)}</a> <small>${esc(user.role)}</small></span>
     <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>
   </nav>
   ${bellButton(bell)}
 </header>
+${user.role === 'admin' && active !== 'assistant' ? '<a class="ast-fab" href="/assistant" title="Shop Assistant" aria-label="Open Shop Assistant">🤖</a>' : ''}
 ${tasks.length && active !== 'tasks' ? `<div class="task-bar" role="region" aria-label="Your tasks"><a href="/tasks" class="tb-label">📋 ${tasks.length} task${tasks.length === 1 ? '' : 's'}</a>
   <div class="tb-roll" data-roll>${tasks.map((t, i) => `<a href="/tasks#task-${t.id}" class="tb-item ${i === 0 ? 'on' : ''} ${t.late ? 'late' : ''}">${esc(t.text)}${t.due ? ` <small>⏰ ${esc(t.due)}</small>` : ''}</a>`).join('')}</div>
   <a href="/tasks" class="tb-open">Mark done</a></div>` : ''}` : ''}
@@ -1221,7 +1223,7 @@ ${missing.length ? `<span class="warn-text">Skipped (no SKU): ${missing.map((p) 
 
 const splitTagStr = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 
-export const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['alerts', '/settings/alerts', 'Owner alerts'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier']]
+export const settingsTabs = (on) => `<nav class="tabs">${[['general', '/settings', 'General'], ['sms', '/settings/sms', 'SMS'], ['alerts', '/settings/alerts', 'Owner alerts'], ['users', '/users', 'Users'], ['courier', '/courier', 'Courier'], ['assistant', '/settings/assistant', '🤖 Shop Assistant']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 // ---------------------------------------------------------------- SMS settings
