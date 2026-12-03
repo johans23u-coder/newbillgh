@@ -318,8 +318,10 @@ export function tx(db, fn) {
 }
 
 /** Bangladeshi mobile numbers: returns 11-digit 01XXXXXXXXX or null. */
+// Bangla digits ০-৯ → 0-9
+export const enDigits = (v) => String(v ?? '').replace(/[\u09E6-\u09EF]/g, (d) => String(d.charCodeAt(0) - 0x09E6));
 export function normalizePhone(raw) {
-  let p = String(raw || '').replace(/[^\d]/g, '');
+  let p = enDigits(raw).replace(/[^\d]/g, '');
   if (p.startsWith('880')) p = p.slice(2);
   else if (p.startsWith('88') && p.length === 13) p = p.slice(2);
   return /^01[3-9]\d{8}$/.test(p) ? p : null;

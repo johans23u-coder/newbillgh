@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, normalizePhone } from '../src/db.js';
+import { openDb, normalizePhone, enDigits } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { pollAll, mapCourierStatus, applyCourierStatus } from '../src/steadfast.js';
@@ -332,6 +332,16 @@ describe('main app', () => {
     assert.equal(app.repo.getProduct(hp.id).stock, s + 2);
     app.repo.setStatus(id, 'confirmed');
     assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
+  });
+
+  test('Bangla digits in the mobile number become English digits', async () => {
+    assert.equal(enDigits('০১৭১২৩৪৫৬৭৮'), '01712345678');
+    assert.equal(normalizePhone('০১৭১২-৩৪৫৬৭৮'), '01712345678');
+    assert.equal(normalizePhone('+৮৮০১৭১২৩৪৫৬৭৮'), '01712345678');
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'BN Spice', sku: '7705', price: 300, cost: 200, stock: 10, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Bangla Num', customer_phone: '০১৭৬৬৬৬৬৬৯৯', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    assert.equal(app.repo.getOrder(id).customer_phone, '01766666699');
+    app.repo.setStatus(id, 'cancelled');
   });
 
   test('pre book orders wait in the Pre book tab, then come to the top of Pending', async () => {

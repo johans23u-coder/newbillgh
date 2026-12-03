@@ -1364,3 +1364,12 @@ document.addEventListener('change', (e) => {
   window.addEventListener('beforeprint', fit);
   if (document.fonts?.ready) document.fonts.ready.then(fit);
 })();
+
+// ---- order form: a mobile number typed in Bangla digits (০১৭…) turns into English digits (017…) as you type
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el.matches?.('#order-form [name="customer_phone"]') || !/[০-৯]/.test(el.value)) return;
+  const pos = el.selectionStart;
+  el.value = el.value.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09E6));
+  try { el.setSelectionRange(pos, pos); } catch { /* not a text input */ }
+}, true);
