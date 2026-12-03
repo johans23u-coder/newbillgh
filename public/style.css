@@ -1053,3 +1053,9 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .ip-red { background: #fbd5d0; color: #8c241a; } .ip-bad { color: #a61f1f; font-weight: 600; }
 .ao-table td { vertical-align: top; } tr.tot td { border-top: 2px solid var(--line); }
 tr.ao-rep td { opacity: .55; } .ao-rep-note { color: #8a5a00; white-space: nowrap; }
+
+/* product sizes in names: bigger + bold; same product in 2+ sizes gets a colour per size */
+.sz { font-weight: 800; font-size: 1.08em; letter-spacing: .01em; } .sz-red { color: #d32f2f; } .sz-blue { color: #1565c0; } .sz-purple { color: #7b1fa2; } .sz-orange { color: #e65100; } .sz-teal { color: #00796b; }
+.pname a .sz-red, .pname a .sz-blue, .pname a .sz-purple, .pname a .sz-orange, .pname a .sz-teal { text-decoration-color: currentColor; }
+.ag-hl { display: inline-block; background: #ffeb3b; color: #3a2f00; border: 1.5px solid #f9a825; border-radius: 7px; padding: 1px 7px; font-weight: 800; font-size: .78rem; white-space: nowrap; }
+.hl-form { display: flex; gap: 4px; } .hl-form input { width: 130px; margin: 0; font-weight: 700; background: #fffde7; }

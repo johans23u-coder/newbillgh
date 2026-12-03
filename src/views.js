@@ -1,3 +1,4 @@
+import { markSizes } from './sizes.js';
 import { STATUSES, OPEN_STATUSES } from './db.js';
 import { can, ROLES, ROLE_INFO, PERM_GROUPS, PERM_ITEMS, parsePerms, rolePerms } from './auth.js';
 import { barcodeSvg } from './barcode.js';
@@ -625,7 +626,7 @@ export function expPick(value = '') {
 }
 
 export const PRODUCT_FILTERS = [['', 'All'], ['new', '🆕 New added'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' }) {
+export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' , sizeColor = new Map()}) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -645,7 +646,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
   </div></details>`;
   const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${!p.active && !p.deleted_at ? 'row-inactive' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
-    <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${esc(p.name)}</a>` : esc(p.name)}</b>
+    <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${markSizes(p.name, esc, sizeColor.get(p.id))}</a>` : markSizes(p.name, esc, sizeColor.get(p.id))}</b>
     <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
     ${!p.checked_at && !p.deleted_at ? ' · <span class="pill new">New</span>' : ''}${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill inactive">Inactive</span>'}</span></div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
