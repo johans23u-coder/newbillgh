@@ -13,7 +13,7 @@ const DEFAULT_URL = 'https://gh.etechs.net/prices';
 export function install(ctx) {
   const { on, repo, db, redirect, formBody, send, back, S, page } = ctx;
   const q = (sql) => db.prepare(sql);
-  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0'], ['agent_note', 'TEXT'], ['agent_checked_at', 'TEXT']]) {
+  for (const [col, ddl] of [['stock_out', 'INTEGER NOT NULL DEFAULT 0'], ['discount_price', 'INTEGER'], ['discount_on', 'INTEGER NOT NULL DEFAULT 0'], ['agent_note', 'TEXT'], ['agent_checked_at', 'TEXT'], ['agent_highlight', 'TEXT']]) {
     if (!q('PRAGMA table_info(products)').all().some((c) => c.name === col)) {
       db.exec(`ALTER TABLE products ADD COLUMN ${col} ${ddl}`);
       if (col === 'agent_checked_at') db.exec("UPDATE products SET agent_checked_at = datetime('now')"); // products from before count as checked
@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     out: Boolean(p.stock_out),
     discount: on && p.discount_price > 0 && p.discount_price < p.price ? p.discount_price : null,
     note: String(p.agent_note || '').trim(),
+    highlight: String(p.agent_highlight || '').trim(),
   });
 
   // -------- agent accounts & sessions --------
@@ -175,6 +176,17 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
       : { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
   }, { perm: editPerm });
 
+  // highlight box next to the price on the agents' list (e.g. "30 ML · BIG") so look-alike products aren't mixed up
+  on('POST', '/inventory/agent/:id/highlight', async (req, res, { id }) => {
+    const b = await formBody(req);
+    const p = repo.getProduct(id);
+    const to = back(req, '/inventory/agent');
+    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    const hl = String(b.get('agent_highlight') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    q('UPDATE products SET agent_highlight = ? WHERE id = ?').run(hl || null, id);
+    redirect(res, to, { type: 'ok', text: `${p.name}: ${hl ? `highlight “${hl}” saved — agents see it next to the price` : 'highlight removed'}` });
+  }, { perm: editPerm });
+
   on('POST', '/inventory/agent/settings', async (req, res) => {
     const b = await formBody(req);
     if (b.has('agent_url')) {
@@ -244,9 +256,10 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     ${!p.agent_checked_at && editable ? `<form method="post" action="/inventory/agent/${p.id}/checked" class="inline"><button class="chk-btn" title="Checked — remove from New added">✓ Checked</button></form>` : ''}</div></div></td>
   <td class="r"><b>${tk(p.price)}</b></td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/discount" class="disc-form"><input name="discount_price" type="number" min="1" value="${esc(p.discount_price ?? '')}" placeholder="—" aria-label="Discount price for ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (hasDisc ? tk(p.discount_price) : '—')}</td>
+  <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/highlight" class="hl-form"><input name="agent_highlight" maxlength="40" value="${esc(p.agent_highlight || '')}" placeholder="e.g. 30 ML · BIG" aria-label="Highlight for agents next to the price of ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (p.agent_highlight ? `<span class="ag-hl">${esc(p.agent_highlight)}</span>` : '<span class="muted">—</span>')}</td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/note" class="note-form"><input name="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Add a note…" aria-label="Note for agents about ${esc(p.name)}"><button class="btn ghost sm">Save</button></form>` : (p.agent_note ? esc(p.agent_note) : '<span class="muted">—</span>')}</td>
   <td>${editable ? `<form method="post" action="/inventory/agent/${p.id}/stockout" class="inline"><input type="hidden" name="out" value="${p.stock_out ? 0 : 1}"><button class="so-btn ${p.stock_out ? 'is-out' : ''}" title="${p.stock_out ? 'Agents see Stock out — click to show Available' : 'Agents see Available — click to mark Stock out'}">${p.stock_out ? '● Stock out' : 'Stock out'}</button></form>` : `<span class="so-btn ${p.stock_out ? 'is-out' : ''}">${p.stock_out ? '● Stock out' : 'Available'}</span>`}</td>
-  <td class="agent-sees">${v.out ? '<span class="ag-pill out">Stock out</span>' : '<span class="ag-pill in">Available</span>'} ${v.discount ? `<s class="muted">${tk(p.price)}</s> <b class="disc-on">${tk(v.discount)}</b>` : tk(p.price)}${v.note ? `<span class="ag-pill-note">📝 ${esc(v.note)}</span>` : ''}</td>
+  <td class="agent-sees">${v.out ? '<span class="ag-pill out">Stock out</span>' : '<span class="ag-pill in">Available</span>'} ${v.discount ? `<s class="muted">${tk(p.price)}</s> <b class="disc-on">${tk(v.discount)}</b>` : tk(p.price)}${v.highlight ? ` <span class="ag-hl">${esc(v.highlight)}</span>` : ''}${v.note ? `<span class="ag-pill-note">📝 ${esc(v.note)}</span>` : ''}</td>
 </tr>`;
     };
 
@@ -324,8 +337,8 @@ ${logCard}
   <span><b>Discount for all products</b> <small class="muted">${dOn ? 'agents see the discount price of every product that has one' : 'off — agents see normal prices only'}</small></span></div>
 ${filter === 'new' ? '<p class="new-hint">Products added since they were last checked here. Check the price, discount and note for agents, then press <b>✓ Checked</b> and it leaves this list.</p>' : ''}
 <nav class="fchips">${[['', 'All'], ['new', '🆕 New added'], ['in', 'Available'], ['out', 'Stock out'], ['disc', 'Discount on']].map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''}">${l} <span>${counts[k || 'all']}</span></a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table agent-table"><thead><tr><th>Product</th><th class="r">Price</th><th>Discount price</th><th>Note for agents</th><th>Stock out</th><th>Agents see</th></tr></thead><tbody>
-${rows.map(row).join('') || `<tr><td colspan="6" class="muted empty">${search ? 'No product matches.' : 'No products.'}</td></tr>`}
+<div class="table-wrap"><table class="products-table agent-table"><thead><tr><th>Product</th><th class="r">Price</th><th>Discount price</th><th>Highlight</th><th>Note for agents</th><th>Stock out</th><th>Agents see</th></tr></thead><tbody>
+${rows.map(row).join('') || `<tr><td colspan="7" class="muted empty">${search ? 'No product matches.' : 'No products.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${list.length ? `Showing <b>${(pg - 1) * per + 1}–${Math.min(list.length, pg * per)}</b> of <b>${list.length}</b>` : ''}</span>
 ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}">‹</a>` : '<span class="off">‹</span>'}${Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - pg) <= 2).map((n, i, arr) => `${i && n - arr[i - 1] > 1 ? '<span class="gap">…</span>' : ''}${n === pg ? `<span class="cur">${n}</span>` : `<a href="${link({ page: n })}">${n}</a>`}`).join('')}${pg < pages ? `<a href="${link({ page: pg + 1 })}">›</a>` : '<span class="off">›</span>'}</nav>` : ''}</div>
@@ -560,10 +573,10 @@ ${rows.map((o) => `<tr><td>${o.id}<br><small class="muted">${esc(when(o.created_
   ${cats.length > 1 ? `<select id="ag-cat"><option value="">All categories</option>${cats.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
 </div>
 <ul class="ag-list" id="ag-list">
-${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''} ${p.lots.map((b) => b.lot_no || '').join(' ')}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
+${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.name} ${p.sku || ''} ${p.category || ''} ${p.note || ''} ${p.highlight || ''} ${p.lots.map((b) => b.lot_no || '').join(' ')}`.toLowerCase())}" data-out="${p.out ? 1 : 0}" data-disc="${p.discount ? 1 : 0}" data-cat="${esc(p.category || '')}">
   ${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : `<span class="ag-ph">${esc(p.name.slice(0, 2).toUpperCase())}</span>`}
   <div class="ag-main"><b>${esc(p.name)}</b>${p.sku ? `<small>${esc(p.sku)}</small>` : ''}${p.lots.length ? `<span class="ag-lots">${p.lots.map((b) => `<span class="ag-lot ${b.expired ? 'exp' : ''}">${b.lot_no ? `Lot ${esc(b.lot_no)}` : ''}${b.lot_no && b.expiry ? ' · ' : ''}${b.expiry ? `Exp ${esc(b.expiry)}` : ''}${b.expired ? ' ⚠' : ''}</span>`).join('')}</span>` : ''}${p.note ? `<span class="ag-note">📝 ${esc(p.note)}</span>` : ''}</div>
-  <div class="ag-price">${p.discount ? `<s>${tk(p.price)}</s><b class="ag-disc">${tk(p.discount)}</b><small class="ag-save">save ${tk(p.price - p.discount)}</small>` : `<b>${tk(p.price)}</b>`}</div>
+  <div class="ag-price">${p.highlight ? `<span class="ag-hl">${esc(p.highlight)}</span>` : ''}${p.discount ? `<s>${tk(p.price)}</s><b class="ag-disc">${tk(p.discount)}</b><small class="ag-save">save ${tk(p.price - p.discount)}</small>` : `<b>${tk(p.price)}</b>`}</div>
   <span class="ag-badge ${p.out ? 'out' : 'in'}">${p.out ? 'Stock out' : 'Available'}</span>
 </li>`).join('')}
 </ul>
@@ -576,7 +589,7 @@ ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-l
    *  charge, get the total and a ready message to send the customer (Meta Business Suite) to check. Nothing is saved. */
   function orderBuilder(products, who) {
     const st = S();
-    const cat = products.map((p) => ({ id: p.id, n: p.name, s: p.sku || '', p: p.discount || p.price, r: p.price, o: p.out ? 1 : 0, i: p.image_url || '' }));
+    const cat = products.map((p) => ({ id: p.id, n: p.name, s: p.sku || '', p: p.discount || p.price, r: p.price, o: p.out ? 1 : 0, i: p.image_url || '', h: p.highlight || '' }));
     const del = { inside: st.deliveryInside, suburban: st.deliverySuburban ?? null, outside: st.deliveryOutside };
     return `<button type="button" class="ob-fab" id="ob-open" aria-haspopup="dialog">🧾 Create order<span id="ob-fab-n" hidden></span></button>
 <div class="ob" id="ob" hidden role="dialog" aria-modal="true" aria-labelledby="ob-t">
@@ -632,6 +645,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-list img,.ag-ph{width:48px;height:48px;border-radius:10px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-weight:700;font-size:.8rem;color:#7c857f}
 .ag-main{min-width:0;display:flex;flex-direction:column}.ag-main b{font-weight:600}.ag-main small{color:#7c857f;font-size:.78rem}
 .ag-price{text-align:right;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}.ag-price b{font-size:1.05rem}.ag-price s{color:#9aa19c;font-size:.82rem}
+.ag-hl{display:inline-block;margin-bottom:3px;background:#ffeb3b;color:#3a2f00;border:1.5px solid #f9a825;border-radius:7px;padding:2px 8px;font-weight:800;font-size:.8rem;line-height:1.3;white-space:nowrap;box-shadow:0 1px 0 rgba(0,0,0,.08)}
 .ag-disc{color:#c62828}.ag-save{color:#c62828;font-size:.72rem;font-weight:600}
 .ag-badge{font-size:.78rem;font-weight:700;padding:5px 10px;border-radius:99px;white-space:nowrap}.ag-badge.in{background:#e3f4e8;color:#1f6b3d}.ag-badge.out{background:#c62828;color:#fff}
 .ag-empty{text-align:center;color:#7c857f;padding:30px}
@@ -665,7 +679,7 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-res,.ob-cart{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .ob-res li button{width:100%;display:grid;grid-template-columns:36px 1fr auto;gap:10px;align-items:center;text-align:left;border:1px solid #e6e3da;background:#fbfaf7;border-radius:10px;padding:8px;font:inherit;cursor:pointer;color:inherit}
 .ob-res li button:disabled{opacity:.55;cursor:not-allowed}.ob-res img,.ob-res .ph{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-size:.7rem;font-weight:700;color:#7c857f}
-.ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
+.ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .ag-hl,.ob-cart .ag-hl{margin:2px 0 0;font-size:.72rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
 .ob-cart li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;border-bottom:1px dashed #e6e3da;padding:8px 0}
 .ob-cart .nm{font-weight:600;line-height:1.25}.ob-cart .nm small{display:block;color:#7c857f;font-weight:400}
 .ob-q{display:flex;align-items:center;border:1.5px solid #ddd9cf;border-radius:10px;overflow:hidden}.ob-q button{width:38px;height:38px;border:0;background:#f4f3ee;font:700 1.1rem inherit;cursor:pointer}.ob-q input{width:44px;height:38px;border:0;text-align:center;font:700 16px inherit;-moz-appearance:textfield}

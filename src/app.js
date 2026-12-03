@@ -21,6 +21,7 @@ import * as tasks from './tasks.js';
 import * as checker from './checker.js';
 import * as auditor from './auditor/index.js';
 import * as notifications from './notifications.js';
+import { sizeColors } from './sizes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
@@ -644,7 +645,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     counts.deleted = deleted.length;
     const pages = Math.max(1, Math.ceil(list.length / per));
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
-    return V.productsPage({ products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
+    return V.productsPage({ sizeColor: sizeColors(everything), products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
       // whole inventory (not just the search): stock × cost price and stock × selling price
       stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),

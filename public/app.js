@@ -1206,7 +1206,7 @@ document.addEventListener('change', (e) => {
   });
   // discount price saves by itself when you leave the box (or press Enter)
   card.addEventListener('change', (e) => {
-    const inp = e.target.closest('.agent-table .disc-form input[name="discount_price"], .agent-table .note-form input[name="agent_note"]');
+    const inp = e.target.closest('.agent-table .disc-form input[name="discount_price"], .agent-table .note-form input[name="agent_note"], .agent-table .hl-form input[name="agent_highlight"]');
     if (inp && inp.value !== inp.defaultValue) inp.form.requestSubmit();
   });
 })();

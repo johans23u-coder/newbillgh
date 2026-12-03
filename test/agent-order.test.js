@@ -141,3 +141,30 @@ describe('📣 stock news pops up full screen for agents', () => {
     assert.ok(!(await admin.text('/prices')).includes('nw-data'));
   });
 });
+
+describe('highlight box for agents and product sizes on the Products page', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('admin adds a highlight; agents see it next to the price and in Create order', async () => {
+    const id = app.repo.saveProduct({ name: 'COSRX Snail Essence 100ml', sku: '6601', price: 1500, cost: 900, stock: 5, active: 1 });
+    let r = await admin.post(`/inventory/agent/${id}/highlight`, { agent_highlight: '  BIG   100 ML ' });
+    assert.match(admin.flash().text, /highlight “BIG 100 ML” saved/);
+    assert.match(await admin.text('/inventory/agent'), /name="agent_highlight" maxlength="40" value="BIG 100 ML"/);
+    const h = await admin.text('/prices');
+    assert.match(h, /<div class="ag-price"><span class="ag-hl">BIG 100 ML<\/span><b>৳1,500<\/b>/);
+    const d = JSON.parse(h.match(/<script type="application\/json" id="ob-data">([^<]*)<\/script>/)[1]);
+    assert.equal(d.cat.find((p) => p.id === id).h, 'BIG 100 ML');
+    r = await admin.post(`/inventory/agent/${id}/highlight`, { agent_highlight: '' });
+    assert.match(admin.flash().text, /highlight removed/);
+  });
+  test('sizes in names are bold; the same product in two sizes gets red and blue', async () => {
+    app.repo.saveProduct({ name: 'Rose Toner 30 ML', sku: '6602', price: 500, cost: 200, stock: 5, active: 1 });
+    app.repo.saveProduct({ name: 'Rose Toner 100ml', sku: '6603', price: 1200, cost: 500, stock: 5, active: 1 });
+    app.repo.saveProduct({ name: 'Clay Mask 50g', sku: '6604', price: 700, cost: 300, stock: 5, active: 1 });
+    const h = await admin.text('/products?per=100');
+    assert.match(h, /Rose Toner <b class="sz sz-red">30 ML<\/b>/, 'smaller size red');
+    assert.match(h, /Rose Toner <b class="sz sz-blue">100ml<\/b>/, 'bigger size blue');
+    assert.match(h, /Clay Mask <b class="sz">50g<\/b>/, 'only one size: bold, no colour');
+  });
+});
