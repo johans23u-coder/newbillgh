@@ -636,6 +636,23 @@ export function createRepo(db, opts) {
   }
 
   /** Put back (+1) or take out (-1) the units an order holds (ordered minus already returned). */
+  // Packing a pending order takes its products out of stock (like confirming). Packed products are physically there,
+  // so a shortage doesn't stop packing — stock goes negative and the order history says so.
+  function takeOnPack(id, user) {
+    const o = q('SELECT id, status, stock_held FROM orders WHERE id = ?').get(id);
+    if (!o || o.status !== 'pending' || o.stock_held) return;
+    const short = shortages(id);
+    restock(id, -1, 'Order packed', user);
+    q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
+    addEvent(id, 'stock', `Stock taken — order packed${short.length ? ` (stock went negative: ${shortageText(short)})` : ''}`, user?.name);
+  }
+  function releaseOnUnpack(id, user, why = 'Packing undone') {
+    const o = q('SELECT id, status, stock_held FROM orders WHERE id = ?').get(id);
+    if (!o || o.status !== 'pending' || !o.stock_held) return;
+    restock(id, +1, why, user);
+    q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
+    addEvent(id, 'stock', `Stock back — ${why.toLowerCase()}`, user?.name);
+  }
   function restock(orderId, sign, reason = null, user = null) {
     const inv = q('SELECT invoice_no FROM orders WHERE id = ?').get(orderId)?.invoice_no;
     for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(orderId)) {
@@ -881,7 +898,10 @@ export function createRepo(db, opts) {
       const { customer_name, customer_address, phone } = validateCustomer(d);
       const pb = prebookInput(d, o.prebook_date && o.prebook_date < daysAgo(0, tz) ? o.prebook_date : daysAgo(0, tz));
       return tx(db, () => {
-        const held = Boolean(o.stock_held);
+        // a packed pending order holds stock: give it back for the edit, take it again below if it stays packed
+        const packedHeld = o.status === 'pending' && Boolean(o.stock_held);
+        if (packedHeld) { restock(id, +1, 'Order edited (packed items back)', user); q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id); }
+        const held = Boolean(o.stock_held) && !packedHeld;
         const credit = new Map();
         if (held) {
           for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(id)) {
@@ -913,8 +933,8 @@ export function createRepo(db, opts) {
         }
         if (o.packed_at && itemSig() !== before) { // products or quantities changed → the packed parcel is different, scan it again
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
-          addEvent(id, 'packing', 'Packing reset — products changed, scan it again', user?.name);
-        }
+          addEvent(id, 'packing', `Packing reset — products changed, scan it again${packedHeld ? ' (stock given back)' : ''}`, user?.name);
+        } else if (packedHeld) takeOnPack(id, user); // still packed → stock out again
         return id;
       });
     },
@@ -1295,6 +1315,7 @@ export function createRepo(db, opts) {
       });
       if (batchNotes.length) addEvent(id, 'packing', `🏷 Batch picked at packing — ${batchNotes.join('; ')}`, user?.name);
       q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'scan', ship_unscanned = NULL, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      takeOnPack(id, user);
       addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
       return repo.getOrder(id);
     },
@@ -1348,7 +1369,10 @@ export function createRepo(db, opts) {
       if (!o) throw new UserError(`No order found for “${String(code || '').trim().slice(0, 40)}”`);
       if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status.replace(/_/g, ' ')} — only pending orders can be quick-packed`);
       if (o.packed_at) throw new UserError(`${o.invoice_no} is already packed${o.packed_by ? ` (by ${o.packed_by})` : ''}`);
-      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'quick', updated_at = datetime('now') WHERE id = ?").run(user?.name || null, o.id);
+      tx(db, () => {
+        q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'quick', updated_at = datetime('now') WHERE id = ?").run(user?.name || null, o.id);
+        takeOnPack(o.id, user);
+      });
       addEvent(o.id, 'packing', 'Packed by quick scan — invoice / parcel ID only, products not scanned', user?.name);
       return repo.getOrder(o.id);
     },
@@ -1364,7 +1388,10 @@ export function createRepo(db, opts) {
         if (except.has(o.id)) continue;
         const why = skip(o.id);
         if (why) { skipped.push(`${o.invoice_no}: ${why}`); continue; }
-        q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'bulk', updated_at = datetime('now') WHERE id = ? AND packed_at IS NULL AND status = 'pending'").run(user?.name || null, o.id);
+        tx(db, () => {
+          q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'bulk', updated_at = datetime('now') WHERE id = ? AND packed_at IS NULL AND status = 'pending'").run(user?.name || null, o.id);
+          takeOnPack(o.id, user);
+        });
         addEvent(o.id, 'packing', 'Packed with “Send others to Packed” — not scanned (the order was not in the not-packed scan list)', user?.name);
         packed++;
       }
@@ -1386,7 +1413,10 @@ export function createRepo(db, opts) {
       }
       if (to === 'unpack') {
         if (o.status !== 'pending' || !o.packed_at) throw new UserError(`${o.invoice_no} isn't packed`);
-        q("UPDATE orders SET packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
+        tx(db, () => {
+          q("UPDATE orders SET packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
+          releaseOnUnpack(id, user);
+        });
         addEvent(id, 'status', 'Packed → pending (packing undone)', user?.name);
         return true;
       }
