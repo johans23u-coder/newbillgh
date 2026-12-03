@@ -1133,3 +1133,7 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .pb-box.due form { margin-top: 4px; }
 .pb-box.done { color: var(--ok, #2e7d32); background: #eef7ee; border-color: #c8e6c9; }
 .pb-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 99px; background: #8d6e63; color: #fff; font-size: .7rem; font-weight: 700; text-align: center; line-height: 18px; }
+
+/* ---------- order form colours ---------- */
+#order-form .psearch input { background: #eef6ff; }
+#order-form textarea[name="customer_address"] { background: #effaf1; }
