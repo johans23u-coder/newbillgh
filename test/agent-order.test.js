@@ -78,3 +78,46 @@ describe('agent orders saved from the price list, advance verification, totals, 
     assert.match(h, /⚠ 2 IPs/); assert.match(h, /1 wrong password/);
   });
 });
+
+describe('📣 stock news pops up full screen for agents', () => {
+  let mock; let app; let admin; let agent; let P;
+  before(async () => {
+    mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123');
+    P = app.repo.saveProduct({ name: 'Neem Soap', sku: '5701', price: 250, cost: 90, stock: 10, active: 1 });
+    await admin.post('/inventory/agent/users', { name: 'Tania', username: 'tania', password: 'agentpass1' });
+    agent = browser(app.base); await agent.post('/prices/login', { username: 'tania', password: 'agentpass1' });
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+  const news = async () => { const h = await agent.text('/prices'); const m = h.match(/<script type="application\/json" id="nw-data">([^<]*)<\/script>/); return m ? JSON.parse(m[1]) : []; };
+
+  test('stock out → red news for each agent until Understood; a quick switch back is treated as a misclick', async () => {
+    assert.deepEqual(await news(), []);
+    await admin.post(`/inventory/agent/${P}/stockout`, { out: '1' });
+    let n = await news();
+    assert.equal(n.length, 1); assert.equal(n[0].k, 'out'); assert.equal(n[0].n, 'Neem Soap');
+    assert.match(await agent.text('/prices'), /<script src="\/public\/agent-news\.js\?v=\w+" defer>/);
+    await agent.post(`/prices/news/${n[0].id}/seen`);
+    assert.deepEqual(await news(), [], 'gone after Understood');
+    // back in stock later → green news
+    app.ctx.db.prepare("UPDATE agent_news SET created_at = datetime('now', '-10 minutes')").run();
+    await admin.post(`/inventory/agent/${P}/stockout`, { out: '0' });
+    n = await news(); assert.equal(n.length, 1); assert.equal(n[0].k, 'in');
+    // misclick: out then in within 2 minutes → nothing new for agents
+    await agent.post(`/prices/news/${n[0].id}/seen`);
+    await admin.post(`/inventory/agent/${P}/stockout`, { out: '1' });
+    await admin.post(`/inventory/agent/${P}/stockout`, { out: '0' });
+    assert.deepEqual(await news(), []);
+    // two changes → two screens, in order
+    const Q = app.repo.saveProduct({ name: 'Aloe Cream', sku: '5702', price: 400, cost: 150, stock: 5, active: 1 });
+    app.ctx.db.prepare("UPDATE agent_news SET created_at = datetime('now', '-10 minutes')").run();
+    await admin.post(`/inventory/agent/${P}/stockout`, { out: '1' });
+    await admin.post(`/inventory/agent/${Q}/stockout`, { out: '1' });
+    n = await news(); assert.deepEqual(n.map((x) => x.n), ['Neem Soap', 'Aloe Cream']);
+    // a new agent doesn't get old news
+    await admin.post('/inventory/agent/users', { name: 'Nila', username: 'nila', password: 'agentpass1' });
+    const nila = browser(app.base); await nila.post('/prices/login', { username: 'nila', password: 'agentpass1' });
+    assert.ok(!(await nila.text('/prices')).includes('nw-data'));
+    // billing staff looking at the price list don't get the screens
+    assert.ok(!(await admin.text('/prices')).includes('nw-data'));
+  });
+});

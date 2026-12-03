@@ -34,6 +34,24 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   created_at TEXT NOT NULL DEFAULT (datetime('now')), seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );`);
 
+  // -------- 📣 stock news: every Stock out / Available change pops up full screen for each agent until they press Understood --------
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_news (id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, kind TEXT NOT NULL, by_name TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));`);
+  if (!q('PRAGMA table_info(agents)').all().some((c) => c.name === 'news_seen_id')) {
+    db.exec('ALTER TABLE agents ADD COLUMN news_seen_id INTEGER NOT NULL DEFAULT 0');
+    db.exec('UPDATE agents SET news_seen_id = COALESCE((SELECT MAX(id) FROM agent_news), 0)'); // no backlog for existing agents
+  }
+  function addNews(productId, out, by) {
+    // switched back within 2 minutes = a misclick: remove the first news instead of sending two
+    const last = q("SELECT * FROM agent_news WHERE product_id = ? ORDER BY id DESC LIMIT 1").get(productId);
+    if (last && last.kind !== (out ? 'out' : 'in') && last.created_at >= new Date(Date.now() - 120e3).toISOString().replace('T', ' ').slice(0, 19)) {
+      q('DELETE FROM agent_news WHERE id = ?').run(last.id);
+      return;
+    }
+    q('INSERT INTO agent_news (product_id, kind, by_name) VALUES (?,?,?)').run(productId, out ? 'out' : 'in', by || null);
+  }
+  const newsFor = (agent) => q(`SELECT n.id, n.kind, n.created_at, p.name, p.sku, p.price, p.image_url FROM agent_news n JOIN products p ON p.id = n.product_id
+    WHERE n.id > ? AND p.deleted_at IS NULL ORDER BY n.id LIMIT 50`).all(agent.news_seen_id || 0);
+
   // -------- settings --------
   const cfg = () => {
     const st = repo.getSettings();
@@ -62,7 +80,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
       if (!name) throw new ctx.UserError('Name is required');
       if (!/^[a-z0-9._-]{3,32}$/.test(username)) throw new ctx.UserError('Username: 3–32 letters, numbers, dot, dash or underscore');
       if (String(password || '').length < 6) throw new ctx.UserError('Password must be at least 6 characters');
-      try { return Number(q('INSERT INTO agents (name, username, password_hash) VALUES (?,?,?)').run(name, username, hashPassword(password)).lastInsertRowid); } catch (e) {
+      try { return Number(q('INSERT INTO agents (name, username, password_hash, news_seen_id) VALUES (?,?,?, COALESCE((SELECT MAX(id) FROM agent_news), 0))').run(name, username, hashPassword(password)).lastInsertRowid); } catch (e) {
         if (String(e.message).includes('UNIQUE')) throw new ctx.UserError(`Username "${username}" is already taken`);
         throw e;
       }
@@ -106,6 +124,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     if (!p || p.deleted_at) return redirect(res, back(req, '/inventory/agent'), { type: 'error', text: 'Product not found' });
     const out = b.get('out') === '1';
     q('UPDATE products SET stock_out = ? WHERE id = ?').run(out ? 1 : 0, id);
+    if (Boolean(p.stock_out) !== out) addNews(p.id, out, req.user?.name); // agents see it full screen
     redirect(res, back(req, '/inventory/agent'), { type: 'ok', text: `${p.name}: ${out ? 'Stock out' : 'Available'} for agents` });
   }, { perm: editPerm });
 
@@ -421,6 +440,13 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     return { from, to: today, people, list, pending };
   };
 
+  on('POST', '/prices/news/:id/seen', (req, res, { id }) => {
+    const agent = A.fromToken(req.cookies.agent_sid);
+    if (!agent) return ctx.json(res, 401, { error: 'Please sign in again' });
+    q('UPDATE agents SET news_seen_id = MAX(news_seen_id, ?) WHERE id = ?').run(Number(id) || 0, agent.id);
+    ctx.json(res, 200, { ok: true });
+  }, { auth: false });
+
   /** Admin view of who checked what. */
   const riskLog = (who) => ({
     people: q(`SELECT who, COUNT(*) AS checks, COUNT(DISTINCT phone) AS numbers, MAX(created_at) AS last,
@@ -438,7 +464,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     if (!agent && !staff) return send(res, 200, shell(S().shop, loginForm(req.url_.searchParams.get('e'))), headers);
     const h = { ...headers };
     if (agent) h['Set-Cookie'] = agentCookie(req.cookies.agent_sid, SESSION_DAYS); // keep the session alive
-    send(res, 200, shell(S().shop, priceList(agent ? agent.name : req.user.name, Boolean(agent)), true), h);
+    send(res, 200, shell(S().shop, priceList(agent ? agent.name : req.user.name, Boolean(agent), agent ? newsFor(agent) : []), true), h);
   }, { auth: false });
 
   on('POST', '/prices/login', async (req, res) => {
@@ -475,7 +501,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
   <button>Sign in</button></form>`;
   }
 
-  function priceList(who, isAgent) {
+  function priceList(who, isAgent, news = []) {
     const dOn = discOn();
     const products = repo.listProducts({ sort: 'name_asc', includeInactive: false }).map((p) => ({
       ...p, ...agentView(p, dOn),
@@ -504,7 +530,8 @@ ${products.map((p) => `<li class="${p.out ? 'is-out' : ''}" data-s="${esc(`${p.n
 </li>`).join('')}
 </ul>
 <p class="ag-empty" id="ag-none" hidden>No product matches.</p>
-${orderBuilder(products, who)}`;
+${orderBuilder(products, who)}
+${news.length ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-live="assertive"></div><script type="application/json" id="nw-data">${JSON.stringify(news.map((n) => ({ id: n.id, k: n.kind, n: n.name, s: n.sku || '', p: n.price, i: n.image_url || '', t: n.created_at }))).replace(/</g, '\\u003c')}</script>` : ''}`;
   }
 
   /** 🧾 Order message builder for agents: pick products, add the customer's number and address and the delivery
@@ -613,7 +640,25 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-adv{display:grid;grid-template-columns:1fr 1.4fr;gap:8px}.ob-adv label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:.85rem}.ob-adv input{width:100%;padding:12px;border:1.5px solid #ddd9cf;border-radius:10px;font:inherit;font-size:16px}.ob-adv input:focus{outline:none;border-color:#2f7d4f}
 @media(max-width:420px){.ob-adv{grid-template-columns:1fr}}.ob-opt{font-weight:400;color:#7c857f}.ob-total .adv{color:#8a5a00}.ob-hint.ok{color:#1f6b3d;font-weight:600}.ob-hint.bad{color:#a61f1f;font-weight:600}
 .ob-clear{padding:14px 16px;border:1.5px solid #ddd9cf;border-radius:12px;background:#fff;font:600 .95rem inherit;cursor:pointer;color:#7a2a22}
-body.ob-open{overflow:hidden}.wrap{padding-bottom:90px}
+body.ob-open{overflow:hidden}
+.nw{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px;color:#fff;overflow:auto}
+.nw.out{background:radial-gradient(120% 80% at 50% 0%,#e53935 0%,#a3151b 55%,#5e0b10 100%)}.nw.in{background:radial-gradient(120% 80% at 50% 0%,#43a047 0%,#1b6b34 55%,#0b3b1d 100%)}
+.nw-card{width:100%;max-width:440px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;margin:auto 0;animation:nwin .45s cubic-bezier(.2,.9,.3,1.2)}
+@keyframes nwin{from{opacity:0;transform:scale(.88) translateY(18px)}}
+.nw-step{font-weight:700;font-size:.82rem;line-height:1;background:rgba(255,255,255,.18);border-radius:99px;padding:6px 12px;letter-spacing:.02em}
+.nw-icon{width:150px;height:150px;border-radius:50%;display:grid;place-items:center;font-size:4.4rem;background:rgba(255,255,255,.14);box-shadow:0 0 0 12px rgba(255,255,255,.08),0 0 0 24px rgba(255,255,255,.04);animation:nwpulse 1.6s ease-in-out infinite}
+@keyframes nwpulse{50%{box-shadow:0 0 0 18px rgba(255,255,255,.1),0 0 0 36px rgba(255,255,255,.03)}}
+.nw-big{font-weight:900;font-size:2.3rem;line-height:1.05;letter-spacing:.02em;margin:0;text-transform:uppercase}.nw-sub{margin:-6px 0 0;font-size:1rem;opacity:.92}
+.nw-prod{width:100%;background:#fff;color:#18241e;border-radius:18px;padding:16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;box-shadow:0 18px 40px rgba(0,0,0,.25)}
+.nw-prod img,.nw-prod .ph{width:150px;height:150px;border-radius:16px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-weight:800;font-size:2.4rem;color:#7c857f}
+.nw-prod b{display:block;font-size:1.15rem;line-height:1.25}.nw-prod small{color:#7c857f}.nw-prod .pr{font-weight:800;margin-top:2px}
+.nw.out .nw-prod{border:3px solid #ffcdd2}.nw.in .nw-prod{border:3px solid #c8e6c9}
+.nw-when{font-size:.85rem;opacity:.85}
+.nw-ok{width:100%;padding:17px;border:0;border-radius:16px;background:#fff;font-family:inherit;font-weight:800;font-size:1.2rem;cursor:pointer;box-shadow:0 10px 26px rgba(0,0,0,.25)}
+.nw.out .nw-ok{color:#b71c1c}.nw.in .nw-ok{color:#1b6b34}.nw-ok:active{transform:scale(.98)}.nw-ok:focus-visible{outline:4px solid rgba(255,255,255,.7);outline-offset:3px}
+@media (max-height:700px){.nw-icon,.nw-prod img,.nw-prod .ph{width:120px;height:120px}.nw-icon{font-size:3.4rem}}
+@media (prefers-reduced-motion:reduce){.nw-card,.nw-icon{animation:none}}
+body.nw-open{overflow:hidden}.wrap{padding-bottom:90px}
 @media(max-width:560px){.ag-list li{grid-template-columns:42px 1fr auto;}.ag-badge{grid-column:2/4;justify-self:start}.ag-list img,.ag-ph{width:42px;height:42px}}
 </style></head><body>
 <header><b>${esc(shop.name)} · Price list</b>${list ? `<small>updated ${now} · refreshes every minute</small>` : ''}</header>
@@ -643,7 +688,7 @@ items.forEach(li=>{const ok=(!words.length||words.every(w=>li._s.includes(w))||l
 document.getElementById('ag-none').hidden=n>0;cnt.textContent=words.length||f||(cat&&cat.value)?n+' of '+items.length+' products':'';document.querySelectorAll('.ag-filters button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));
 try{sessionStorage.setItem(key,JSON.stringify({q:q.value,f,c:cat?cat.value:''}));}catch(e){}};
 q.addEventListener('input',later);q.addEventListener('search',later);q.addEventListener('keydown',(ev)=>{if(ev.key==='Escape'){q.value='';apply();}else if(ev.key==='Enter'){ev.preventDefault();q.blur();}});cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
-setInterval(()=>{if(window.obBusy&&window.obBusy())return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
-</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
+setInterval(()=>{if((window.obBusy&&window.obBusy())||(window.nwBusy&&window.nwBusy()))return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
+</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-news.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
   }
 }
