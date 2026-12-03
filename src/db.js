@@ -964,9 +964,11 @@ export function createRepo(db, opts) {
       if (up === 'not_printed') where.push('o.printed_at IS NULL');
       if (tag) { where.push("(',' || COALESCE(o.tags,'') || ',' || COALESCE(o.status_tags,'') || ',') LIKE ?"); args.push(`%,${tag},%`); }
       if (search) {
-        where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
+        // also finds orders that contain a product (by product name or SKU)
+        where.push(`(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?
+          OR EXISTS (SELECT 1 FROM order_items si LEFT JOIN products sp ON sp.id = si.product_id WHERE si.order_id = o.id AND (si.name LIKE ? OR sp.name LIKE ? OR sp.sku LIKE ?)))`);
         const s = `%${search}%`;
-        args.push(s, s, s, s, s);
+        args.push(s, s, s, s, s, s, s, s);
       }
       dateFilter(from, to, where, args);
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';

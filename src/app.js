@@ -311,7 +311,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
     // No "All" tab: the list opens on Pending. A search, tag, source, date or special filter still looks through every status.
     else if (!f.status && !f.q && !f.cod && !f.tag && !f.source && !f.from && !f.to && !f.up) f.status = 'pending'; // (per page doesn't count as a filter)
-    const pageSize = Number(f.per) || 50; // 50 / 100 / 200 orders per page
+    // Pending: one long page (every order, just scroll). Other tabs: 50 / 100 / 200 per page.
+    const pageSize = f.status === 'pending' ? 5000 : Number(f.per) || 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
     page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(), notUploaded: repo.notUploadedCount(), prebookCount: repo.prebookCount(),

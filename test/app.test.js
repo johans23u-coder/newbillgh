@@ -366,6 +366,17 @@ describe('main app', () => {
     app.repo.setStatus(a, 'cancelled');
   });
 
+  test('orders search finds orders by product; Pending is one page', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Zebra Snail Mucin', sku: 'ZSM-77', price: 300, cost: 200, stock: 10, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Prod Search', customer_phone: '01766666661', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    for (const term of ['Zebra Snail', 'zsm-77', 'mucin']) assert.ok(app.repo.listOrders({ search: term, limit: 50 }).rows.some((r) => r.id === id), term);
+    assert.match(await (await admin.get('/orders?q=Zebra+Snail')).text(), new RegExp(app.repo.getOrder(id).invoice_no));
+    const pend = await (await admin.get('/orders?status=pending')).text();
+    assert.match(pend, /All pending orders on one page/);
+    assert.doesNotMatch(pend, /Next →/);
+    app.repo.setStatus(id, 'cancelled');
+  });
+
   test('Bangla digits in the mobile number become English digits', async () => {
     assert.equal(enDigits('০১৭১২৩৪৫৬৭৮'), '01712345678');
     assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st', '111th']);
