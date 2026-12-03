@@ -440,7 +440,7 @@ export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortag
     ? `<button class="btn" disabled title="${shortTitle}">✓ Mark confirmed</button>`
     : statusBtn(o.id, 'confirmed', '✓ Mark confirmed', ''));
   if (open && can(user, 'courier')) {
-    const why = !steadfastOn ? 'Connect Steadfast on the Courier page' : short ? shortTitle : '';
+    const why = !steadfastOn ? 'Connect Steadfast on the Courier page' : short && o.status !== 'pending' ? shortTitle : '';
     btns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${why ? `disabled title="${why}"` : ''}>Send to Steadfast</button></form>`);
   }
   if (open) btns.push(`<a class="btn ghost" href="/orders/${o.id}/edit">Edit</a>`);

@@ -105,11 +105,13 @@ export async function sendOrder(repo, client, orderId, user = null) {
   if (['cancelled', 'returned', 'delivered'].includes(o.status)) throw new Error(`Cannot send a ${o.status} order`);
   if (!client.configured) throw new Error('Steadfast is not connected — add the API keys on the Courier page');
   if (repo.settings?.().requirePacking && !o.packed_at) throw new Error(`${o.invoice_no} isn't packed yet — scan it at the Packing station first`);
-  const short = repo.stockShortages(orderId);
+  // A pending order can go to the courier even without stock (stock may go negative).
+  const pending = o.status === 'pending';
+  const short = pending ? [] : repo.stockShortages(orderId);
   if (short.length) throw new Error(`${o.invoice_no}: ${shortageText(short)}. Add stock before sending.`);
   const c = await client.createOrder(o);
   repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status }, user);
-  repo.setStatus(orderId, 'shipped', { source: 'steadfast', user });
+  repo.setStatus(orderId, 'shipped', { source: 'steadfast', user, force: pending });
   return c;
 }
 

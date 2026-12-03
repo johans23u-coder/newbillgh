@@ -334,6 +334,19 @@ describe('main app', () => {
     assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
   });
 
+  test('a pending order can be sent to the courier without stock', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Out Spice', sku: '7701', price: 300, cost: 200, stock: 0, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Nila', customer_phone: '01766666601', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));
+    assert.equal(app.repo.getOrder(id).status, 'pending');
+    const html = await (await admin.get(`/orders/${id}`)).text();
+    assert.match(html, /<button class="btn" >Send to Steadfast/, 'send button is enabled');
+    const n = sent.length;
+    await admin.post(`/orders/${id}/send`);
+    assert.equal(sent.length, n + 1, 'parcel created');
+    assert.equal(app.repo.getOrder(id).status, 'shipped');
+    assert.equal(app.repo.getProduct(p.id).stock, -2, 'stock goes negative');
+  });
+
   test('stock rule: an order can only be confirmed when every product is in stock', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Rare Saffron', sku: 'RS1', price: 900, cost: 600, stock: 2, active: 1 }));
     // the reported case: stock 2, order 3
@@ -360,11 +373,6 @@ describe('main app', () => {
     await admin.post('/orders/bulk', bulk);
     assert.equal(admin.flash().type, 'error');
     assert.equal(app.repo.getOrder(id).status, 'pending');
-    // 3. sending to the courier is refused BEFORE a parcel is booked
-    const n = sent.length;
-    await admin.post(`/orders/${id}/send`);
-    assert.equal(sent.length, n, 'no Steadfast parcel created');
-    assert.match(admin.flash().text, /Add stock before sending/);
     // 4. the order page explains and disables Confirm
     const html = await (await admin.get(`/orders/${id}`)).text();
     assert.match(html, /Can’t confirm yet/);
