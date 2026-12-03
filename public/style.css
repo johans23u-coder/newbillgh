@@ -1066,3 +1066,55 @@ tr.ao-rep td { opacity: .55; } .ao-rep-note { color: #8a5a00; white-space: nowra
 .items .w-price { width: 128px; } .it-pr .money input { width: 100%; } .it-pr .it-list { display: block; font-size: .74rem; margin-top: 2px; white-space: nowrap; }
 .items tr.price-cut .in-price { background: #fff4d6; border-color: #e2b13c; }
 .price-cut-note { margin: 4px 0 10px; padding: 8px 10px; border-radius: 9px; background: #fff4d6; color: #7a5200; font-size: .86rem; } .price-cut-note.over { background: #fdecea; color: #8c241a; font-weight: 600; }
+
+/* ================= invoice print: A5 landscape, or 2 per A4 portrait ================= */
+body.print-invoices .inv-pages { padding: 14px 0 30px; }
+body.print-invoices .sheet { width: 210mm; height: 147.8mm; max-width: none; margin: 0 auto 14px; padding: 5mm 8mm 4mm; box-sizing: border-box; border-radius: 0; overflow: hidden;
+  background: #fff; color: #000; box-shadow: 0 1px 6px rgba(0,0,0,.18); position: relative; font-size: var(--fs, 10pt); line-height: 1.28; }
+body.print-invoices .sheet.tall { height: auto; min-height: 147.8mm; overflow: visible; }
+.sheet-in { display: flex; flex-direction: column; min-height: 100%; }
+.inv-top { text-align: center; border-bottom: 1.5px solid #000; padding-bottom: 1.5mm; margin-bottom: 2mm; }
+.inv-top .logo { height: 9mm; display: block; margin: 0 auto 1mm; }
+.inv-top h1 { margin: 0; font-size: 1.75em; line-height: 1.1; letter-spacing: .02em; display: block; text-align: center; }
+.inv-parcel { font-size: 1.45em; margin-top: .6mm; }
+.inv-parcel b { font-weight: 800; letter-spacing: .04em; }
+.inv-top .parcel-bc { align-items: center; margin: .6mm 0 0; }
+.inv-top .parcel-bc svg.barcode { height: 9mm; width: auto; margin: 0 auto; }
+.inv-shop { margin: .8mm 0 0; font-size: .85em; color: #333; }
+.inv-mid { display: flex; justify-content: space-between; gap: 6mm; margin-bottom: 2mm; }
+.sheet .inv-to { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inv-no { text-align: right; flex: none; }
+.inv-no h2 { margin: 0; font-size: 1em; letter-spacing: .14em; color: #000; }
+.inv-no .inv-bc { justify-content: flex-end; margin: .6mm 0 0; }
+.inv-no svg.barcode { height: 6mm; width: auto; }
+body.print-invoices .sheet table { width: 100%; border-collapse: collapse; font-size: 1em; }
+body.print-invoices .sheet th, body.print-invoices .sheet td { padding: .7mm 1.5mm; border-bottom: .3mm solid #bbb; vertical-align: top; text-transform: none; letter-spacing: 0; color: #000; font-size: 1em; }
+body.print-invoices .sheet thead th { border-bottom: .4mm solid #000; font-weight: 700; }
+body.print-invoices .sheet td:first-child, body.print-invoices .sheet th:first-child { width: 6mm; }
+body.print-invoices .sheet td:nth-child(2) { overflow-wrap: anywhere; }
+body.print-invoices .sheet td.r, body.print-invoices .sheet th.r { white-space: nowrap; }
+body.print-invoices .sheet tfoot td { border-bottom: 0; padding-top: .4mm; padding-bottom: .4mm; }
+body.print-invoices .sheet tfoot tr:first-child td { border-top: .4mm solid #000; }
+body.print-invoices .sheet tr.due td { border-top: .3mm solid #000; font-size: 1.12em; }
+.sheet .lot-line { font-size: .82em; color: #333; }
+.inv-foot { margin-top: auto; padding-top: 1.5mm; display: flex; justify-content: space-between; gap: 4mm; font-size: .82em; color: #333; flex-wrap: wrap; }
+.inv-foot .thanks { margin: 0 0 0 auto; text-align: right; color: #333; }
+.lay-pick { display: inline-flex; gap: 4px; }
+.lay-pick .btn.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+/* 2 per A4: halves of exactly half an A4 page, dashed cut line between them */
+body.print-invoices.lay-a4 .sheet { height: 148.5mm; margin-bottom: 0; box-shadow: none; }
+body.print-invoices.lay-a4 .sheet.tall { height: auto; min-height: 148.5mm; }
+body.print-invoices.lay-a4 .sheet:nth-child(even) { height: 148.3mm; margin-bottom: 14px; }
+body.print-invoices.lay-a4 .sheet:nth-child(odd)::after { content: "✂ cut here"; position: absolute; left: 0; right: 0; bottom: 0; border-bottom: .35mm dashed #000; font-size: 7pt; line-height: 1.2; padding-left: 2mm; color: #555; }
+body.print-invoices.lay-a4 .sheet:nth-child(odd):last-child::after { display: none; }
+@media screen { body.print-invoices.lay-a4 .sheet { outline: 1px solid #d5d2ca; } }
+@media print {
+  html, body.print-invoices { margin: 0; padding: 0; background: #fff; }
+  body.print-invoices .inv-pages { padding: 0; }
+  body.print-invoices .sheet { margin: 0; box-shadow: none; outline: 0; break-after: page; break-inside: avoid; }
+  body.print-invoices.lay-a4 .sheet:nth-child(odd) { break-after: auto; }
+  body.print-invoices.lay-a4 .sheet:nth-child(even) { margin-bottom: 0; }
+  body.print-invoices .sheet:last-child { break-after: auto; }
+  body.print-invoices .sheet.tall { break-inside: auto; }
+  body.print-invoices * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
