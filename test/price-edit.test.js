@@ -9,7 +9,7 @@ describe('order prices and higher discount bills', () => {
   before(async () => {
     mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123');
     await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
-    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0' });
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0', notify_discount: '1', notify_discount_pct: '12' });
     P = app.repo.saveProduct({ name: 'Snail Cream', sku: '7701', price: 1000, cost: 500, stock: 50, active: 1 });
     Q = app.repo.saveProduct({ name: 'Sun Gel', sku: '7702', price: 500, cost: 200, stock: 50, active: 1 });
   });
@@ -66,6 +66,27 @@ describe('order prices and higher discount bills', () => {
     app.repo.setSettings({ agent_discount_on: '0' });
     // staff don't see anything about owners being alerted
     assert.ok(!(await (await admin.get('/public/app.js')).text()).includes('owner will be alerted'));
+  });
+
+  test('the limit and on/off switch come from Settings → Owner alerts (e.g. 15%)', async () => {
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0', notify_discount: '1', notify_discount_pct: '15' });
+    let n = mock.sms.length;
+    idFrom(await order([[P, 1, 870]])); await settle(); // 13% below
+    assert.equal(mock.sms.length, n, '13% < 15%: no SMS');
+    const id = idFrom(await order([[P, 1, 800]])); await settle(); // 20% below
+    assert.equal(mock.sms.length, n + 1);
+    assert.match(mock.sms.at(-1).message, new RegExp(`${app.repo.getOrder(id).invoice_no}\n01799000111\nTk1,000 to Tk800`));
+    // only discount (no price change): one SMS, in the same format
+    n = mock.sms.length;
+    idFrom(await order([[P, 1]], { discount: '200' })); await settle();
+    assert.equal(mock.sms.length, n + 1);
+    assert.match(mock.sms.at(-1).message, /higher discount\n.*\n01799000111\nTk1,000 to Tk800\nby Admin$/);
+    // switch off: no SMS
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0', notify_discount_pct: '15' });
+    n = mock.sms.length;
+    idFrom(await order([[P, 1, 700]])); await settle();
+    assert.equal(mock.sms.length, n);
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0', notify_discount: '1', notify_discount_pct: '12' });
   });
 
   test('agents can change the price in Create order; more than 12% below → alert + SMS once', async () => {

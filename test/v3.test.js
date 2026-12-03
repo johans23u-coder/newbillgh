@@ -308,7 +308,7 @@ describe('owner alerts', () => {
     await Promise.all([...N.discountPending]);
     assert.equal(mock.sms.length, n + 2);
     const inv = app.repo.getOrder(id).invoice_no;
-    assert.match(mock.sms.at(-1).message, new RegExp(`discount alert: ${inv} 20% off \\(Tk200 of Tk1,000\\)\\. Customer 017\\d{8}\\. By Admin\\.`));
+    assert.match(mock.sms.at(-1).message, new RegExp(`higher discount\\n${inv}\\n017\\d{8}\\nTk1,000 to Tk800\\nby Admin`));
     assert.deepEqual(mock.sms.slice(-2).map((m) => m.to).sort(), ['8801711111111', '8801922222222']);
     // editing without changing the discount does not alert again
     const o = app.repo.getOrder(id);
