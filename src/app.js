@@ -622,6 +622,25 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     json(res, 200, { fav });
   });
 
+  // "Scan NOT packed": the pending orders to keep, then everything else goes to Packed
+  on('GET', '/packing/pending', (req, res) => json(res, 200, { orders: repo.packablePending() }), { perm: 'orders.packing:view' });
+  on('POST', '/packing/keep', async (req, res) => {
+    let body; try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    const o = repo.findOrderByScan(body.code);
+    if (!o) return json(res, 404, { error: `No order found for “${String(body.code || '').trim().slice(0, 40)}”` });
+    if (o.status !== 'pending') return json(res, 422, { error: `${o.invoice_no} is ${o.status.replace(/_/g, ' ')} — not a pending order` });
+    if (o.packed_at) return json(res, 422, { error: `${o.invoice_no} is already packed` });
+    json(res, 200, { order: { id: o.id, invoice_no: o.invoice_no, customer_name: o.customer_name } });
+  }, { perm: 'orders.packing:view' });
+  on('POST', '/packing/pack-others', async (req, res) => {
+    let body; try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    const r = repo.packOthers(Array.isArray(body.except) ? body.except : [], req.user, (id) => {
+      const open = ctx.orderTasks ? ctx.orderTasks(id) : [];
+      return open.length ? `open task — ${open[0].text}` : null;
+    });
+    json(res, 200, r);
+  }, { perm: 'orders.packing:edit' });
+
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
     try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }

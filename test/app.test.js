@@ -401,6 +401,28 @@ describe('main app', () => {
     for (const id of [a, b, c, d]) app.repo.forceCancel(id, { reason: 'test cleanup' });
   });
 
+  test('scan NOT packed, then send every other pending order to Packed', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Keep Pack Gel', sku: '7709', price: 300, cost: 200, stock: 20, active: 1 }));
+    const mk = async (ph) => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Keep Pack', customer_phone: ph, customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    for (const o of app.repo.packablePending()) app.repo.setStatus(o.id, 'cancelled'); // start clean
+    const a = await mk('01766666641'); const b = await mk('01766666642'); const c = await mk('01766666643');
+    app.repo.setConsignment(b, { consignment_id: '55443322', tracking_code: 'K1', courier_status: 'in_review' });
+    assert.match(await admin.text('/packing'), /Scan NOT packed → pack all others/);
+    assert.equal((await (await admin.get('/packing/pending')).json()).orders.length, 3);
+    // scan b by parcel ID → kept
+    let r = await admin.postJson('/packing/keep', { code: '55443322' });
+    assert.equal((await r.json()).order.id, b);
+    assert.equal((await admin.postJson('/packing/keep', { code: 'NOPE' })).status, 404);
+    r = await (await admin.postJson('/packing/pack-others', { except: [b] })).json();
+    assert.deepEqual({ packed: r.packed, kept: r.kept }, { packed: 2, kept: 1 });
+    assert.equal(app.repo.getOrder(a).packed_method, 'bulk'); assert.ok(app.repo.getOrder(c).packed_at);
+    assert.equal(app.repo.getOrder(b).packed_at, null, 'scanned order stays pending');
+    assert.match(await admin.text('/orders?status=packed'), /⚡ bulk packed/);
+    assert.match(await admin.text(`/orders/${a}`), /Bulk packed with “Send others to Packed”/);
+    assert.equal((await admin.postJson('/packing/keep', { code: app.repo.getOrder(a).invoice_no })).status, 422, 'already packed');
+    for (const id of [a, b, c]) app.repo.forceCancel(id, { reason: 'test cleanup' });
+  });
+
   test('orders search finds orders by product; Pending is one page', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Zebra Snail Mucin', sku: 'ZSM-77', price: 300, cost: 200, stock: 10, active: 1 }));
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Prod Search', customer_phone: '01766666661', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
