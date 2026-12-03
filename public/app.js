@@ -1574,64 +1574,63 @@ document.addEventListener('change', (e) => {
   set(); window.addEventListener('resize', set);
 })();
 
-// ---------- ★ quick pick box (New order / New purchase): 5 best sellers or best matches; picked products get their own growing box ----------
+// ---------- "Click to add products" panel (New order / New purchase): always-open list, Code/SKU + Name search, ★ favourites ----------
 document.querySelectorAll('[data-qpick]').forEach((box) => {
   const kind = box.dataset.qpick;
   let cat = [];
   try { cat = JSON.parse(document.getElementById(box.dataset.catalog)?.textContent || '[]'); } catch { /* ignore */ }
-  const byId = new Map(cat.map((p) => [String(p.id), p]));
-  const input = box.querySelector('.qp-input'); const tiles = box.querySelector('.qp-tiles'); const picked = box.querySelector('.qp-picked');
-  const tbody = document.querySelector(box.dataset.tbody);
+  const skuIn = box.querySelector('.qp-sku'); const nameIn = box.querySelector('.qp-name'); const favBtn = box.querySelector('.qp-favbtn'); const list = box.querySelector('.qp-list');
   const escQ = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
   const norm = (s) => String(s || '').toLowerCase();
-  const img = (p) => (p.img ? `<img src="${escQ(p.img)}" alt="">` : `<span class="qp-ph">${escQ(p.name.slice(0, 2).toUpperCase())}</span>`);
-  const top5 = () => {
-    const q = norm(input.value).trim(); const live = cat.filter((p) => !p.off);
-    if (!q) return [...live].sort((a, b) => (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0) || a.name.localeCompare(b.name)).slice(0, 5);
-    const words = q.split(/\s+/).filter(Boolean);
-    return live.filter((p) => words.every((w) => norm(p.name).includes(w) || norm(p.sku).includes(w)))
-      .sort((a, b) => (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) || (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0)).slice(0, 5);
+  let favOnly = false; let shown = [];
+  const filtered = () => {
+    const sku = norm(skuIn.value).trim(); const words = norm(nameIn.value).trim().split(/\s+/).filter(Boolean);
+    let l = cat.filter((p) => !p.off && (!favOnly || p.fav) && (!sku || norm(p.sku).includes(sku)) && words.every((w) => norm(p.name).includes(w)));
+    l.sort((a, b) => (b.fav || 0) - (a.fav || 0) || (sku && norm(a.sku) === sku ? -1 : sku && norm(b.sku) === sku ? 1 : 0)
+      || (words[0] ? (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) : 0)
+      || (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0) || a.name.localeCompare(b.name));
+    return l;
   };
-  const drawTiles = () => {
-    const list = top5();
-    tiles.innerHTML = list.length ? list.map((p, i) => `<button type="button" class="qp-tile" data-qp="${p.id}" role="listitem" style="animation-delay:${i * 40}ms">
-      ${img(p)}<b>${escQ(p.name)}</b><small>${kind === 'order' ? money(p.price) : `cost ${money(p.cost)}`} · ${p.stock} in stock${!input.value && p.s30 ? ` · ${p.s30} sold/30d` : ''}</small></button>`).join('')
-      : '<p class="muted qp-none">No product matches.</p>';
+  const draw = () => {
+    const all = filtered(); shown = all.slice(0, 80);
+    list.innerHTML = shown.length ? shown.map((p) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
+      <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
+      <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}</span>
+        <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
+      <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`).join('')
+      + (all.length > shown.length ? `<p class="muted qp-more">${all.length - shown.length} more — type to narrow</p>` : '')
+      : `<p class="muted qp-none">${favOnly ? 'No favourites yet — tap ☆ on a product.' : 'No product matches.'}</p>`;
   };
-  // picked box: one card per line in the table; − / + / × change the real line
-  const drawPicked = () => {
-    const rows = [...tbody.querySelectorAll('tr')];
-    picked.classList.toggle('on', rows.length > 0);
-    picked.innerHTML = rows.length ? `<div class="qp-ph-head">${rows.length} product${rows.length === 1 ? '' : 's'} picked</div>${rows.map((tr, i) => {
-      const p = byId.get(tr.querySelector('[name="product_id"]').value) || { name: '?' };
-      const qty = tr.querySelector('[name="qty"]')?.value || 1;
-      return `<div class="qp-card" data-row="${i}">${img(p)}<span class="qp-name">${escQ(p.name)}</span>
-        <span class="qp-qty"><button type="button" data-q="-1" aria-label="One less">−</button><b>${escQ(qty)}</b><button type="button" data-q="1" aria-label="One more">+</button></span>
-        <button type="button" class="qp-x" data-q="x" aria-label="Remove ${escQ(p.name)}">×</button></div>`;
-    }).join('')}` : '';
-  };
-  tiles.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-qp]'); if (!t) return;
+  const addIt = (id, el) => {
     const y = window.scrollY;
-    window.__qpAdd?.[kind]?.(t.dataset.qp);
-    t.classList.remove('qp-hit'); void t.offsetWidth; t.classList.add('qp-hit');
+    window.__qpAdd?.[kind]?.(id);
     window.scrollTo({ top: y });
-    drawPicked();
-    picked.lastElementChild?.classList.add('qp-new');
+    el?.classList.remove('qp-hit'); void el?.offsetWidth; el?.classList.add('qp-hit');
+  };
+  list.addEventListener('click', async (e) => {
+    const star = e.target.closest('[data-fav]');
+    if (star) {
+      const r = await fetch(`/products/${star.dataset.fav}/favorite`, { method: 'POST' });
+      const d = await r.json().catch(() => null);
+      const p = cat.find((x) => String(x.id) === star.dataset.fav);
+      if (d && p) { p.fav = d.fav; draw(); }
+      return;
+    }
+    const it = e.target.closest('[data-qp]'); if (it) addIt(it.dataset.qp, it);
   });
-  picked.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-q]'); if (!b) return;
-    const tr = tbody.querySelectorAll('tr')[Number(b.closest('[data-row]').dataset.row)]; if (!tr) return;
-    if (b.dataset.q === 'x') { tr.querySelector('.remove, [data-remove], button[aria-label^="Remove"]')?.click(); drawPicked(); return; }
-    const q = tr.querySelector('[name="qty"]'); q.value = Math.max(1, (Number(q.value) || 1) + Number(b.dataset.q));
-    q.dispatchEvent(new Event('input', { bubbles: true })); q.dispatchEvent(new Event('change', { bubbles: true }));
-    drawPicked();
-  });
+  list.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const it = e.target.closest('[data-qp]'); if (it) { e.preventDefault(); addIt(it.dataset.qp, it); } } });
+  favBtn.addEventListener('click', () => { favOnly = !favOnly; favBtn.setAttribute('aria-pressed', String(favOnly)); favBtn.classList.toggle('on', favOnly); draw(); });
   let t = null;
-  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(drawTiles, 120); });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tiles.querySelector('[data-qp]')?.click(); input.select(); } });
-  new MutationObserver(drawPicked).observe(tbody, { childList: true });
-  tbody.addEventListener('input', (e) => { if (e.target.name === 'qty') drawPicked(); });
-  drawTiles(); drawPicked();
+  const later = () => { clearTimeout(t); t = setTimeout(draw, 100); };
+  skuIn.addEventListener('input', later); nameIn.addEventListener('input', later);
+  // Enter: an exact SKU (barcode scanner) or the first product in the list is added
+  [skuIn, nameIn].forEach((inp) => inp.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); clearTimeout(t); draw();
+    const exact = inp === skuIn && cat.find((p) => !p.off && norm(p.sku) === norm(skuIn.value).trim());
+    const first = exact || shown[0];
+    if (first) { addIt(String(first.id), list.querySelector(`[data-qp="${first.id}"]`)); inp.value = ''; draw(); inp.focus({ preventScroll: true }); }
+  }));
+  draw();
 });
