@@ -3,7 +3,7 @@ import { readFile, unlink, writeFile, mkdir } from 'node:fs/promises';
 import { join, normalize, extname, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRepo, UserError, normalizePhone, daysAgo, STATUSES, ordinal } from './db.js';
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
@@ -1092,19 +1092,39 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'courier.page:edit' });
 
   // ================================================================ Steadfast webhook
+  // Steadfast webhook. Auth: "Authorization: Bearer <token>" or "X-Signature" = HMAC-SHA256(raw body, token).
+  // Always answer 2xx for events we can't use — Steadfast doesn't retry 4xx, counts them as failures and pauses the webhook.
+  const seenHooks = new Map(); // Idempotency-Key → time (a retried event is handled once)
   on('POST', '/webhooks/steadfast', async (req, res) => {
-    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     const expected = sfConfig().webhookToken;
-    if (!expected || !safeEqual(token, expected)) return json(res, 401, { status: 'error', message: 'Unauthorized' });
+    const raw = await rawBody(req);
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const sig = String(req.headers['x-signature'] || '').trim().toLowerCase();
+    const okToken = expected && token && safeEqual(token, expected);
+    const okSig = expected && sig && safeEqual(sig, createHmac('sha256', expected).update(raw).digest('hex'));
+    if (!okToken && !okSig) return json(res, 401, { status: 'error', message: 'Unauthorized' });
     let body;
-    try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { status: 'error', message: 'Invalid JSON' }); }
-    const orderId = repo.findOrderForCourier({ consignment_id: body.consignment_id, invoice: body.invoice });
-    if (!orderId) return json(res, 404, { status: 'error', message: 'Order not found' });
+    try { body = JSON.parse(raw); } catch { return json(res, 400, { status: 'error', message: 'Invalid JSON' }); }
+    const idem = String(req.headers['idempotency-key'] || '');
+    if (idem) {
+      const now = Date.now();
+      for (const [k, t] of seenHooks) if (now - t > 6 * 3600e3) seenHooks.delete(k);
+      if (seenHooks.has(idem)) return json(res, 200, { status: 'success', message: 'Already handled.' });
+      seenHooks.set(idem, now);
+    }
+    const type = String(body.notification_type || (body.status ? 'delivery_status' : '')).toLowerCase();
+    const orderId = body.consignment_id || body.invoice ? repo.findOrderForCourier({ consignment_id: body.consignment_id, invoice: body.invoice }) : null;
+    if (!orderId) {
+      if (body.consignment_id || body.invoice) log.warn?.(`[steadfast webhook] ${type || 'event'} for a parcel not in this app: ${body.consignment_id || ''} ${body.invoice || ''}`);
+      return json(res, 200, { status: 'success', message: 'Received (not a parcel of this app — ignored).' });
+    }
     const msg = body.tracking_message || body.tracked_message || body.message;
-    if (body.notification_type === 'tracking_update') {
-      if (msg) repo.addEvent(orderId, 'courier', `Steadfast update — ${msg}`);
-    } else if (body.status) {
+    if (type === 'delivery_status' && body.status) {
       applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge, body.cod_amount);
+    } else if (type === 'tracking_update') {
+      if (msg) repo.addEvent(orderId, 'courier', `Steadfast update — ${msg}`);
+    } else if (['consignment_update', 'cancel_request', 'return_request'].includes(type)) {
+      repo.addEvent(orderId, 'courier', `Steadfast ${type.replace(/_/g, ' ')}${msg ? ` — ${msg}` : body.status ? ` — ${body.status}` : ''}`);
     }
     json(res, 200, { status: 'success', message: 'Webhook received successfully.' });
   }, { auth: false });

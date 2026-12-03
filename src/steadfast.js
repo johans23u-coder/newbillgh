@@ -77,7 +77,9 @@ export function mapCourierStatus(s) {
     // Parcel is coming back (fully or the undelivered part): wait until we physically receive it.
     case 'partial_delivered': return 'pending_return';
     case 'cancelled': return 'pending_return';
-    case 'hold': return 'on_hold';
+    case 'hold':
+    case 'exceptional': // lost / damaged / off the normal path — needs a look, like a hold
+      return 'on_hold';
     case 'pending':
     case 'in_review':
     case 'delivered_approval_pending':
@@ -136,11 +138,12 @@ export async function pollAll(repo, client, log = console) {
   for (const o of list) {
     try {
       const s = await client.statusByCid(o.consignment_id);
+      repo.markCourierChecked?.(o.id);
       if (s) applyCourierStatus(repo, o.id, s);
     } catch (e) {
       log.error(`[steadfast poll] order ${o.id}: ${e.message}`);
     }
-    await new Promise((r) => setTimeout(r, 300)); // be gentle with the API
+    await new Promise((r) => setTimeout(r, 250)); // be gentle with the API
   }
   return list.length;
 }
