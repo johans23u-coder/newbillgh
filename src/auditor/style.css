@@ -1,0 +1,38 @@
+/* 🛡 Inventory auditor — shared by Garnish Hunt and Avenik; served at /auditor/style.css */
+.aud-banner { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: #eef3fb; border: 1px solid #c9d7ee; color: #23406e; text-decoration: none; }
+.aud-banner.crit { background: #fdecea; border-color: #f2b8b2; color: #8c241a; } .aud-banner span { margin-left: auto; font-weight: 700; }
+.aud-banner:hover { text-decoration: none; filter: brightness(.98); }
+.aud-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.aud-head > div { flex: 1 1 420px; } .aud-head p { margin: 0; max-width: 70ch; }
+.aud-settings { position: relative; } .aud-settings .pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(24,36,30,.12); padding: 14px; width: min(360px, 86vw); display: grid; gap: 12px; }
+.aud-settings .pop form { display: grid; gap: 8px; } .aud-settings label.chk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; font-weight: 500; } .aud-settings label.chk input[type=checkbox] { width: auto; margin: 0; } .aud-settings input[type=time] { width: auto; margin: 0; }
+.aud-tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.tabs.sub { margin: 4px 0 12px; }
+.aud-filters label { display: flex; gap: 6px; align-items: center; margin: 0; font-size: .86rem; color: var(--muted); }
+.aud-list { display: grid; gap: 12px; }
+.aud-alert { background: var(--card); border: 1px solid var(--line); border-left: 5px solid #9fb3c8; border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
+.aud-alert.lv-critical { border-left-color: #c62828; } .aud-alert.lv-high { border-left-color: #e8762c; } .aud-alert.lv-medium { border-left-color: #e9b949; }
+.aud-alert.done { opacity: .78; }
+.aud-alert header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; font-size: .86rem; }
+.aud-cat { font-weight: 700; font-size: .95rem; color: var(--ink); }
+.risk { display: inline-flex; gap: 5px; align-items: baseline; padding: 2px 9px; border-radius: 99px; font-size: .76rem; font-weight: 600; text-transform: capitalize; }
+.risk b { font-size: .9rem; } .risk-critical { background: #c62828; color: #fff; } .risk-high { background: #fde6d6; color: #8a3b0b; } .risk-medium { background: #fff1c9; color: #6e5100; } .risk-low { background: #e8eef5; color: #3e5268; }
+.aud-reason { margin: 4px 0 10px; font-size: .97rem; max-width: 90ch; }
+.aud-vals { font-size: .88rem; } .aud-vals td, .aud-vals th { padding: 6px 10px; } .aud-vals .was { color: var(--muted); } .aud-vals b.bad { color: var(--danger); } .aud-vals .sug { color: var(--ok); font-weight: 600; }
+.aud-ev { margin: 8px 0; padding-left: 18px; color: var(--ink-2); font-size: .86rem; }
+.aud-sug { margin: 6px 0; } .aud-note { margin: 6px 0; padding: 8px 10px; background: var(--line-2); border-radius: 8px; font-size: .86rem; }
+.aud-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.aud-noteform { display: flex; gap: 6px; margin-left: auto; } .aud-noteform input { width: 180px; margin: 0; padding: 4px 8px; }
+.aud-manual { width: 100%; order: 5; } .aud-manual > summary { list-style: none; display: inline-block; } .aud-manual > summary::-webkit-details-marker { display: none; }
+.aud-manual[open] { order: 0; }
+.aud-mform { display: grid; gap: 8px; margin-top: 8px; padding: 10px; background: var(--line-2); border-radius: 10px; }
+.aud-mrow { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; } .aud-mrow b { min-width: 160px; } .aud-mrow label { margin: 0; } .aud-mrow input { width: 120px; margin: 0; }
+.aud-mform .grow input { width: 100%; }
+.badge.st-fixed, .badge.st-corrected, .badge.st-restored { background: var(--ok-soft); color: var(--ok); } .badge.st-false_positive { background: #e8eef5; color: #3e5268; } .badge.st-rejected { background: #eeece6; }
+.aud-sms { white-space: pre-wrap; background: var(--line-2); color: var(--ink); }
+.aud-modal { position: fixed; inset: 0; background: rgba(20,28,24,.45); display: grid; place-items: center; z-index: 100; padding: 16px; }
+.aud-dialog { background: var(--card); border-radius: 14px; padding: 20px 22px; max-width: 520px; width: 100%; box-shadow: 0 20px 60px rgba(0,0,0,.25); border-top: 5px solid #e8762c; }
+.aud-dialog ul { padding-left: 18px; margin: 8px 0; } .aud-dialog li { margin: 6px 0; }
+.aud-dbtns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+@media (max-width: 640px) { .aud-noteform { margin-left: 0; width: 100%; } .aud-noteform input { flex: 1; } .aud-mrow b { min-width: 100%; } }
+.aud-img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); vertical-align: middle; } .aud-txt { font-family: inherit; } .aud-mrow input.wide { width: 260px; }
