@@ -360,6 +360,27 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     for (let i = 0; i < l.length; i++) if (l.slice(0, i) + l.slice(i + 1) === s) return true;
     return false;
   };
+  /** SKU rule: numbers only. Suggests the same SKU with only its digits when that number is free. */
+  function skuLetters(p, sku, oldNumeric) {
+    const digits = sku.replace(/\D/g, '');
+    const free = digits.length >= 4 && !q('SELECT 1 FROM products WHERE sku = ? AND id != ?').get(digits, p.id || 0);
+    const fix = free ? digits : oldNumeric;
+    return [{ product_id: p.id, field: 'sku', new_text: sku, restore: oldNumeric ? [{ kind: 'product_sku', product_id: p.id, to: oldNumeric }] : [],
+      category: 'wrong_sku', risk: 60, reason: `SKU ${sku} has ${/[a-z]/i.test(sku) ? 'letters' : 'spaces or symbols'} in it. SKUs must be numbers only.`,
+      evidence: [`Not a number: ${[...new Set(sku.replace(/\d/g, '').split(''))].map((c) => (c === ' ' ? 'space' : `“${c}”`)).join(', ')}`],
+      related: [{ pid: p.id, name: p.name, sku, skuv: { entered: sku, usual: oldNumeric ?? null, ...(fix ? { fix } : {}) } }],
+      fixes: fix ? [{ kind: 'product_sku', product_id: p.id, to: fix }] : [], suggest: free ? `SKU ${digits}` : oldNumeric ? `Restore SKU ${oldNumeric}` : 'Use the barcode number as the SKU' }];
+  }
+  /** Finds every product whose SKU isn't numbers only and raises its alert (once per SKU value). Cheap: one query. */
+  let lastSweep = 0;
+  function skuSweep({ force = false } = {}) {
+    if (!enabled() || (!force && Date.now() - lastSweep < 60e3)) return [];
+    lastSweep = Date.now();
+    const bad = q("SELECT id, name, sku FROM products WHERE deleted_at IS NULL AND sku IS NOT NULL AND TRIM(sku) != '' AND sku GLOB '*[^0-9]*'").all();
+    const made = [];
+    for (const p of bad) made.push(...saveAll(skuLetters(p, String(p.sku).trim(), null), { user: null, entry_type: 'data_check', ref_type: 'product', ref_id: p.id }, { quiet: true }));
+    return made;
+  }
   function analyzeIdentity(before, after, user) {
     const out = [];
     const sku0 = before?.sku || ''; const sku1 = String(after.sku || '').trim();
@@ -369,6 +390,9 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const restoreS = before ? [{ kind: 'product_sku', product_id: after.id, to: sku0 }] : [];
     const baseS = { product_id: after.id, field: 'sku', new_text: sku1, restore: restoreS };
     const recent = (field) => (user?.name && after.id ? q(`SELECT l.id, l.product_id, l.old_text AS old_value, l.new_text AS new_value, p.name, p.sku AS cur_sku, p.image_url AS cur_img FROM inv_audit_log l JOIN products p ON p.id = l.product_id WHERE l.entry_type = 'product_edit' AND l.field = ? AND l.user_name = ? AND l.product_id != ? AND l.at >= datetime('now', '-15 minutes') ORDER BY l.id DESC LIMIT 20`).all(field, user.name, after.id) : []);
+    if (sku1 === sku0 && sku1 && !/^\d+$/.test(sku1)) { // SKU rule: numbers only — also when the SKU itself wasn't changed
+      out.push(...skuLetters(after, sku1, null));
+    }
     if (sku1 !== sku0) {
       const mate = sku1 ? recent('sku').find((r) => r.old_value === sku1) : null; // this SKU was taken off another product a moment ago
       if (mate) {
@@ -380,12 +404,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
           related: [{ pid: after.id, name: after.name, sku: sku1, skuv: { entered: sku1, usual: sku0, fix: sku0 } }, { pid: mate.product_id, name: mate.name, sku: mate.cur_sku, skuv: { entered: mate.new_value || '', usual: mate.old_value, fix: mate.old_value } }],
           fixes: [{ kind: 'product_sku', product_id: after.id, to: sku0 }, { kind: 'product_sku', product_id: mate.product_id, to: mate.old_value }], restore: [], suggest: `${after.name} ${sku0 || '(no SKU)'}, ${mate.name} ${mate.old_value}`, pairKey: [after.id, mate.product_id].sort().join('-') });
       } else if (sku1 && !/^\d+$/.test(sku1)) { // SKU rule: numbers only
-        const digits = sku1.replace(/\D/g, '');
-        const free = digits.length >= 4 && !q('SELECT 1 FROM products WHERE sku = ? AND id != ?').get(digits, after.id || 0);
-        out.push({ ...baseS, category: 'wrong_sku', risk: 60, reason: `SKU ${sku1} has ${/[a-z]/i.test(sku1) ? 'letters' : 'spaces or symbols'} in it. SKUs must be numbers only.`,
-          evidence: [`Not a number: ${[...new Set(sku1.replace(/\d/g, '').split(''))].map((c) => (c === ' ' ? 'space' : `“${c}”`)).join(', ')}`],
-          related: relS(free ? { fix: digits } : before && /^\d+$/.test(sku0) ? { fix: sku0 } : {}), fixes: free ? [{ kind: 'product_sku', product_id: after.id, to: digits }] : [],
-          suggest: free ? `SKU ${digits}` : before && /^\d+$/.test(sku0) ? `Restore SKU ${sku0}` : 'Use the barcode number as the SKU' });
+        out.push(...skuLetters(after, sku1, before && /^\d+$/.test(sku0) ? sku0 : null));
       } else if (before && sku0 && !sku1) {
         out.push({ ...baseS, category: 'wrong_sku', risk: 55, reason: `SKU ${sku0} was removed from ${after.name}. It can't be scanned at packing any more.`, evidence: ['Packing and barcode search need the SKU'], related: relS({ fix: sku0 }), fixes: restoreS, suggest: `SKU ${sku0}` });
       } else if (sku1) {
@@ -852,6 +871,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     return ctx.notify.sendToOwners(reportText(r), 'owner_auditor_daily');
   }
   let timer;
+  ctx.hooks.start.push(() => { try { skuSweep({ force: true }); } catch (e) { log.error(e); } });
   ctx.hooks.start.push(() => { timer = setInterval(() => runDaily().catch((e) => log.error(e)), 60e3); timer.unref?.(); });
   ctx.hooks.stop.push(() => clearInterval(timer));
 
@@ -908,14 +928,16 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 
   // ---------------- shared helpers for other modules ----------------
   const pendingCounts = () => q("SELECT COUNT(*) AS n, COALESCE(SUM(risk >= 80), 0) AS crit FROM inv_alerts WHERE status = 'pending'").get();
-  ctx.auditor = { checkData, supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
+  ctx.auditor = { skuSweep, checkData, supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
   ctx.auditorBanner = (user) => {
     if (!enabled() || !isAdmin(user)) return '';
+    try { skuSweep(); } catch (e) { log.error(e); }
     const c = pendingCounts(); if (!c.n) return '';
     return `<a class="aud-banner ${c.crit ? 'crit' : ''}" href="/inventory/auditor">🛡 <b>Inventory auditor: ${c.n} alert${c.n === 1 ? '' : 's'} waiting for review</b>${c.crit ? ` · ${c.crit} critical` : ''} <span>Review</span></a>`;
   };
   ctx.auditorAlertLine = (user) => {
     if (!enabled() || !isAdmin(user)) return null;
+    try { skuSweep(); } catch (e) { log.error(e); }
     const c = pendingCounts(); if (!c.n) return null;
     return `🛡 <b>${c.n}</b> inventory alert${c.n === 1 ? '' : 's'} waiting for review${c.crit ? ` (<b>${c.crit}</b> critical)` : ''} — <a href="/inventory/auditor">open the auditor</a>.`;
   };
@@ -979,6 +1001,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   }
 
   onA('GET', '/inventory/auditor', (req, res) => {
+    try { skuSweep({ force: true }); } catch (e) { log.error(e); } // SKU rule is checked on every product, not only edited ones
     const sp = new URL(req.url, 'http://x').searchParams;
     const f = filtersFrom(sp);
     const { where, args } = alertWhere(f, { withStatus: false });

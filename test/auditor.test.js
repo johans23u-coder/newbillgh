@@ -107,8 +107,8 @@ describe('inventory auditor agent', () => {
   });
 
   test('two products’ cost edited and swapped by the same person → exchange; restore puts both back', async () => {
-    const E = prod('Eye Cream', 'EC', 900, 300); const F = prod('Face Wash', 'FW', 500, 180);
-    const edit = (id, name, price, cost) => admin.post('/products', { id, name, sku: name === 'Eye Cream' ? 'EC' : 'FW', price, cost });
+    const E = prod('Eye Cream', '71001', 900, 300); const F = prod('Face Wash', '71002', 500, 180);
+    const edit = (id, name, price, cost) => admin.post('/products', { id, name, sku: name === 'Eye Cream' ? '71001' : '71002', price, cost });
     await edit(E, 'Eye Cream', 900, 180);
     await edit(F, 'Face Wash', 500, 300);
     const a = lastAlert();
@@ -122,8 +122,8 @@ describe('inventory auditor agent', () => {
   });
 
   test('extra zero in selling price; typing it back is noted; false alarm teaches the auditor', async () => {
-    const G = prod('Glow Serum', 'GS', 450, 200);
-    const edit = (price) => admin.post('/products', { id: G, name: 'Glow Serum', sku: 'GS', price, cost: 200 });
+    const G = prod('Glow Serum', '71003', 450, 200);
+    const edit = (price) => admin.post('/products', { id: G, name: 'Glow Serum', sku: '71003', price, cost: 200 });
     await edit(4500);
     let a = lastAlert();
     assert.equal(a.category, 'extra_zero'); assert.equal(a.field, 'price');
@@ -217,6 +217,18 @@ describe('inventory auditor agent', () => {
     // the button with a period
     await admin.post('/inventory/auditor/scan', { days: 'all' });
     assert.match(admin.flash().text, /\(all time\)/);
+  });
+
+  test('SKU with letters is reported without anyone editing it: saving other fields, opening the auditor, products banner', async () => {
+    const L1 = prod('Lemon Balm', 'LB-01', 300, 120);
+    app.ctx.db.prepare('DELETE FROM inv_alerts WHERE product_id = ?').run(L1);
+    await admin.post('/products', { id: L1, name: 'Lemon Balm', sku: 'LB-01', price: 320, cost: 120 }); // price edited, SKU untouched
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku'").get(L1).n, 1);
+    const L2 = prod('Lime Gel', 'LIME GEL', 300, 120); // added straight to the data, never saved through a form
+    assert.match(await admin.text('/inventory/auditor?status=all&q=Lime'), /SKU LIME GEL has letters in it\. SKUs must be numbers only/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku'").get(L2).n, 1);
+    await admin.text('/inventory/auditor'); // opening again doesn't repeat it
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku'").get(L2).n, 1);
   });
 
   test('picture: same photo as another product, and a removed photo', async () => {
