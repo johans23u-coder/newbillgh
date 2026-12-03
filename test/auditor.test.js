@@ -186,11 +186,37 @@ describe('inventory auditor agent', () => {
     // older products with letters are found by the scan, once
     const old = prod('Old Lip Balm', 'LIPBALM', 150, 60);
     await admin.post('/inventory/auditor/scan', {});
-    assert.match(admin.flash().text, /SKUs? with letters/);
+    assert.match(admin.flash().text, /Checked \d+ purchases? \(last 90 days\) and \d+ products?/);
     const n = db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE category = 'wrong_sku' AND product_id = ?").get(old).n;
     assert.equal(n, 1);
     await admin.post('/inventory/auditor/scan', {});
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE category = 'wrong_sku' AND product_id = ?").get(old).n, 1);
+  });
+
+  test('checks saved data for old mistakes (like the checker): exchanged cost/stock, history mismatch, cost above price, agent note', async () => {
+    const K = prod('Kojic Soap', '91001', 400, 0);
+    await buy([[K, 8, 150]], '2026-10-06'); await buy([[K, 6, 155]], '2026-11-06');
+    db.prepare('UPDATE products SET cost = 14, stock = 152 WHERE id = ?').run(K); // exchanged, and changed without a record
+    const U = prod('Upside Cream', '91002', 300, 500);
+    const N2 = prod('Neem Wash', '91003', 600, 300);
+    db.prepare("UPDATE products SET agent_note = 'Special price 450 tk' WHERE id = ?").run(N2);
+    const r = app.ctx.auditor.checkData({ days: 0 });
+    const mine = (pid) => r.alerts.filter((a) => a.product_id === pid).map((a) => a.category).sort();
+    assert.deepEqual(mine(K), ['exchange', 'wrong_stock']);
+    assert.ok(r.alerts.find((a) => a.product_id === K && a.category === 'exchange').reason.includes('Cost price and stock look exchanged'));
+    assert.deepEqual(mine(U), ['wrong_cost']);
+    assert.deepEqual(mine(N2), ['agent_note']);
+    const page = await admin.text('/inventory/auditor?status=all&q=Kojic');
+    assert.match(page, /Saved data check/);
+    // history mismatch fix sets stock back to what the stock ledger says
+    const led = db.prepare("SELECT id FROM inv_alerts WHERE product_id = ? AND category = 'wrong_stock'").get(K).id;
+    await admin.post(`/inventory/auditor/${led}`, { action: 'fix' });
+    assert.equal(app.repo.getProduct(K).stock, 14);
+    // running again adds nothing new
+    assert.equal(app.ctx.auditor.checkData({ days: 0 }).alerts.filter((a) => [K, U, N2].includes(a.product_id)).length, 0);
+    // the button with a period
+    await admin.post('/inventory/auditor/scan', { days: 'all' });
+    assert.match(admin.flash().text, /\(all time\)/);
   });
 
   test('picture: same photo as another product, and a removed photo', async () => {

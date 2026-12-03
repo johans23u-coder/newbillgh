@@ -608,6 +608,68 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     return saveAll(analyzeAgentNote(p, n0, n1), { user, entry_type: 'agent_note', ref_type: 'product', ref_id: p.id });
   });
 
+  // ---------------- checking data already saved (works like the checker) ----------------
+  /** Looks through every product as it is now — cost, price, stock, stock history, batches, SKU, photo, agent note —
+   *  and old purchases, and raises alerts for mistakes made before (or outside) the auditor's live checks. */
+  function checkData({ days = 90, quiet = true } = {}) {
+    if (!enabled()) return { purchases: 0, products: 0, alerts: [] };
+    const made = [];
+    const since = days ? daysAgo(days) : '0000-00-00';
+    const pids = q('SELECT id FROM purchases WHERE date >= ? ORDER BY date, id').all(since).map((r) => r.id);
+    for (const id of pids) made.push(...purchaseSaved(id, null, { quiet: true, scan: true }));
+    const products = q('SELECT * FROM products WHERE deleted_at IS NULL').all();
+    const ledger = new Map(q('SELECT product_id, balance FROM stock_moves WHERE id IN (SELECT MAX(id) FROM stock_moves GROUP BY product_id)').all().map((r) => [r.product_id, r.balance]));
+    const lotsLeft = new Map(q('SELECT product_id, SUM(qty_left) AS n FROM lots GROUP BY product_id').all().map((r) => [r.product_id, r.n]));
+    const photoOwner = new Map();
+    const info = (p) => ({ user: null, entry_type: 'data_check', ref_type: 'product', ref_id: p.id });
+    for (const p of products) {
+      const out = [];
+      const h = history(p.id);
+      const rel = (extra) => [{ pid: p.id, name: p.name, sku: p.sku, ...extra }];
+      const cur = { product_id: p.id };
+      // cost price and stock exchanged
+      if (h.n && p.stock > 0 && p.cost > 0 && off(p.stock, h.med) < NEAR && off(p.cost, h.med) > FAR) {
+        out.push({ ...cur, category: 'exchange', field: 'cost', new_cost: p.cost, old_cost: Math.round(h.med), risk: 86, reason: `Cost price and stock look exchanged: cost is ${money(p.cost)} and stock is ${p.stock}, but this product is bought for about ${money(h.med)}. The stock number looks like the cost price.`,
+          evidence: [`${h.n} purchase${h.n > 1 ? 's' : ''} checked`, `Stock ${p.stock} ≈ usual cost ${money(h.med)}`], related: rel({ cost: { entered: p.cost, usual: Math.round(h.med), fix: Math.round(h.med) }, qty: { entered: p.stock, usual: ledger.get(p.id) ?? null } }),
+          fixes: [{ kind: 'product_cost', product_id: p.id, to: Math.round(h.med) }], suggest: `Cost ${money(h.med)}, then count the stock` });
+      } else if (h.n && p.cost > 0 && off(p.cost, h.med) > FAR) {
+        const z = zeroSlip(p.cost, h.med);
+        out.push({ ...cur, category: z ? 'extra_zero' : 'wrong_cost', field: 'cost', new_cost: p.cost, old_cost: Math.round(h.med), risk: z ? 80 : 62, reason: `Cost price ${money(p.cost)} doesn't match the purchases: this product is bought for about ${money(h.med)}${z ? ` — ${z.k} times ${z.up ? 'more' : 'less'}` : ''}.`,
+          evidence: [`${h.n} purchase${h.n > 1 ? 's' : ''} checked`], related: rel({ cost: { entered: p.cost, usual: Math.round(h.med), fix: Math.round(h.med) } }), fixes: [{ kind: 'product_cost', product_id: p.id, to: Math.round(h.med) }], suggest: `Cost ${money(h.med)}` });
+      } else if (p.price > 0 && p.cost > p.price) {
+        out.push({ ...cur, category: 'wrong_cost', field: 'cost', new_cost: p.cost, old_cost: p.price, risk: 65, reason: `Cost price ${money(p.cost)} is higher than the selling price ${money(p.price)}. Every sale loses money, or the two numbers are swapped.`,
+          evidence: ['Found in saved product data'], related: rel({ cost: { entered: p.cost, usual: null }, price: { entered: p.price, usual: null } }), fixes: [], suggest: 'Check the cost and the selling price' });
+      } else if (p.stock > 0 && !p.cost) {
+        out.push({ ...cur, category: 'wrong_cost', field: 'cost', new_cost: 0, risk: 25, reason: `${p.stock} in stock but no cost price, so profit can't be counted.`, evidence: ['Found in saved product data'], related: rel({ cost: { entered: 0, usual: h.n ? Math.round(h.med) : null, ...(h.n ? { fix: Math.round(h.med) } : {}) } }),
+          fixes: h.n ? [{ kind: 'product_cost', product_id: p.id, to: Math.round(h.med) }] : [], suggest: h.n ? `Cost ${money(h.med)}` : 'Enter the cost price' });
+      }
+      // stock
+      if (p.stock < 0) {
+        out.push({ ...cur, category: 'wrong_stock', field: 'stock', new_qty: p.stock, risk: 70, reason: `Stock is below zero (${p.stock}). More was sold than bought — a purchase may be missing.`, evidence: ['Found in saved product data'], related: rel({ qty: { entered: p.stock, usual: null } }), fixes: [], suggest: 'Add the missing purchase or count the shelf' });
+      } else if (ledger.has(p.id) && ledger.get(p.id) !== p.stock) {
+        const lb = ledger.get(p.id);
+        out.push({ ...cur, category: 'wrong_stock', field: 'stock', new_qty: p.stock, old_qty: lb, risk: 68, reason: `Stock shows ${p.stock}, but the stock history ends at ${lb}. The number was changed without a record.`,
+          evidence: ['Every stock change should be in the stock ledger'], related: rel({ qty: { entered: p.stock, usual: lb, ...(lb >= 0 ? { fix: lb } : {}) } }), fixes: lb >= 0 ? [{ kind: 'stock_set', product_id: p.id, to: lb }] : [], suggest: lb >= 0 ? `Stock ${lb} (as in the history), or count the shelf` : 'Count the shelf' });
+      }
+      if ((lotsLeft.get(p.id) || 0) > Math.max(0, p.stock)) {
+        out.push({ ...cur, category: 'wrong_stock', field: 'stock', new_qty: p.stock, old_qty: lotsLeft.get(p.id), risk: 45, reason: `Batches still hold ${lotsLeft.get(p.id)}, but stock is ${p.stock}.`, evidence: ['Batch quantities and stock should match'], related: rel({ qty: { entered: p.stock, usual: lotsLeft.get(p.id) } }), fixes: [], suggest: 'Count the shelf and check the batches' });
+      }
+      // SKU, photo, agent note
+      if (p.sku) out.push(...analyzeIdentity({ ...p, sku: '' }, p, null).filter((a) => a.category === 'wrong_sku' && a.risk >= 60)); // letters, bad check digit, wrong length
+      const fp = p.image_url && ctx.photoHash ? ctx.photoHash(p.image_url) : null;
+      if (fp) {
+        const twin = photoOwner.get(fp);
+        if (twin) {
+          out.push({ ...cur, category: 'wrong_picture', field: 'image', new_text: p.image_url, risk: 55, reason: `${p.name} has the same photo as ${twin.name}. One of them may have the wrong picture.`, evidence: ['The two picture files are identical'],
+            related: [...rel({ image: { entered: p.image_url, usual: null } }), { pid: twin.id, name: twin.name, sku: twin.sku, image: { entered: twin.image_url, usual: null } }], fixes: [], suggest: 'Upload the right photo' });
+        } else photoOwner.set(fp, p);
+      }
+      if (p.agent_note) out.push(...analyzeAgentNote(p, '', String(p.agent_note).trim()));
+      made.push(...saveAll(out, info(p), { quiet }));
+    }
+    return { purchases: pids.length, products: products.length, alerts: made };
+  }
+
   // ---------------- before-save warning ----------------
   function precheck(body) {
     const msgs = [];
@@ -784,6 +846,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const day = now.slice(0, 10);
     if (repo.getSettings().auditor_daily_last === day) return null;
     repo.setSettings({ auditor_daily_last: day }); // mark first so a slow SMS can't send twice
+    try { checkData({ days: 2 }); } catch (e) { log.error(e); } // old-data check, so the report includes it
     const r = dayReport(day);
     if (!r.rows.length || !ctx.notify?.sendToOwners) return null;
     return ctx.notify.sendToOwners(reportText(r), 'owner_auditor_daily');
@@ -845,7 +908,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 
   // ---------------- shared helpers for other modules ----------------
   const pendingCounts = () => q("SELECT COUNT(*) AS n, COALESCE(SUM(risk >= 80), 0) AS crit FROM inv_alerts WHERE status = 'pending'").get();
-  ctx.auditor = { supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
+  ctx.auditor = { checkData, supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
   ctx.auditorBanner = (user) => {
     if (!enabled() || !isAdmin(user)) return '';
     const c = pendingCounts(); if (!c.n) return '';
@@ -889,7 +952,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   function alertCard(a) {
     const fields = ['cost', 'price', 'qty', 'skuv', 'image', 'notev'].filter((f) => a.related.some((r) => r[f]) && !(f === 'price' && a.field === 'agent_note' && false));
     const fieldName = { skuv: 'SKU (before → after)', image: 'Photo (before → after)', notev: 'Note for agents (before → after)', cost: a.entry_type === 'purchase' ? 'Cost (usual → entered)' : 'Cost (before → after)', price: 'Price (before → after)', qty: a.field === 'stock' ? 'Stock (before → after)' : 'Qty (usual → entered)' };
-    const ref = a.ref_type === 'purchase' ? `<a href="/purchases/${a.ref_id}">${po(a.ref_id)}</a>` : a.entry_type === 'stock_adjust' ? `<a href="/inventory/ledger?product=${a.product_id}">Stock adjustment</a>` : a.entry_type === 'agent_note' ? '<a href="/inventory/agent">Agent prices</a>' : a.entry_type === 'product_create' ? 'New product' : 'Product edit';
+    const ref = a.ref_type === 'purchase' ? `<a href="/purchases/${a.ref_id}">${po(a.ref_id)}</a>` : a.entry_type === 'stock_adjust' ? `<a href="/inventory/ledger?product=${a.product_id}">Stock adjustment</a>` : a.entry_type === 'agent_note' ? '<a href="/inventory/agent">Agent prices</a>' : a.entry_type === 'data_check' ? 'Saved data check' : a.entry_type === 'product_create' ? 'New product' : 'Product edit';
     const open = a.status === 'pending';
     const s = a.suggestion;
     const manual = `<details class="aud-manual"><summary class="btn ghost sm">✎ Correct manually</summary><form method="post" action="/inventory/auditor/${a.id}" class="aud-mform"><input type="hidden" name="action" value="manual">
@@ -990,7 +1053,8 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 <details class="aud-settings"><summary class="btn ghost sm">⚙ Alerts & scan</summary><div class="pop">
 <form method="post" action="/inventory/auditor/settings"><label class="chk"><input type="checkbox" name="sms_critical" value="1" ${s.smsCritical ? 'checked' : ''}> SMS owners about critical alerts</label>
 <label class="chk"><input type="checkbox" name="daily" value="1" ${s.daily ? 'checked' : ''}> Daily mistake report by SMS at <input type="time" name="daily_at" value="${esc(s.dailyAt)}"></label><button class="btn sm">Save</button><small class="muted">Uses the owner numbers in Settings → Alerts.</small></form>
-<form method="post" action="/inventory/auditor/scan"><button class="btn ghost sm" data-confirm="Check all purchases from the last 90 days? Old alerts already reviewed are not repeated.">Check past purchases (90 days) and SKUs</button></form></div></details></section>
+<form method="post" action="/inventory/auditor/scan" class="aud-scan"><b>Check saved data for old mistakes</b><small class="muted">Every product's cost, price, stock, stock history, batches, SKU, photo and agent note, plus purchases from:</small>
+<span><select name="days"><option value="90">last 90 days</option><option value="365">last year</option><option value="all">all time</option></select> <button class="btn ghost sm" data-confirm="Check saved data now? Alerts you already reviewed are not repeated.">Check now</button></span><small class="muted">Also runs by itself every day before the daily report.</small></form></div></details></section>
 <div class="tiles aud-tiles">
 ${tile('Values checked', checked, { status: 'all' }, '', 'entries in this period')}
 ${tile('Suspicious', all.length, { status: 'all', cat: '', risk: '' })}
@@ -1020,14 +1084,12 @@ ${main}`;
     repo.setSettings({ auditor_sms_critical: b.get('sms_critical') ? '1' : '0', auditor_daily: b.get('daily') ? '1' : '0', auditor_daily_at: /^\d\d:\d\d$/.test(at) ? at : '21:00' });
     redirect(res, '/inventory/auditor', { type: 'ok', text: 'Auditor alerts saved' });
   }, { perm: 'admin' });
-  onA('POST', '/inventory/auditor/scan', (req, res) => {
-    const since = daysAgo(90);
-    const ids = q('SELECT id FROM purchases WHERE date >= ? ORDER BY date, id').all(since).map((r) => r.id);
-    let n = 0;
-    for (const id of ids) n += purchaseSaved(id, null, { quiet: true, scan: true }).length;
-    const bad = q("SELECT id, name, sku FROM products WHERE deleted_at IS NULL AND sku IS NOT NULL AND sku != '' AND sku GLOB '*[^0-9]*'").all(); // SKUs that aren't numbers only
-    for (const p of bad) n += saveAll(analyzeIdentity({ ...p, sku: '' }, repo.getProduct(p.id), null).filter((a) => a.category === 'wrong_sku'), { user: null, entry_type: 'product_edit', ref_type: 'product', ref_id: p.id }, { quiet: true }).length;
-    redirect(res, '/inventory/auditor', { type: n ? 'warn' : 'ok', text: `Checked ${ids.length} purchase${ids.length === 1 ? '' : 's'} and ${bad.length} SKU${bad.length === 1 ? '' : 's'} with letters — ${n ? `${n} new alert${n === 1 ? '' : 's'}` : 'nothing new found'}` });
+  onA('POST', '/inventory/auditor/scan', async (req, res) => {
+    const b = await formBody(req);
+    const days = { 90: 90, 365: 365, all: 0 }[String(b.get('days') || '90')] ?? 90;
+    const r = checkData({ days });
+    const n = r.alerts.length;
+    redirect(res, '/inventory/auditor', { type: n ? 'warn' : 'ok', text: `Checked ${r.purchases} purchase${r.purchases === 1 ? '' : 's'} (${days ? `last ${days} days` : 'all time'}) and ${r.products} product${r.products === 1 ? '' : 's'} — ${n ? `${n} new alert${n === 1 ? '' : 's'}` : 'nothing new found'}` });
   }, { perm: 'admin' });
   onA('POST', '/inventory/auditor/precheck', async (req, res) => {
     let body = {};
