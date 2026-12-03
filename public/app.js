@@ -278,28 +278,49 @@ function pickBatch({ title, sub = '', options }) {
     if (p.length < 11 || p === last) return;
     last = p;
     try {
-      const r = await fetch(`/customers/lookup?phone=${encodeURIComponent(phone.value)}`, { headers: { Accept: 'application/json' } });
+      const editId = (form.getAttribute('action') || '').match(/^\/orders\/(\d+)\/edit/)?.[1] || '';
+      const r = await fetch(`/customers/lookup?phone=${encodeURIComponent(phone.value)}${editId ? `&order=${editId}` : ''}`, { headers: { Accept: 'application/json' } });
       const d = await r.json();
       info.hidden = false;
       if (!d.valid) { info.className = 'customer-info bad'; info.textContent = 'This doesn’t look like a valid BD mobile number.'; blockedBox.hidden = true; return; }
-      if (!d.found) { info.className = 'customer-info'; info.textContent = 'New customer.'; blockedBox.hidden = true; return; }
+      const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+      // big "8th" badge: which order of this customer this one is
+      const seqBadge = () => {
+        if (!d.seqText) return null;
+        const b = el('div', 'ci-seq');
+        const num = el('b', null, d.seqText);
+        b.append(el('small', null, 'This is the'), num, el('small', null, 'order'));
+        b.title = 'Old imported orders + orders here (cancelled not counted)';
+        return b;
+      };
+      const rich = (cls) => { info.className = `customer-info ci-rich ${cls}`; info.replaceChildren(); const main = el('div', 'ci-main'); info.append(main); const b = seqBadge(); if (b) info.append(b); return main; };
+      if (!d.found) { const main = rich(''); main.append(el('div', 'ci-line ci-new', '✨ New customer')); blockedBox.hidden = true; return; }
       const s = d.stats;
-      info.className = `customer-info risk-${d.blocked ? 'high' : s.risk}`;
+      const main = rich(`risk-${d.blocked ? 'high' : s.risk}`);
       const tk = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
-      info.textContent = `${d.blocked ? '⛔ BLOCKED · ' : ''}${s.orders ? `Returning customer — ${s.orders} orders, ${s.delivered} delivered, ${s.returned} returned (${s.returnRate}% returns)` : 'Old customer'}${d.note ? ` · Note: ${d.note}` : ''}`;
-      if (d.old) { const o = document.createElement('div'); o.className = 'old-hist'; o.textContent = `Old history (imported): ${d.old.orders} orders · ${tk(d.old.amount)}`; info.append(o); }
-      if (d.history?.length) { // previous orders: red = still open, green = delivered, off-white = cancelled, grey = returned
+      // line 1: returning summary as chips
+      const l1 = el('div', 'ci-line ci-sum');
+      if (d.blocked) l1.append(el('span', 'ci-chip ci-block', '⛔ BLOCKED'));
+      if (s.orders) {
+        l1.append(el('span', 'ci-tag', 'Returning customer'), el('span', 'ci-chip', `${s.orders} order${s.orders === 1 ? '' : 's'}`), el('span', 'ci-chip ci-ok', `${s.delivered} delivered`), el('span', `ci-chip ${s.returned ? 'ci-bad' : ''}`, `${s.returned} returned · ${s.returnRate}%`));
+      } else l1.append(el('span', 'ci-tag', 'Old customer'));
+      main.append(l1);
+      if (d.note) main.append(el('div', 'ci-line ci-note', `📝 ${d.note}`));
+      // line 2: imported history
+      if (d.old) { const l2 = el('div', 'ci-line ci-old'); l2.append(el('span', 'ci-old-ic', '🗂'), el('span', null, 'Old history'), el('b', null, `${d.old.orders} orders`), el('b', null, tk(d.old.amount))); main.append(l2); }
+      // line 3: previous orders — red = still open, green = delivered, off-white = cancelled, grey = returned
+      if (d.history?.length) {
         const LBL = { pending: 'Pending', confirmed: 'Confirmed', packed: 'Packed', shipped: 'Shipped', in_transit: 'In transit', on_hold: 'On hold', pending_return: 'Pending return', delivered: 'Delivered', partial_delivered: 'Partial', returned: 'Returned', cancelled: 'Cancelled' };
         const tone = (st) => (['delivered', 'partial_delivered'].includes(st) ? 'green' : st === 'cancelled' ? 'off' : st === 'returned' ? 'grey' : 'red');
-        const box = document.createElement('ul'); box.className = 'hist';
-        for (const h of d.history) {
-          const li = document.createElement('li');
-          const ar = document.createElement('span'); ar.className = `h-arrow h-${tone(h.status)}`; ar.textContent = '➜'; ar.setAttribute('aria-hidden', 'true');
-          const a = document.createElement('a'); a.href = `/orders/${h.id}`; a.target = '_blank'; a.textContent = h.invoice;
-          li.append(ar, a, ` · ${LBL[h.status] || h.status} · ${tk(h.total)} · ${h.date}`);
+        const box = el('ul', 'hist');
+        d.history.forEach((h, k) => {
+          const li = el('li', `h-${tone(h.status)}`); li.style.animationDelay = `${0.12 + k * 0.06}s`;
+          const ar = el('span', `h-arrow h-${tone(h.status)}`, '➜'); ar.setAttribute('aria-hidden', 'true');
+          const a = el('a', null, h.invoice); a.href = `/orders/${h.id}`; a.target = '_blank';
+          li.append(ar, a, el('span', 'h-st', LBL[h.status] || h.status), el('span', 'h-amt', tk(h.total)), el('span', 'h-date', h.date));
           box.append(li);
-        }
-        info.append(box);
+        });
+        main.append(box);
       }
       blockedBox.hidden = !d.blocked;
       if (!form.elements.customer_name.value) form.elements.customer_name.value = d.name || '';
@@ -308,7 +329,7 @@ function pickBatch({ title, sub = '', options }) {
         use.type = 'button'; use.className = 'link use-addr';
         use.textContent = `Use previous address: ${d.address}`;
         use.addEventListener('click', () => { form.elements.customer_address.value = d.address; form.elements.customer_address.dispatchEvent(new Event('input', { bubbles: true })); });
-        info.append(document.createElement('br'), use);
+        (info.querySelector('.ci-main') || info).append(use);
       }
     } catch { /* offline: ignore */ }
   }

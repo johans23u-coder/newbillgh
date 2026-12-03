@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, normalizePhone, enDigits } from '../src/db.js';
+import { openDb, normalizePhone, enDigits, ordinal } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { pollAll, mapCourierStatus, applyCourierStatus } from '../src/steadfast.js';
@@ -355,11 +355,20 @@ describe('main app', () => {
     const d = await (await admin.get('/customers/lookup?phone=01755550001')).json();
     assert.deepEqual(d.old, { orders: 6, amount: 7000 });
     assert.deepEqual(d.history.map((h) => [h.id, h.status]), [[b, 'cancelled'], [a, 'pending']]);
+    // order number: 6 old + a (b is cancelled) → next is the 8th; a itself is the 7th
+    assert.equal(d.seqText, '8th');
+    assert.equal(app.repo.getOrder(a).cust_seq, 7);
+    assert.equal(app.repo.getOrder(b).cust_seq, null);
+    assert.equal((await (await admin.get(`/customers/lookup?phone=01755550001&order=${a}`)).json()).seqText, '7th', 'edit page shows this order’s number');
+    assert.match(await (await admin.get('/orders?q=01755550001')).text(), /class="cust-seq"[^>]*>7th<small>order/);
+    assert.match(await (await admin.get(`/orders/print?ids=${a}`)).text(), /<div class="inv-seq">7th <small>order<\/small><\/div>/);
+    assert.equal((await (await admin.get('/customers/lookup?phone=01755559999')).json()).seqText, '1st');
     app.repo.setStatus(a, 'cancelled');
   });
 
   test('Bangla digits in the mobile number become English digits', async () => {
     assert.equal(enDigits('০১৭১২৩৪৫৬৭৮'), '01712345678');
+    assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st', '111th']);
     assert.equal(normalizePhone('০১৭১২-৩৪৫৬৭৮'), '01712345678');
     assert.equal(normalizePhone('+৮৮০১৭১২৩৪৫৬৭৮'), '01712345678');
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'BN Spice', sku: '7705', price: 300, cost: 200, stock: 10, active: 1 }));

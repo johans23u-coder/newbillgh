@@ -1,5 +1,5 @@
 import { markSizes } from './sizes.js';
-import { STATUSES, OPEN_STATUSES } from './db.js';
+import { STATUSES, OPEN_STATUSES, ordinal } from './db.js';
 import { can, ROLES, ROLE_INFO, PERM_GROUPS, PERM_ITEMS, parsePerms, rolePerms } from './auth.js';
 import { barcodeSvg } from './barcode.js';
 
@@ -257,7 +257,7 @@ function orderRow(o, ctx) {
   return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}${o.dup_count ? ' row-dup' : ''}${o.prebook_ready ? ' row-prebook' : ''}">
   <td class="w1"><input type="checkbox" name="order_id" value="${o.id}" form="bulk" aria-label="Select ${esc(o.invoice_no)}"></td>
   <td class="c-date"><span title="${fmtDate(o.created_at)}">${fmtDate(o.created_at)}</span><small class="muted">Updated ${ago(o.updated_at)}</small></td>
-  <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div>${o.dup_count ? `<a class="dup-badge" href="/orders${qs({ cod: 'duplicate', q: o.customer_phone })}" title="${o.dup_count} open orders (pending, confirmed or with courier) for ${esc(o.customer_phone)} — click to see them">⚠ Duplicate ×${o.dup_count}</a>` : ''}</td>
+  <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div>${o.cust_seq ? `<div class="cust-seq" title="This customer's ${ordinal(o.cust_seq)} order (old imported orders included, cancelled ones not counted)">${ordinal(o.cust_seq)}<small>order</small></div>` : ''}${o.dup_count ? `<a class="dup-badge" href="/orders${qs({ cod: 'duplicate', q: o.customer_phone })}" title="${o.dup_count} open orders (pending, confirmed or with courier) for ${esc(o.customer_phone)} — click to see them">⚠ Duplicate ×${o.dup_count}</a>` : ''}</td>
   <td class="c-cust">
     <div class="cl"><span class="ic">👤</span><span class="cn">${esc(o.customer_name)}</span><button type="button" class="copy-btn" data-copy-text="${esc(o.customer_name)}" title="Copy name" aria-label="Copy name">⧉</button></div>
     <div class="cl"><span class="ic">📞</span><a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a>
@@ -595,6 +595,7 @@ function invoiceSheet(o, shop) {
     ${o.consignment_id ? `<div class="parcel-bc">${barcodeSvg(o.consignment_id, { height: 44, module: 2, className: 'barcode bc-parcel' })}</div>` : ''}
     <p class="inv-shop">${esc(shop.address)}${shop.address && shop.phone ? ' · ' : ''}${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p>
   </div>
+  ${o.cust_seq ? `<div class="inv-seq">${ordinal(o.cust_seq)} <small>order</small></div>` : ''}
   <div class="inv-mid">
     <div class="inv-to"><b>Bill to</b><br>${esc(o.customer_name)}<br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
     <div class="inv-no"><h2>INVOICE</h2><b>${esc(o.invoice_no)}</b> · ${fmtDate(o.created_at, false)}

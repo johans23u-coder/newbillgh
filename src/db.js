@@ -342,6 +342,8 @@ export function parseCsv(text) {
 }
 
 // Bangla digits ০-৯ → 0-9
+/** 1 → "1st", 2 → "2nd", 11 → "11th", 23 → "23rd" */
+export const ordinal = (n) => { const v = n % 100; return `${n}${v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`; };
 export const enDigits = (v) => String(v ?? '').replace(/[\u09E6-\u09EF]/g, (d) => String(d.charCodeAt(0) - 0x09E6));
 export function normalizePhone(raw) {
   let p = enDigits(raw).replace(/[^\d]/g, '');
@@ -789,6 +791,14 @@ export function createRepo(db, opts) {
         .run(name, String(address ?? c.address ?? '').trim() || null, String(note ?? '').trim() || null, blocked ? 1 : 0, id);
     },
     customerOrders(phone) { return q('SELECT * FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT 100').all(phone); },
+    /** Which order of this customer: imported old orders + their orders here (not cancelled) up to this one. */
+    customerSeq(phone, orderId = null) {
+      const old = q('SELECT old_orders FROM customers WHERE phone = ?').get(phone)?.old_orders || 0;
+      const n = orderId
+        ? q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled' AND id <= ?").get(phone, orderId).n
+        : q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n + 1; // the next (new) order
+      return old + n;
+    },
     /** Last orders of a number for the New order page (newest first). */
     customerHistory(phone, limit = 10) {
       return q('SELECT id, invoice_no, status, packed_at, total, created_at FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit);
@@ -909,6 +919,7 @@ export function createRepo(db, opts) {
       if (!o) return null;
       o.items = q('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(id);
       for (const it of o.items) it.lots = itemLots(it, o.stock_held);
+      o.cust_seq = o.status === 'cancelled' ? null : repo.customerSeq(o.customer_phone, o.id);
       o.events = q('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').all(id);
       o.duplicates = DUP_STATUSES.includes(o.status) && !/cancel/i.test(o.courier_status || '')
         ? q(`SELECT id, invoice_no, status, total, created_at FROM orders WHERE customer_phone = ? AND id != ? AND ${dupOpen('orders')} ORDER BY id DESC`).all(o.customer_phone, id) : [];
@@ -966,7 +977,8 @@ export function createRepo(db, opts) {
           (SELECT MIN(created_at) FROM order_events WHERE order_id = o.id AND kind = 'courier' AND message LIKE 'Sent to Steadfast%') AS uploaded_at,
           EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
           EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label,
-          CASE WHEN o.prebook_date IS NOT NULL THEN ${PREBOOK_DUE} END AS prebook_due
+          CASE WHEN o.prebook_date IS NOT NULL THEN ${PREBOOK_DUE} END AS prebook_due,
+          ${CUST_SEQ} AS cust_seq
         FROM orders o
         LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(${dupOpen('orders')}) AS a
           FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
@@ -1574,6 +1586,10 @@ const DUP_SQL = `(${dupOpen('o')} AND (SELECT COUNT(*) FROM orders x WHERE x.cus
 
 const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
   WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
+
+// Which order of the customer this is (old imported orders + not-cancelled orders up to this one); NULL for cancelled orders
+const CUST_SEQ = `CASE WHEN o.status != 'cancelled' THEN COALESCE((SELECT old_orders FROM customers WHERE phone = o.customer_phone), 0)
+  + (SELECT COUNT(*) FROM orders y WHERE y.customer_phone = o.customer_phone AND y.status != 'cancelled' AND y.id <= o.id) END`;
 
 // Pre book: not yet confirmed by the customer; shows in Pending from 1 day before a dispatch date / 3 days before a receive date.
 const PREBOOK_OPEN = 'o.prebook_date IS NOT NULL AND o.prebook_confirmed_at IS NULL';

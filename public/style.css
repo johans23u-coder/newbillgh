@@ -1148,3 +1148,45 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .h-arrow.h-off { background: #f4f0e6; color: #8a8576; border: 1px solid #d9d3c4; }
 .h-arrow.h-grey { background: #8d8d8d; }
 .csv-eg { background: #f6f5f1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: .85rem; overflow-x: auto; }
+
+/* ---------- New order: customer box (animated) + order number badge ---------- */
+.customer-info.ci-rich { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: stretch; padding: 12px 14px; animation: ci-in .35s ease both; color: var(--ink, #1d2a22); }
+.ci-main { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.ci-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; animation: ci-up .4s ease both; }
+.ci-line:nth-child(2) { animation-delay: .07s; } .ci-line:nth-child(3) { animation-delay: .14s; }
+.ci-tag { font-weight: 700; color: #1b5e20; position: relative; padding-bottom: 2px; }
+.ci-tag::after { content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 100%; background: linear-gradient(90deg, #2e7d32, #81c784); border-radius: 2px; transform-origin: left; animation: ci-line .6s .15s ease both; }
+.ci-chip { background: #fff; border: 1px solid #cfe5d2; border-radius: 99px; padding: 1px 9px; font-size: .78rem; font-weight: 600; color: #2f4a37; }
+.ci-chip.ci-ok { border-color: #a5d6a7; color: #1b5e20; } .ci-chip.ci-bad { border-color: #f4b6ae; color: #b3261e; background: #fff6f5; }
+.ci-chip.ci-block { background: #b3261e; color: #fff; border-color: #b3261e; }
+.ci-new { font-weight: 700; color: #33691e; }
+.ci-note { font-size: .82rem; color: #5d4a1f; }
+.ci-old { background: linear-gradient(90deg, #efe9ff, #f7f4ff 70%, transparent); border-left: 3px solid #7e57c2; border-radius: 8px; padding: 4px 10px; color: #4527a0; font-size: .86rem; }
+.ci-old b { background: #fff; border-radius: 99px; padding: 0 8px; border: 1px solid #d1c4e9; }
+.ci-old-ic { font-size: .95rem; }
+.customer-info.ci-rich ul.hist { margin: 0; gap: 4px; }
+.customer-info.ci-rich ul.hist li { background: #fff; border-radius: 9px; padding: 4px 8px 4px 4px; border: 1px solid #e3eee5; gap: 8px; animation: ci-slide .4s ease both; box-shadow: 0 1px 0 rgba(0,0,0,.03); }
+.customer-info.ci-rich ul.hist li.h-red { border-color: #f6c9c4; background: linear-gradient(90deg, #fff1ef, #fff 40%); }
+.customer-info.ci-rich ul.hist li.h-green { border-color: #c8e6c9; background: linear-gradient(90deg, #eef8ef, #fff 40%); }
+.customer-info.ci-rich ul.hist li.h-off { opacity: .8; }
+.customer-info.ci-rich ul.hist .h-st { font-weight: 600; } .customer-info.ci-rich ul.hist .h-amt { margin-left: auto; font-weight: 700; } .customer-info.ci-rich ul.hist .h-date { color: #6b7a70; font-size: .78rem; }
+.customer-info.ci-rich li.h-red .h-arrow { animation: ci-pulse 1.8s ease-in-out infinite; }
+.ci-main .use-addr { margin-top: 2px; }
+.ci-seq { align-self: start; min-height: 120px; min-width: 112px; border: 2px solid #c62828; border-radius: 14px; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px 12px; text-align: center;
+  box-shadow: 0 6px 18px rgba(198,40,40,.15); animation: ci-pop .55s .1s cubic-bezier(.3,1.6,.5,1) both; }
+.ci-seq b { font-size: 2.6rem; line-height: 1; color: #c62828; font-weight: 800; letter-spacing: -.02em; }
+.ci-seq small { font-size: .72rem; color: #7a5a5a; text-transform: none; }
+@keyframes ci-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes ci-up { from { opacity: 0; transform: translateY(6px); } }
+@keyframes ci-slide { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes ci-line { from { transform: scaleX(0); } }
+@keyframes ci-pop { from { opacity: 0; transform: scale(.6) rotate(-6deg); } }
+@keyframes ci-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(211,47,47,.45); } 50% { box-shadow: 0 0 0 5px rgba(211,47,47,0); } }
+@media (max-width: 600px) { .customer-info.ci-rich { grid-template-columns: 1fr; } .ci-seq { flex-direction: row; gap: 8px; min-width: 0; } .ci-seq b { font-size: 2rem; } }
+@media (prefers-reduced-motion: reduce) { .ci-rich, .ci-rich * { animation: none !important; } }
+/* orders list: big customer order number under the invoice number */
+.cust-seq { display: inline-flex; align-items: baseline; gap: 3px; margin-top: 4px; font-size: 1.35rem; font-weight: 800; color: #c62828; line-height: 1; }
+.cust-seq small { font-size: .7rem; font-weight: 600; color: #8a6d6d; }
+/* invoice: big customer order number between the header line and Bill to */
+.inv-seq { text-align: center; font-size: 2.1em; font-weight: 800; line-height: 1; margin: 0 0 1.5mm; }
+.inv-seq small { font-size: .42em; font-weight: 600; }
