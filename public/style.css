@@ -1118,3 +1118,16 @@ body.print-invoices.lay-a4 .sheet:nth-child(odd):last-child::after { display: no
   body.print-invoices .sheet.tall { break-inside: auto; }
   body.print-invoices * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ---------- pre book orders ---------- */
+.prebook { border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; margin: 4px 0 10px; }
+.prebook .check { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 600; }
+.prebook-box { display: none; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.prebook:has(input[name=prebook]:checked) .prebook-box { display: grid; }
+tr.row-prebook > td { background: #f3e5d3 !important; }
+tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
+.pb-box { font-size: .8rem; color: #6d4c41; background: #faf3ea; border: 1px solid #e3cdb4; border-radius: 8px; padding: 4px 8px; margin: 4px 0 6px; }
+.pb-box.due { background: #fff; border-color: #a1887f; color: #4e342e; }
+.pb-box.due form { margin-top: 4px; }
+.pb-box.done { color: var(--ok, #2e7d32); background: #eef7ee; border-color: #c8e6c9; }
+.pb-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 99px; background: #8d6e63; color: #fff; font-size: .7rem; font-weight: 700; text-align: center; line-height: 18px; }

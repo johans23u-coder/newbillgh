@@ -238,10 +238,23 @@ function statusTagCell(o, { statusTags }) {
     ${avail.map((t) => `<form method="post" action="/orders/${o.id}/tags"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><button class="mi">${esc(t)}</button></form>`).join('')}</div></details>` : ''}</div>`;
 }
 
+const dayText = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+// Pre book line in the orders list: waiting, due (ask the customer), or confirmed
+function prebookBox(o) {
+  if (!o.prebook_date) return '';
+  const what = `${o.prebook_kind === 'receive' ? 'Receive' : 'Dispatch'} ${dayText(o.prebook_date)}`;
+  if (o.prebook_confirmed_at) return `<div class="pb-box done">📅 Pre book: ${what} · ✓ Customer confirmed${o.prebook_confirmed_by ? ` <small>(${esc(o.prebook_confirmed_by)})</small>` : ''}</div>`;
+  if (o.status !== 'pending') return `<div class="pb-box">📅 Pre book: ${what}</div>`;
+  if (!o.prebook_ready) return `<div class="pb-box">📅 Pre book: ${what} · <small>comes to Pending on ${dayText(o.prebook_due)}</small></div>`;
+  const ask = o.prebook_kind === 'receive' ? `Ask customer: you want to receive on ${dayText(o.prebook_date)} — dispatch tomorrow, sure?` : 'Ask customer: dispatch tomorrow, sure?';
+  return `<div class="pb-box due">📅 Pre book: ${what}<br><b>${ask}</b>
+    <form method="post" action="/orders/${o.id}/prebook-confirm"><button class="btn sm">✓ Customer confirmed</button></form></div>`;
+}
+
 function orderRow(o, ctx) {
   const rate = o.success_rate;
   const rateCls = rate === null ? 'new' : rate >= 80 ? 'good' : rate >= 50 ? 'mid' : 'bad';
-  return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}${o.dup_count ? ' row-dup' : ''}">
+  return `<tr class="${o.status === 'cancelled' ? 'row-cancelled' : ''}${o.dup_count ? ' row-dup' : ''}${o.prebook_ready ? ' row-prebook' : ''}">
   <td class="w1"><input type="checkbox" name="order_id" value="${o.id}" form="bulk" aria-label="Select ${esc(o.invoice_no)}"></td>
   <td class="c-date"><span title="${fmtDate(o.created_at)}">${fmtDate(o.created_at)}</span><small class="muted">Updated ${ago(o.updated_at)}</small></td>
   <td class="c-inv"><div class="inv-wrap"><a href="/orders/${o.id}"><b>${esc(o.invoice_no)}</b></a>${rowMenu(o, ctx)}</div>${o.dup_count ? `<a class="dup-badge" href="/orders${qs({ cod: 'duplicate', q: o.customer_phone })}" title="${o.dup_count} open orders (pending, confirmed or with courier) for ${esc(o.customer_phone)} — click to see them">⚠ Duplicate ×${o.dup_count}</a>` : ''}</td>
@@ -255,6 +268,7 @@ function orderRow(o, ctx) {
   </td>
   <td class="c-note">${o.internal_note ? `<div class="nt" title="Internal note">${esc(o.internal_note)}</div>` : ''}${o.note ? `<div class="nt courier" title="Note for courier">🚚 ${esc(o.note)}</div>` : ''}${!o.internal_note && !o.note ? '<span class="muted">—</span>' : ''}</td>
   <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? ' <span class="badge packed">📦 packed</span>' : ''}</div>
+    ${prebookBox(o)}
     ${o.items.map((i) => `<div class="pi">${i.image_url ? `<img src="${esc(i.image_url)}" alt="" loading="lazy">` : `<span class="ph">${initials(i.name)}</span>`}<div><div class="pn" title="${esc(i.name)}">${esc(i.name)}</div><small class="muted">${i.sku ? `${esc(i.sku)} · ` : ''}Qty: ${i.qty}</small></div></div>`).join('')}</td>
   <td class="c-tags">${tagCell(o, ctx)}</td>
   <td class="c-stags">${statusTagCell(o, ctx)}</td>
@@ -270,10 +284,10 @@ function orderRow(o, ctx) {
 </tr>`;
 }
 
-export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0 }) {
+export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const statusTabs = [['pending', 'Pending'], ['confirmed', 'Confirmed'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const statusTabs = [['pending', 'Pending'], ['prebook', 'Pre book'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   const sortTh = (label, key, cls = '') => {
     const cur = f.sort === `${key}_asc` ? 'asc' : f.sort === `${key}_desc` ? 'desc' : '';
@@ -285,8 +299,8 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
     ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
-<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
-  <a href="/orders${qs({ cod: 'to_pack' })}" class="${f.cod === 'to_pack' ? 'on' : ''}">To pack</a>
+<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}${k === 'prebook' && prebookCount ? ` <span class="pb-count">${prebookCount}</span>` : ''}</a>`).join('')}
+  <a href="/orders${qs({ status: 'confirmed' })}" class="${f.status === 'confirmed' && !f.cod ? 'on' : ''}">Confirmed</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
   <a href="/orders${qs({ cod: 'duplicate' })}" class="tab-dup ${f.cod === 'duplicate' ? 'on' : ''}">Duplicates${dupCount ? ` <span class="dup-count">${dupCount}</span>` : ''}</a>
   ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
@@ -401,6 +415,13 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
     <p class="price-cut-note" id="price-cut" hidden></p>
     <label>Order source
       <select name="source"><option value="">—</option>${allSources.map((s) => `<option ${s === (src.source || '') ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    <div class="prebook">
+      <label class="check"><input type="checkbox" name="prebook" value="1" ${src.prebook === '1' || (src.prebook === undefined && src.prebook_date) ? 'checked' : ''}> 📅 Pre book <small class="muted">(customer gave a date to dispatch or receive)</small></label>
+      <div class="prebook-box">
+        <label>Date <input type="date" name="prebook_date" value="${v('prebook_date')}"></label>
+        <label>Dispatch / receive <select name="prebook_kind"><option value="dispatch" ${src.prebook_kind !== 'receive' ? 'selected' : ''}>Dispatch</option><option value="receive" ${src.prebook_kind === 'receive' ? 'selected' : ''}>Receive</option></select></label>
+      </div>
+    </div>
     <label>Note for courier <input name="note" value="${v('note')}" maxlength="200" placeholder="e.g. Call before delivery"></label>
     <label>Internal note <small class="muted">(staff only)</small><textarea name="internal_note" rows="2">${v('internal_note')}</textarea></label>
     <button class="btn block">${edit ? 'Save changes' : 'Create order'}</button>
@@ -474,7 +495,7 @@ ${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.retur
 ${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
   <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
   ${can(user, 'purchases.purchases:edit') ? '<a href="/purchases/new">Buy stock (new purchase)</a> · ' : ''}${open && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
-${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}
+${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}${o.prebook_date ? `<p class="note">📅 Pre book: ${o.prebook_kind === 'receive' ? 'receive' : 'dispatch'} on ${dayText(o.prebook_date)}${o.prebook_confirmed_at ? ` · ✓ customer confirmed${o.prebook_confirmed_by ? ` (${esc(o.prebook_confirmed_by)})` : ''}` : ''}</p>` : ''}
 <div class="grid3">
   <section class="card"><h2>Customer</h2>
     <p><b>${customer ? `<a href="/customers/${customer.id}">${esc(o.customer_name)}</a>` : esc(o.customer_name)}</b><br>

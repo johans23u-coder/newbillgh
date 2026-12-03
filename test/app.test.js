@@ -334,6 +334,48 @@ describe('main app', () => {
     assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
   });
 
+  test('pre book orders wait in the Pre book tab, then come to the top of Pending', async () => {
+    const day = (n) => new Date(Date.now() + 6 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Pre Spice', sku: '7702', price: 300, cost: 200, stock: 20, active: 1 }));
+    const mk = async (name, phone, date, kind) => idFrom(await admin.post('/orders', orderForm({ customer_name: name, customer_phone: phone, customer_address: 'Uttara, Dhaka 1230', prebook: '1', prebook_date: date, prebook_kind: kind }, [[p.id, 1]])));
+    // form shows the option
+    assert.match(await (await admin.get('/orders/new')).text(), /name="prebook" value="1"/);
+    // past date / no date refused
+    const bad = await admin.post('/orders', orderForm({ customer_name: 'X', customer_phone: '01766666690', customer_address: 'Uttara, Dhaka 1230', prebook: '1', prebook_date: day(-2), prebook_kind: 'dispatch' }, [[p.id, 1]]));
+    assert.equal(bad.status, 400);
+    const later = await mk('Dispatch Later', '01766666691', day(5), 'dispatch'); // waits
+    const tomorrow = await mk('Dispatch Tomorrow', '01766666692', day(1), 'dispatch'); // due today
+    const recv = await mk('Receive Soon', '01766666693', day(3), 'receive'); // due today (3 days before)
+    const recvLater = await mk('Receive Later', '01766666694', day(4), 'receive'); // waits
+    const pend = app.repo.listOrders({ status: 'pending', limit: 500 }).rows;
+    const ids = pend.map((r) => r.id);
+    assert.ok(!ids.includes(later) && !ids.includes(recvLater), 'not due yet: hidden from Pending');
+    assert.deepEqual(ids.slice(0, 2).sort(), [tomorrow, recv].sort(), 'due ones are the first rows');
+    const pre = app.repo.listOrders({ status: 'prebook', limit: 500 }).rows.map((r) => r.id);
+    for (const id of [later, tomorrow, recv, recvLater]) assert.ok(pre.includes(id));
+    assert.equal(app.repo.prebookCount(), 4);
+    const html = await (await admin.get('/orders?status=pending')).text();
+    assert.match(html, /row-prebook/);
+    assert.match(html, /Ask customer: dispatch tomorrow, sure\?/);
+    assert.match(html, /Ask customer: you want to receive on/);
+    assert.match(html, />Confirmed<\/a>/);
+    assert.doesNotMatch(html, />To pack</);
+    assert.match(await (await admin.get('/orders?status=prebook')).text(), /comes to Pending on/);
+    // customer confirmed → normal pending row, out of Pre book
+    await admin.post(`/orders/${tomorrow}/prebook-confirm`);
+    assert.ok(app.repo.getOrder(tomorrow).prebook_confirmed_at);
+    assert.equal(app.repo.getOrder(tomorrow).status, 'pending');
+    assert.ok(!app.repo.listOrders({ status: 'prebook', limit: 500 }).rows.some((r) => r.id === tomorrow));
+    assert.ok(!app.repo.listOrders({ status: 'pending', limit: 500 }).rows.find((r) => r.id === tomorrow).prebook_ready);
+    // editing keeps the pre book; unticking removes it
+    const o = app.repo.getOrder(later);
+    await admin.post(`/orders/${later}/edit`, orderForm({ customer_name: o.customer_name, customer_phone: o.customer_phone, customer_address: o.customer_address, prebook: '1', prebook_date: day(5), prebook_kind: 'dispatch' }, [[p.id, 1]]));
+    assert.equal(app.repo.getOrder(later).prebook_date, day(5));
+    await admin.post(`/orders/${later}/edit`, orderForm({ customer_name: o.customer_name, customer_phone: o.customer_phone, customer_address: o.customer_address }, [[p.id, 1]]));
+    assert.equal(app.repo.getOrder(later).prebook_date, null);
+    for (const id of [later, tomorrow, recv, recvLater]) app.repo.setStatus(id, 'cancelled');
+  });
+
   test('a pending order can be sent to the courier without stock', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Out Spice', sku: '7701', price: 300, cost: 200, stock: 0, active: 1 }));
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Nila', customer_phone: '01766666601', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));

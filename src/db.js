@@ -196,6 +196,10 @@ const MIGRATIONS = [
   ['products', 'checked_at', 'TEXT'], // NULL = newly added, not checked yet (Inventory → Products → New added) // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],
+  ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
+  ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
+  ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
+  ['orders', 'prebook_confirmed_by', 'TEXT'],
 ];
 
 // Orders that can go through the packing station.
@@ -763,6 +767,7 @@ export function createRepo(db, opts) {
 
     // ================= orders =================
     createOrder(d, user = null) {
+      const pb = prebookInput(d, daysAgo(0, tz));
       const { customer_name, customer_address, phone } = validateCustomer(d);
       const existing = q('SELECT blocked FROM customers WHERE phone = ?').get(phone);
       if (existing?.blocked && !d.allow_blocked) throw new UserError('This customer is blocked. Tick "Create anyway" to override.');
@@ -777,11 +782,13 @@ export function createRepo(db, opts) {
           .run(customer_name, phone, customer_address, String(d.note || '').trim().slice(0, 200) || null, String(d.internal_note || '').trim() || null,
             source, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, user?.name || d.created_by || null).lastInsertRowid);
         q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
+        if (pb.date) q('UPDATE orders SET prebook_date = ?, prebook_kind = ? WHERE id = ?').run(pb.date, pb.kind, id);
         for (const { p, qty, key, price } of lines) {
           q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key);
         }
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
+        if (pb.date) addEvent(id, 'prebook', `Pre book: ${pb.kind} on ${pb.date}`, user?.name);
         return id;
       });
     },
@@ -791,6 +798,7 @@ export function createRepo(db, opts) {
       if (!o) throw new UserError('Order not found');
       if (o.consignment_id || !OPEN_STATUSES.includes(o.status)) throw new UserError('Only pending or confirmed orders that are not with the courier can be edited');
       const { customer_name, customer_address, phone } = validateCustomer(d);
+      const pb = prebookInput(d, o.prebook_date && o.prebook_date < daysAgo(0, tz) ? o.prebook_date : daysAgo(0, tz));
       return tx(db, () => {
         const held = Boolean(o.stock_held);
         const credit = new Map();
@@ -816,6 +824,10 @@ export function createRepo(db, opts) {
         upsertCustomer(phone, customer_name, customer_address);
         const changes = o.total !== m.total ? ` — total ৳${o.total} → ৳${m.total}` : '';
         addEvent(id, 'edited', `Order edited${changes}`, user?.name);
+        if (pb.date !== (o.prebook_date || null) || (pb.date && pb.kind !== o.prebook_kind)) {
+          q('UPDATE orders SET prebook_date = ?, prebook_kind = ?, prebook_confirmed_at = NULL, prebook_confirmed_by = NULL WHERE id = ?').run(pb.date, pb.kind, id);
+          addEvent(id, 'prebook', pb.date ? `Pre book: ${pb.kind} on ${pb.date}` : 'Pre book removed', user?.name);
+        }
         if (o.packed_at) {
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
           addEvent(id, 'packing', 'Packing reset — the order was edited, scan it again', user?.name);
@@ -855,8 +867,12 @@ export function createRepo(db, opts) {
     listOrders({ status, search, source, from, to, cod, tag, up, sort, limit = 50, offset = 0 } = {}) {
       const where = [];
       const args = [];
+      const today = daysAgo(0, tz);
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
+      else if (status === 'prebook') where.push(`o.status = 'pending' AND ${PREBOOK_OPEN}`);
       else if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
+      // pre book orders wait in the Pre book tab until 1 day (dispatch) / 3 days (receive) before their date
+      if (status === 'pending') { where.push(`NOT (${PREBOOK_OPEN} AND ${PREBOOK_DUE} > ?)`); args.push(today); }
       if (source) { where.push('o.source = ?'); args.push(source); }
       if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
@@ -880,11 +896,12 @@ export function createRepo(db, opts) {
           CASE WHEN o.status IN ${DUP_IN} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count,
           (SELECT MIN(created_at) FROM order_events WHERE order_id = o.id AND kind = 'courier' AND message LIKE 'Sent to Steadfast%') AS uploaded_at,
           EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
-          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label
+          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label,
+          CASE WHEN o.prebook_date IS NOT NULL THEN ${PREBOOK_DUE} END AS prebook_due
         FROM orders o
         LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(status IN ${DUP_IN}) AS a
           FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
-        ${w} ORDER BY ${ORDER_SORTS[sort] || 'o.id DESC'} LIMIT ? OFFSET ?`).all(...args, limit, offset);
+        ${w} ORDER BY ${ORDER_SORTS[sort] || (status === 'prebook' ? 'prebook_due ASC, o.id ASC' : status === 'pending' ? `(${PREBOOK_OPEN} AND o.status = 'pending') DESC, o.id DESC` : 'o.id DESC')} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const itemQ = q(`SELECT i.name, i.qty, i.price, p.sku, p.image_url FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id`);
       for (const r of rows) {
         r.items = itemQ.all(r.id);
@@ -892,6 +909,7 @@ export function createRepo(db, opts) {
         r.success_rate = fin ? Math.round(((r.cust_delivered || 0) / fin) * 100) : null;
         r.tag_list = splitTags(r.tags);
         r.status_tag_list = splitTags(r.status_tags);
+        r.prebook_ready = Boolean(r.prebook_date && !r.prebook_confirmed_at && r.status === 'pending' && r.prebook_due <= today);
       }
       const agg = q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM orders o ${w}`).get(...args);
       return { rows, total: agg.n, amount: agg.amount };
@@ -1235,6 +1253,17 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    prebookCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${PREBOOK_OPEN}`).get().n; },
+    /** Staff asked the customer and they confirmed the pre book date. */
+    confirmPrebook(id, user = null) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) throw new UserError('Order not found');
+      if (!o.prebook_date) throw new UserError(`${o.invoice_no} is not a pre book order`);
+      if (o.prebook_confirmed_at) return false;
+      q("UPDATE orders SET prebook_confirmed_at = datetime('now'), prebook_confirmed_by = ?, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      addEvent(id, 'prebook', `Customer confirmed the pre book (${o.prebook_kind} on ${o.prebook_date})`, user?.name);
+      return true;
+    },
     notUploadedCount() { return q(`SELECT COUNT(*) AS n FROM orders WHERE COALESCE(consignment_id,'') = '' AND status IN ('pending','confirmed')`).get().n; },
     /** Units sold per product (all orders except cancelled; returned units not counted) — for "best sellers" suggestions. */
     soldQtyByProduct() {
@@ -1475,6 +1504,20 @@ const DUP_SQL = `(o.status IN ${DUP_IN} AND (SELECT COUNT(*) FROM orders x WHERE
 
 const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
   WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
+
+// Pre book: not yet confirmed by the customer; shows in Pending from 1 day before a dispatch date / 3 days before a receive date.
+const PREBOOK_OPEN = 'o.prebook_date IS NOT NULL AND o.prebook_confirmed_at IS NULL';
+const PREBOOK_DUE = "date(o.prebook_date, CASE o.prebook_kind WHEN 'receive' THEN '-3 days' ELSE '-1 day' END)";
+export const prebookDue = (date, kind) => { const d = new Date(`${date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - (kind === 'receive' ? 3 : 1)); return d.toISOString().slice(0, 10); };
+function prebookInput(d, minDate) {
+  if (d.prebook !== '1' && d.prebook !== true) return { date: null, kind: null };
+  const date = String(d.prebook_date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) throw new UserError('Pre book: pick the date');
+  if (date < minDate) throw new UserError('Pre book: the date can’t be in the past');
+  const kind = d.prebook_kind === 'receive' ? 'receive' : d.prebook_kind === 'dispatch' ? 'dispatch' : null;
+  if (!kind) throw new UserError('Pre book: choose Dispatch or Receive');
+  return { date, kind };
+}
 
 /** Orders list sorting (column ▲▼ buttons). */
 export const ORDER_SORTS = {
