@@ -586,6 +586,59 @@ describe('main app', () => {
     assert.match(await (await admin.get('/')).text(), /on hold at the courier/);
   });
 
+  test('duplicates: cancelled orders and courier-cancelled parcels are not counted', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Dup Spice', sku: '7704', price: 300, cost: 200, stock: 10, active: 1 }));
+    const mk = async () => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Dup Check', customer_phone: '01766666671', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    const a = await mk(); const b = await mk();
+    const dup = (id) => app.repo.listOrders({ q: '01766666671', search: '01766666671', limit: 50 }).rows.find((r) => r.id === id)?.dup_count;
+    assert.equal(dup(a), 2);
+    app.repo.setStatus(b, 'cancelled');
+    assert.equal(dup(a), 0, 'cancelled order not counted');
+    assert.equal(app.repo.getOrder(a).duplicates.length, 0);
+    const c = await mk();
+    assert.equal(dup(a), 2);
+    app.repo.setCourierStatus(c, 'cancelled_approval_pending');
+    assert.equal(dup(a), 0, 'courier-cancelled parcel not counted');
+    assert.ok(!app.repo.listOrders({ cod: 'duplicate', limit: 500 }).rows.some((r) => r.id === a));
+    for (const id of [a, c]) app.repo.setStatus(id, 'cancelled');
+  });
+
+  test('packed tab: a pending order scanned at packing goes to Packed, then Shipped (by staff or courier)', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Pack Spice', sku: '7703', price: 300, cost: 200, stock: 10, active: 1 }));
+    const mk = async (ph) => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Pack Flow', customer_phone: ph, customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));
+    const a = await mk('01766666681');
+    const b = await mk('01766666682');
+    const packIt = (id) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans: ['7703', '7703'] }) });
+    assert.equal((await packIt(a)).status, 200);
+    assert.equal((await packIt(b)).status, 200);
+    const ids = (st) => app.repo.listOrders({ status: st, limit: 500 }).rows.map((r) => r.id);
+    assert.equal(app.repo.getOrder(a).status, 'pending');
+    assert.ok(ids('packed').includes(a) && ids('packed').includes(b), 'in Packed');
+    assert.ok(!ids('pending').includes(a), 'not in Pending any more');
+    const html = await (await admin.get('/orders?status=packed')).text();
+    assert.match(html, />Packed<\/a>/);
+    assert.match(html, />Shipped<\/a>/);
+    assert.match(html, /COD due<\/a>\s*<a [^>]*>Pre book/, 'Pre book is the last tab');
+    assert.match(html, /<option value="ship" selected>/);
+    // staff marks a shipped
+    const f = new URLSearchParams({ action: 'ship' }); f.append('order_id', a);
+    await admin.post('/orders/bulk', f);
+    assert.equal(app.repo.getOrder(a).status, 'shipped');
+    assert.equal(app.repo.getProduct(p.id).stock, 8, 'stock taken when shipped');
+    assert.ok(ids('with_courier').includes(a), 'in Shipped');
+    // b: the courier moves it
+    app.repo.setConsignment(b, { consignment_id: 'PK-1', tracking_code: 'T1', courier_status: 'in_review' });
+    applyCourierStatus(app.repo, b, 'in_review');
+    assert.equal(app.repo.getOrder(b).status, 'in_transit');
+    assert.ok(ids('with_courier').includes(b));
+    // an unpacked pending order can't be bulk-shipped
+    const c = await mk('01766666683');
+    const g = new URLSearchParams({ action: 'ship' }); g.append('order_id', c);
+    await admin.post('/orders/bulk', g);
+    assert.equal(app.repo.getOrder(c).status, 'pending');
+    for (const id of [a, b, c]) app.repo.forceCancel(id, { reason: 'test cleanup' });
+  });
+
   test('packing station: scan invoice, verify SKUs, wrong items block the pack', async () => {
     app.repo.adjustStock(gb.id, 10);
     app.repo.adjustStock(hp.id, 10);
@@ -594,10 +647,9 @@ describe('main app', () => {
     const look = (code) => admin.get(`/packing/lookup?code=${encodeURIComponent(code)}`);
     const pack = (scans) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans }) });
 
-    // pending orders can't be packed
+    // pending orders can be packed too
     let r = await look(inv);
-    assert.equal(r.status, 409);
-    assert.match((await r.json()).error, /still pending — confirm it first/);
+    assert.equal(r.status, 200);
     assert.equal((await look('NOPE123')).status, 404);
 
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
