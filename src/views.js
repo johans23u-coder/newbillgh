@@ -852,15 +852,10 @@ export function customerPage({ c, stats, orders }) {
 }
 
 // ---------------------------------------------------------------- reports
-export function reportsPage({ r, series, from, to, est = null }) {
-  const presets = [['Today', 0], ['7 days', 6], ['30 days', 29], ['90 days', 89]];
+export function reportsPage({ r, series, from, to, est = null, picker = '' }) {
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
-  return `${reportTabs('overview')}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
-<form class="filters" method="get">
-  ${presets.map(([t, n]) => `<button class="btn ghost sm" name="preset" value="${n}">${t}</button>`).join('')}
-  <input type="date" name="from" value="${esc(from)}" aria-label="From"><span class="muted">to</span><input type="date" name="to" value="${esc(to)}" aria-label="To">
-  <button class="btn sm">Apply</button>
-</form>
+  return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
+${picker}
 <div class="tiles">
   ${metric('Orders placed', r.placed, `${tk(r.gross)} gross`)}
   ${metric('Average order', tk(r.aov))}
@@ -1388,6 +1383,6 @@ export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a clas
 <nav class="tabs">${[['dash', '/inventory', 'Dashboard'], ['products', '/products', 'Products'], ['add', '/inventory/add', 'Add products'], ['ledger', '/inventory/ledger', 'Stock ledger'], ['lots', '/inventory/lots', 'Lots & expiry'], ['low', '/inventory/low-stock', 'Low stock'], ['agent', '/inventory/agent', 'Agent prices'], ['checker', '/inventory/checker', '🤖 Checker'], ['auditor', '/inventory/auditor', '🛡 Auditor']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
-export const reportTabs = (on) => `<div class="row"><h1>Reports</h1></div>
-<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
-  .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+export const reportTabs = (on, keep = null) => `<div class="row"><h1>Reports</h1></div>
+<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['calc', '/reports/calc', '🧮 Calculation'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
+  .map(([k, href, t]) => `<a href="${href}${keep && k !== 'business' ? qs(keep) : ''}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;

@@ -1309,3 +1309,12 @@ button.ie:hover, button.ie:focus-visible { border-color: var(--brand); backgroun
 button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: background .3s; }
 .ie-in { width: 90px; padding: 4px 6px; border: 1.5px solid var(--brand); border-radius: 6px; font: inherit; text-align: right; }
 .ie-in.saving { opacity: .6; } .ie-in.saved { border-color: #2e7d32; background: #eef8ef; } .ie-in.bad { border-color: #c62828; background: #fdecea; }
+
+/* reports: active date preset + 🧮 calculation */
+.filters.range .btn.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.filters.range .range-now { margin-left: 4px; }
+.calc-tbl { width: 100%; border-collapse: collapse; }
+.calc-tbl td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.calc-tbl .calc-sign { width: 22px; color: var(--muted); font-weight: 700; text-align: center; }
+.calc-tbl tr.calc-total td { background: #f4f8f4; border-top: 2px solid #c9dccb; font-size: 1.02rem; }
+.calc-tbl tr.calc-total td:first-child { color: var(--brand); font-weight: 800; }

@@ -868,14 +868,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   // ================================================================ reports
   on('GET', '/reports', (req, res) => {
-    const sp = req.url_.searchParams;
-    let from = sp.get('from');
-    let to = sp.get('to');
-    if (sp.get('preset') !== null) { from = daysAgo(Number(sp.get('preset')) || 0, tz); to = daysAgo(0, tz); }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '')) from = daysAgo(29, tz);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(to || '')) to = daysAgo(0, tz);
-    if (from > to) [from, to] = [to, from];
-    page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to, est: ctx.reports?.estimate && from && to ? ctx.reports.estimate(from, to) : null }), { active: 'reports' });
+    const rr = ctx.reports.range(req); // same date filter as every report
+    const { from, to } = rr;
+    page(req, res, 'Reports', V.reportsPage({ r: repo.report({ from, to }), series: repo.dailySeries(from, to), from, to, est: ctx.reports.estimate(from, to), picker: ctx.reports.picker('/reports', rr) }), { active: 'reports' });
   }, { perm: 'reports.sales:view' });
 
   // ================================================================ settings, users, account
