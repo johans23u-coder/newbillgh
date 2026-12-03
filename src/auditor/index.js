@@ -7,6 +7,7 @@
 // SHARED MODULE: this folder (src/auditor/) is the same in Garnish Hunt and Avenik. Change both together — see README.md.
 import { readFileSync } from 'node:fs';
 import { tx } from '../db.js';
+import { runChecks, FEATURES } from './checks.js';
 
 const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const off = (a, b) => (a > 0 && b > 0 ? Math.abs(Math.log(a / b)) : Infinity); // 0 = same, ln 3 ≈ 3× apart
@@ -26,9 +27,11 @@ export const CATEGORIES = {
   wrong_sku: 'SKU / Barcode Problem',
   wrong_picture: 'Picture Problem',
   agent_note: 'Price in Agent Note',
+  record_check: 'Record Check',
 };
-export const riskLevel = (r) => (r >= 80 ? 'critical' : r >= 60 ? 'high' : r >= 30 ? 'medium' : 'low');
-const STATUS = { pending: 'Pending review', fixed: 'Fix approved', corrected: 'Corrected manually', restored: 'Previous value restored', rejected: 'Rejected (kept as entered)', false_positive: 'False alarm' };
+export { FEATURES };
+export const riskLevel = (r) => (r >= 80 ? 'critical' : r >= 50 ? 'high' : r >= 20 ? 'warning' : 'info'); // 80–100 critical · 50–79 high · 20–49 warning · 0–19 info
+const STATUS = { pending: 'Pending review', fixed: 'Fix approved', corrected: 'Corrected manually', restored: 'Previous value restored', rejected: 'Rejected (kept as entered)', false_positive: 'False alarm', gone: 'No longer found' };
 const CONFIRMED = ['fixed', 'corrected', 'restored'];
 
 /** a ≈ b × 10ⁿ (extra zero) or a ≈ b ÷ 10ⁿ (missing zero / decimal point)? */
@@ -73,6 +76,14 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 `);
   for (const c of ['old_text', 'new_text']) if (!q('PRAGMA table_info(inv_audit_log)').all().some((x) => x.name === c)) db.exec(`ALTER TABLE inv_audit_log ADD COLUMN ${c} TEXT`); // SKU, photo, note values (kept exactly, leading zeros too)
   if (!q('PRAGMA table_info(inv_alerts)').all().some((c) => c.name === 'new_text')) db.exec('ALTER TABLE inv_alerts ADD COLUMN new_text TEXT'); // SKU / photo alerts
+  for (const [c, ddl] of [['feature', 'TEXT'], ['money', 'INTEGER'], ['records', "TEXT NOT NULL DEFAULT '[]'"], ['last_seen', 'TEXT']]) {
+    if (!q('PRAGMA table_info(inv_alerts)').all().some((x) => x.name === c)) {
+      db.exec(`ALTER TABLE inv_alerts ADD COLUMN ${c} ${ddl}`);
+      if (c === 'feature') db.exec(`UPDATE inv_alerts SET feature = CASE WHEN category = 'agent_note' THEN 'agent' WHEN category IN ('wrong_sku','wrong_picture') THEN 'products'
+        WHEN entry_type = 'purchase' THEN 'purchases' WHEN field IN ('stock','qty') OR category = 'stock_adjust' THEN 'stock' ELSE 'products' END`);
+    }
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS inv_scans (id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), kind TEXT, scanned TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '{}', keys TEXT NOT NULL DEFAULT '[]')`);
   // Each business can have the auditor switched on or off (Avenik: by the super admin). Garnish Hunt: always on.
   const enabled = () => (typeof ctx.feature === 'function' ? Boolean(ctx.feature('auditor')) : true);
   const isAdmin = (u) => can(u, 'admin');
@@ -545,7 +556,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const pids = (a.related || []).map((r) => r.pid);
     // learning: the same value was already marked a false alarm for this product
     const text = a.new_text !== undefined;
-    const fps = q(`SELECT new_cost, new_qty, new_text, created_at FROM inv_alerts WHERE status = 'false_positive' AND category = ? AND product_id = ? AND field IS ? AND created_at >= datetime('now', '-180 days')`).all(a.category, a.product_id, a.field ?? null);
+    const fps = a.dedupe ? [] : q(`SELECT new_cost, new_qty, new_text, created_at FROM inv_alerts WHERE status = 'false_positive' AND category = ? AND product_id = ? AND field IS ? AND created_at >= datetime('now', '-180 days')`).all(a.category, a.product_id, a.field ?? null);
     const val = text ? a.new_text : a.field === 'qty' || a.field === 'stock' ? a.new_qty : a.new_cost;
     if (fps.some((f) => (text ? f.new_text === val : off(val, a.field === 'qty' || a.field === 'stock' ? f.new_qty : f.new_cost) < 0.1))) return null;
     let risk = a.risk;
@@ -559,10 +570,12 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     if (ctxInfo.warned) evidence.push('Saved after the before-save warning was shown');
     risk = clamp(risk);
     const ids = a.lineIds?.length ? a.lineIds.join(',') : pids.join(',');
-    const dedupe = [a.category, a.field, ctxInfo.ref_type, a.pairKey || ctxInfo.ref_id || '', ids, a.dayKey ? new Date().toISOString().slice(0, 10) : (ctxInfo.ref_type === 'product' ? `${val}` : '')].join('|');
-    const r = q(`INSERT OR IGNORE INTO inv_alerts (dedupe, category, risk, field, product_id, related, old_cost, new_cost, old_qty, new_qty, new_text, user_id, user_name, entry_type, ref_type, ref_id, txn, reason, evidence, suggestion)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(dedupe, a.category, risk, a.field, a.product_id, JSON.stringify(a.related || []), text ? null : a.old_cost ?? null, text ? null : a.new_cost ?? null, a.old_qty ?? null, a.new_qty ?? null, text ? a.new_text : null,
-      ctxInfo.user?.id ?? null, who, ctxInfo.entry_type, ctxInfo.ref_type, ctxInfo.ref_id ?? null, ctxInfo.txn ?? null, a.reason, JSON.stringify(evidence), JSON.stringify({ text: a.suggest || '', fixes: a.fixes || [], restore: a.restore || [] }));
+    const dedupe = a.dedupe || [a.category, a.field, ctxInfo.ref_type, a.pairKey || ctxInfo.ref_id || '', ids, a.dayKey ? new Date().toISOString().slice(0, 10) : (ctxInfo.ref_type === 'product' ? `${val}` : '')].join('|');
+    const feature = a.feature || (a.category === 'agent_note' ? 'agent' : ['wrong_sku', 'wrong_picture'].includes(a.category) ? 'products' : ctxInfo.entry_type === 'purchase' ? 'purchases' : ['stock', 'qty'].includes(a.field) || a.category === 'stock_adjust' ? 'stock' : 'products');
+    const r = q(`INSERT OR IGNORE INTO inv_alerts (dedupe, category, risk, field, product_id, related, old_cost, new_cost, old_qty, new_qty, new_text, user_id, user_name, entry_type, ref_type, ref_id, txn, reason, evidence, suggestion, feature, money, records, last_seen)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`).run(dedupe, a.category, risk, a.field ?? null, a.product_id ?? null, JSON.stringify(a.related || []), text ? null : a.old_cost ?? null, text ? null : a.new_cost ?? null, a.old_qty ?? null, a.new_qty ?? null, text ? a.new_text : null,
+      ctxInfo.user?.id ?? null, who, ctxInfo.entry_type, ctxInfo.ref_type ?? null, ctxInfo.ref_id ?? null, ctxInfo.txn ?? null, a.reason, JSON.stringify(evidence), JSON.stringify({ text: a.suggest || '', fixes: a.fixes || [], restore: a.restore || [] }),
+      feature, a.money != null ? Math.round(a.money) : null, JSON.stringify(a.records || []));
     if (!r.changes) return null;
     for (const id of a.lineIds || []) q("INSERT INTO inv_line_state (line_id, state) VALUES (?, 'suspect') ON CONFLICT(line_id) DO UPDATE SET state = CASE WHEN state = 'fixed' THEN state ELSE 'suspect' END").run(id);
     return { id: Number(r.lastInsertRowid), risk, category: a.category, reason: a.reason, product_id: a.product_id };
@@ -630,7 +643,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   // ---------------- checking data already saved (works like the checker) ----------------
   /** Looks through every product as it is now — cost, price, stock, stock history, batches, SKU, photo, agent note —
    *  and old purchases, and raises alerts for mistakes made before (or outside) the auditor's live checks. */
-  function checkData({ days = 90, quiet = true } = {}) {
+  function checkData({ days = 0, quiet = true } = {}) {
     if (!enabled()) return { purchases: 0, products: 0, alerts: [] };
     const made = [];
     const since = days ? daysAgo(days) : '0000-00-00';
@@ -668,7 +681,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       } else if (ledger.has(p.id) && ledger.get(p.id) !== p.stock) {
         const lb = ledger.get(p.id);
         out.push({ ...cur, category: 'wrong_stock', field: 'stock', new_qty: p.stock, old_qty: lb, risk: 68, reason: `Stock shows ${p.stock}, but the stock history ends at ${lb}. The number was changed without a record.`,
-          evidence: ['Every stock change should be in the stock ledger'], related: rel({ qty: { entered: p.stock, usual: lb, ...(lb >= 0 ? { fix: lb } : {}) } }), fixes: lb >= 0 ? [{ kind: 'stock_set', product_id: p.id, to: lb }] : [], suggest: lb >= 0 ? `Stock ${lb} (as in the history), or count the shelf` : 'Count the shelf' });
+          evidence: ['Every stock change should be in the stock ledger'], related: rel({ qty: { entered: p.stock, usual: lb, ...(lb >= 0 ? { fix: lb } : {}) } }), fixes: lb >= 0 ? [{ kind: 'stock_ledger', product_id: p.id, to: lb }] : [], suggest: lb >= 0 ? `Stock ${lb} (as in the history), or count the shelf` : 'Count the shelf' });
       }
       if ((lotsLeft.get(p.id) || 0) > Math.max(0, p.stock)) {
         out.push({ ...cur, category: 'wrong_stock', field: 'stock', new_qty: p.stock, old_qty: lotsLeft.get(p.id), risk: 45, reason: `Batches still hold ${lotsLeft.get(p.id)}, but stock is ${p.stock}.`, evidence: ['Batch quantities and stock should match'], related: rel({ qty: { entered: p.stock, usual: lotsLeft.get(p.id) } }), fixes: [], suggest: 'Count the shelf and check the batches' });
@@ -686,7 +699,63 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       if (p.agent_note) out.push(...analyzeAgentNote(p, '', String(p.agent_note).trim()));
       made.push(...saveAll(out, info(p), { quiet }));
     }
-    return { purchases: pids.length, products: products.length, alerts: made };
+    // every other feature: orders, stock ledger, returns, lots, courier, packing, purchases, expenses, agent prices, SMS, staff, security
+    const rc = recordChecks({ quiet });
+    made.push(...rc.made);
+    const scan = saveScan(days ? `${days} days` : 'all time', { ...rc.scanned, products: products.length, purchases: (rc.scanned.purchases || 0) }, rc.keys);
+    return { purchases: pids.length, products: products.length, alerts: made, scan };
+  }
+
+  const checkEnv = (extra = {}) => ({
+    q, money, po, tz, log, today: localNow().slice(0, 10), S: () => (ctx.S ? ctx.S() : {}),
+    has: (t, c) => { try { const cols = q(`PRAGMA table_info(${t})`).all(); return c ? cols.some((x) => x.name === c) : cols.length > 0; } catch { return false; } },
+    lotsOn: typeof ctx.feature === 'function' ? Boolean(ctx.feature('lots')) : true,
+    packingOn: typeof ctx.feature === 'function' ? Boolean(ctx.feature('packing')) : true,
+    agentDiscountOn: () => repo.getSettings().agent_discount_on === '1',
+    ...extra,
+  });
+  const toAlert = (f) => ({ category: 'record_check', dedupe: `chk|${f.rule}|${f.key}`, feature: f.feature, risk: clamp(f.risk), product_id: f.product_id ?? null, field: null, related: [], records: f.records || [],
+    reason: f.reason, evidence: f.evidence || [], suggest: f.suggest || '', fixes: f.fixes || [], money: f.money ?? null });
+  /** Runs the record checks. Full run: alerts no longer found are closed as "No longer found"; a critical problem
+   *  marked as a false alarm over 30 days ago is opened again if it is still there (never hidden for good). */
+  function recordChecks({ quiet = true, onlyOrder = null } = {}) {
+    if (!enabled()) return { made: [], scanned: {}, keys: [] };
+    const { findings, scanned } = runChecks(checkEnv({ onlyOrder }));
+    const made = []; const keys = [];
+    for (const f of findings) {
+      const a = toAlert(f);
+      keys.push(a.dedupe);
+      const old = q('SELECT id, status, risk, resolved_at, note FROM inv_alerts WHERE dedupe = ?').get(a.dedupe);
+      if (old) {
+        q("UPDATE inv_alerts SET last_seen = datetime('now') WHERE id = ?").run(old.id);
+        if (old.status === 'gone') q("UPDATE inv_alerts SET status = 'pending', resolved_by = NULL, resolved_at = NULL, note = ? WHERE id = ?").run([old.note, `Auditor: found again on ${localNow().slice(0, 16)}.`].filter(Boolean).join('\n'), old.id);
+        if (old.status === 'false_positive' && a.risk >= 80 && old.resolved_at && old.resolved_at < new Date(Date.now() - 30 * 864e5).toISOString().replace('T', ' ').slice(0, 19)) {
+          q("UPDATE inv_alerts SET status = 'pending', resolved_by = NULL, resolved_at = NULL, note = ? WHERE id = ?").run([old.note, `Auditor: raised again — this critical problem is still there (marked false alarm on ${String(old.resolved_at).slice(0, 10)}).`].filter(Boolean).join('\n'), old.id);
+        }
+        continue;
+      }
+      made.push(...saveAll([a], { user: null, entry_type: onlyOrder ? 'order_save' : 'data_check', ref_type: f.records?.[0]?.type || null, ref_id: Number(f.records?.[0]?.id) || null }, { quiet }));
+    }
+    if (!onlyOrder) {
+      const present = new Set(keys);
+      for (const r of q("SELECT id, dedupe, note FROM inv_alerts WHERE status = 'pending' AND dedupe LIKE 'chk|%'").all()) {
+        if (present.has(r.dedupe)) continue;
+        q("UPDATE inv_alerts SET status = 'gone', resolved_by = 'Auditor', resolved_at = datetime('now'), note = ? WHERE id = ?").run([r.note, `Auditor: no longer found on the check of ${localNow().slice(0, 16)}.`].filter(Boolean).join('\n'), r.id);
+      }
+    }
+    return { made, scanned, keys };
+  }
+  function saveScan(kind, scanned, keys) {
+    const open = q("SELECT risk, feature, COALESCE(money, 0) AS money FROM inv_alerts WHERE status = 'pending'").all();
+    const sev = { critical: 0, high: 0, warning: 0, info: 0 }; const byF = {};
+    for (const a of open) { sev[riskLevel(a.risk)] += 1; byF[a.feature || 'products'] = byF[a.feature || 'products'] || { critical: 0, high: 0, warning: 0, info: 0, money: 0 }; byF[a.feature || 'products'][riskLevel(a.risk)] += 1; byF[a.feature || 'products'].money += a.money; }
+    const id = Number(q('INSERT INTO inv_scans (kind, scanned, summary, keys) VALUES (?,?,?,?)').run(kind, JSON.stringify(scanned), JSON.stringify({ sev, byF, money: open.reduce((t, a) => t + a.money, 0) }), JSON.stringify(keys)).lastInsertRowid);
+    q('DELETE FROM inv_scans WHERE id < ?').run(id - 60); // keep the last 60 checks
+    return id;
+  }
+  // live: check each saved order (never blocks — runs after the save)
+  for (const ev of ['orderCreated', 'orderEdited']) {
+    if (ctx.hooks?.[ev]) ctx.hooks[ev].push((orderId) => { if (enabled()) { try { recordChecks({ onlyOrder: Number(orderId), quiet: false }); } catch (e) { log.error(e); } } });
   }
 
   // ---------------- before-save warning ----------------
@@ -787,6 +856,13 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       if (p.price === to) return;
       q('UPDATE products SET price = ? WHERE id = ?').run(to, p.id);
       L({ product_id: p.id, field: 'price', old: p.price, new: to });
+    } else if (f.kind === 'stock_ledger') { // stock was changed outside the stock history: put it back to the history's balance
+      if (to < 0) throw new UserError('Stock cannot be negative');
+      if (p.stock === to) return;
+      q('UPDATE products SET stock = ? WHERE id = ?').run(to, p.id);
+      q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?, 0, ?, ?, ?, ?, ?, ?)').run(p.id, to, 'Auditor correction', 'product', p.id, `Stock set back to the stock history (was ${p.stock}) — ${note}`, user?.name || null);
+      repo.refreshCost?.(p.id);
+      L({ product_id: p.id, field: 'stock', old: p.stock, new: to });
     } else if (f.kind === 'stock_set') {
       if (to < 0) throw new UserError('Stock cannot be negative');
       if (p.stock === to) return;
@@ -794,7 +870,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       L({ product_id: p.id, field: 'stock', old: p.stock, new: to });
     } else throw new UserError('Unknown correction');
   }
-  const getAlert = (id) => { const a = q('SELECT * FROM inv_alerts WHERE id = ?').get(id); if (!a) return null; return { ...a, related: JSON.parse(a.related || '[]'), evidence: JSON.parse(a.evidence || '[]'), suggestion: JSON.parse(a.suggestion || '{}') }; };
+  const getAlert = (id) => { const a = q('SELECT * FROM inv_alerts WHERE id = ?').get(id); if (!a) return null; return { ...a, related: JSON.parse(a.related || '[]'), records: JSON.parse(a.records || '[]'), evidence: JSON.parse(a.evidence || '[]'), suggestion: JSON.parse(a.suggestion || '{}') }; };
   /** Manual correction form → list of fixes (only the numbers that changed). */
   function manualFixes(a, b) {
     const fixes = [];
@@ -856,16 +932,21 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const by = {}; for (const r of rows) by[r.category] = (by[r.category] || 0) + 1;
     const pending = q("SELECT COUNT(*) AS n FROM inv_alerts WHERE status = 'pending'").get().n;
     const staff = {}; for (const r of rows) if (r.user_name) staff[r.user_name] = (staff[r.user_name] || 0) + 1;
-    return { day, rows, by, pending, staff, critical: rows.filter((r) => r.risk >= 80).length };
+    const cod = q("SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(cod_collected, total - paid)), 0) AS amt FROM orders WHERE status IN ('delivered','partial_delivered') AND NOT cod_received AND total - paid > 0").get();
+    const lotsOn = typeof ctx.feature === 'function' ? Boolean(ctx.feature('lots')) : true;
+    const expiring = lotsOn ? q("SELECT COUNT(*) AS n FROM lots WHERE qty_left > 0 AND expiry IS NOT NULL AND expiry <= date(?, '+30 days')").get(day).n : 0;
+    let priceUps = 0; try { priceUps = supplierPrices({ from: day, to: day }).increases.length; } catch { /* no purchases */ }
+    const topRisky = q("SELECT a.reason, a.risk FROM inv_alerts a WHERE a.status = 'pending' ORDER BY a.risk DESC, a.id DESC LIMIT 5").all();
+    return { day, rows, by, pending, staff, critical: rows.filter((r) => r.risk >= 80).length, cod, expiring, priceUps, topRisky };
   }
-  const reportText = (r) => `Inventory check ${r.day}: ${r.rows.length} possible mistake${r.rows.length === 1 ? '' : 's'}${r.critical ? ` (${r.critical} critical)` : ''}. ${Object.entries(r.by).map(([k, n]) => `${CATEGORIES[k]} ${n}`).join(', ')}. Waiting for review: ${r.pending}.${r.rows[0] ? ` Top: ${r.rows[0].name || ''} - ${r.rows[0].reason}` : ''}`.slice(0, 480);
+  const reportText = (r) => `Inventory check ${r.day}: ${r.rows.length} possible mistake${r.rows.length === 1 ? '' : 's'}${r.critical ? ` (${r.critical} critical)` : ''}. ${Object.entries(r.by).map(([k, n]) => `${CATEGORIES[k]} ${n}`).join(', ')}. Waiting for review: ${r.pending}.${r.cod?.n ? ` COD not received: ${r.cod.n} (${money(r.cod.amt)}).` : ''}${r.expiring ? ` Expiring in 30 days: ${r.expiring} batches.` : ''}${r.priceUps ? ` Supplier price up: ${r.priceUps}.` : ''}${r.rows[0] ? ` Top: ${r.rows[0].name || ''} - ${r.rows[0].reason}` : ''}`.slice(0, 480);
   async function runDaily(now = localNow()) {
     const s = settings();
     if (!enabled() || !s.daily || now.slice(11, 16) < s.dailyAt) return null;
     const day = now.slice(0, 10);
     if (repo.getSettings().auditor_daily_last === day) return null;
     repo.setSettings({ auditor_daily_last: day }); // mark first so a slow SMS can't send twice
-    try { checkData({ days: 2 }); } catch (e) { log.error(e); } // old-data check, so the report includes it
+    try { checkData({ days: 0 }); } catch (e) { log.error(e); } // full stored-data check every night, so the report includes it
     const r = dayReport(day);
     if (!r.rows.length || !ctx.notify?.sendToOwners) return null;
     return ctx.notify.sendToOwners(reportText(r), 'owner_auditor_daily');
@@ -928,7 +1009,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 
   // ---------------- shared helpers for other modules ----------------
   const pendingCounts = () => q("SELECT COUNT(*) AS n, COALESCE(SUM(risk >= 80), 0) AS crit FROM inv_alerts WHERE status = 'pending'").get();
-  ctx.auditor = { skuSweep, checkData, supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
+  ctx.auditor = { recordChecks, skuSweep, checkData, supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
   ctx.auditorBanner = (user) => {
     if (!enabled() || !isAdmin(user)) return '';
     try { skuSweep(); } catch (e) { log.error(e); }
@@ -950,7 +1031,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   const sel = (name, cur, opts, all) => `<select name="${name}" data-autosubmit><option value="">${all}</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const daysAgo = (n) => localNow().slice(0, 10) === '' ? '' : new Date(Date.parse(`${localNow().slice(0, 10)}T00:00:00Z`) - n * 864e5).toISOString().slice(0, 10);
   function filtersFrom(sp) {
-    const f = { from: sp.get('from') || daysAgo(29), to: sp.get('to') || daysAgo(0), staff: sp.get('staff') || '', q: (sp.get('q') || '').trim().slice(0, 80), cat: sp.get('cat') || '', risk: sp.get('risk') || '', status: sp.get('status') ?? 'open', view: sp.get('view') || 'alerts' };
+    const f = { from: sp.get('from') || daysAgo(29), to: sp.get('to') || daysAgo(0), staff: sp.get('staff') || '', q: (sp.get('q') || '').trim().slice(0, 80), cat: sp.get('cat') || '', risk: sp.get('risk') || '', feature: sp.get('feature') || '', status: sp.get('status') ?? 'open', view: sp.get('view') || 'alerts' };
     if (!/^\d{4}-\d\d-\d\d$/.test(f.from)) f.from = daysAgo(29);
     if (!/^\d{4}-\d\d-\d\d$/.test(f.to)) f.to = daysAgo(0);
     return f;
@@ -959,7 +1040,8 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const w = ['date(a.created_at, ?) BETWEEN ? AND ?']; const args = [tz, f.from, f.to];
     if (f.staff) { w.push('a.user_name = ?'); args.push(f.staff); }
     if (f.cat && CATEGORIES[f.cat]) { w.push('a.category = ?'); args.push(f.cat); }
-    if (f.risk) { const [lo, hi] = { critical: [80, 100], high: [60, 79], medium: [30, 59], low: [0, 29] }[f.risk] || [0, 100]; w.push('a.risk BETWEEN ? AND ?'); args.push(lo, hi); }
+    if (f.risk) { const [lo, hi] = { critical: [80, 100], high: [50, 79], warning: [20, 49], info: [0, 19] }[f.risk] || [0, 100]; w.push('a.risk BETWEEN ? AND ?'); args.push(lo, hi); }
+    if (f.feature && FEATURES[f.feature]) { w.push('a.feature = ?'); args.push(f.feature); }
     if (f.q) { w.push('(a.related LIKE ? OR p.name LIKE ? OR p.sku LIKE ?)'); args.push(`%${f.q}%`, `%${f.q}%`, `%${f.q}%`); }
     if (withStatus && f.status === 'open') w.push("a.status = 'pending'");
     else if (withStatus && f.status === 'resolved') w.push("a.status != 'pending'");
@@ -974,7 +1056,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   function alertCard(a) {
     const fields = ['cost', 'price', 'qty', 'skuv', 'image', 'notev'].filter((f) => a.related.some((r) => r[f]) && !(f === 'price' && a.field === 'agent_note' && false));
     const fieldName = { skuv: 'SKU (before → after)', image: 'Photo (before → after)', notev: 'Note for agents (before → after)', cost: a.entry_type === 'purchase' ? 'Cost (usual → entered)' : 'Cost (before → after)', price: 'Price (before → after)', qty: a.field === 'stock' ? 'Stock (before → after)' : 'Qty (usual → entered)' };
-    const ref = a.ref_type === 'purchase' ? `<a href="/purchases/${a.ref_id}">${po(a.ref_id)}</a>` : a.entry_type === 'stock_adjust' ? `<a href="/inventory/ledger?product=${a.product_id}">Stock adjustment</a>` : a.entry_type === 'agent_note' ? '<a href="/inventory/agent">Agent prices</a>' : a.entry_type === 'data_check' ? 'Saved data check' : a.entry_type === 'product_create' ? 'New product' : 'Product edit';
+    const ref = a.category === 'record_check' ? (a.entry_type === 'order_save' ? 'Order saved' : 'Saved data check') : a.ref_type === 'purchase' ? `<a href="/purchases/${a.ref_id}">${po(a.ref_id)}</a>` : a.entry_type === 'stock_adjust' ? `<a href="/inventory/ledger?product=${a.product_id}">Stock adjustment</a>` : a.entry_type === 'agent_note' ? '<a href="/inventory/agent">Agent prices</a>' : a.entry_type === 'data_check' ? 'Saved data check' : a.entry_type === 'product_create' ? 'New product' : 'Product edit';
     const open = a.status === 'pending';
     const s = a.suggestion;
     const manual = `<details class="aud-manual"><summary class="btn ghost sm">✎ Correct manually</summary><form method="post" action="/inventory/auditor/${a.id}" class="aud-mform"><input type="hidden" name="action" value="manual">
@@ -983,21 +1065,84 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
         : `<label>${f === 'qty' && a.field === 'stock' ? 'Stock' : f[0].toUpperCase() + f.slice(1)} <input type="number" name="m${i}_${f}" min="0" step="1" value="${esc(r[f].fix ?? r[f].entered ?? '')}"></label>`)).join('')}</div>`).join('')}
       <label class="grow">Note <input name="note" placeholder="Why (optional)"></label><button class="btn sm" data-confirm="Save these corrected numbers? Stock, batches and cost price are updated; the original entry is kept in the history.">Save correction</button></form></details>`;
     return `<article class="aud-alert lv-${riskLevel(a.risk)} ${open ? '' : 'done'}" id="a${a.id}">
-  <header>${pill(a.risk)}<span class="aud-cat">${esc(CATEGORIES[a.category] || a.category)}</span><span class="muted">#${a.id} · ${ref} · ${fmt(a.created_at)}${a.user_name ? ` · entered by ${esc(a.user_name)}` : ''}</span>${open ? '' : `<span class="badge st-${a.status}">${esc(STATUS[a.status] || a.status)}${a.resolved_by ? ` · ${esc(a.resolved_by)}` : ''}</span>`}</header>
+  <header>${pill(a.risk)}<span class="aud-cat">${esc(a.category === 'record_check' ? (FEATURES[a.feature] || 'Record check') : CATEGORIES[a.category] || a.category)}</span><span class="aud-feat">${esc(FEATURES[a.feature] || '')}</span><span class="muted">#${a.id} · ${ref} · ${fmt(a.created_at)}${a.user_name ? ` · entered by ${esc(a.user_name)}` : ''}</span>${open ? '' : `<span class="badge st-${a.status}">${esc(STATUS[a.status] || a.status)}${a.resolved_by ? ` · ${esc(a.resolved_by)}` : ''}</span>`}</header>
   <p class="aud-reason">${esc(a.reason)}</p>
-  <div class="tablewrap"><table class="aud-vals"><thead><tr><th>Product</th><th>SKU</th>${fields.map((f) => `<th>${fieldName[f]}</th>`).join('')}</tr></thead><tbody>
-  ${a.related.map((r) => `<tr><td><a href="/products?edit=${r.pid}">${esc(r.name)}</a></td><td>${r.sku ? `<code>${esc(r.sku)}</code>` : '—'}</td>${fields.map((f) => valCell(r[f], f)).join('')}</tr>`).join('')}</tbody></table></div>
+  ${a.related.length ? `<div class="tablewrap"><table class="aud-vals"><thead><tr><th>Product</th><th>SKU</th>${fields.map((f) => `<th>${fieldName[f]}</th>`).join('')}</tr></thead><tbody>
+  ${a.related.map((r) => `<tr><td><a href="/products?edit=${r.pid}">${esc(r.name)}</a></td><td>${r.sku ? `<code>${esc(r.sku)}</code>` : '—'}</td>${fields.map((f) => valCell(r[f], f)).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+  ${a.records?.length ? `<div class="tablewrap"><table class="aud-vals"><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>
+  ${a.records.slice(0, 50).map((r) => `<tr><td>${r.href && String(r.href).startsWith('/') ? `<a href="${esc(r.href)}">${esc(r.label)}</a>` : esc(r.label)}</td><td>${(r.facts || []).map(([k, v]) => `<span class="aud-fact">${esc(k)}: <b>${esc(v)}</b></span>`).join(' ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>${a.records.length > 50 ? `<p class="muted">…and ${a.records.length - 50} more</p>` : ''}` : ''}
+  ${a.money ? `<p class="aud-money">Money at risk: <b>${money(a.money)}</b></p>` : ''}
   ${a.evidence.length ? `<ul class="aud-ev">${a.evidence.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
   ${s.text ? `<p class="aud-sug">Suggested correction: <b>${esc(s.text)}</b></p>` : ''}
   ${a.note ? `<p class="aud-note">${esc(a.note).replace(/\n/g, '<br>')}</p>` : ''}
   <div class="aud-acts">${open ? `
     ${s.fixes?.length ? `<form method="post" action="/inventory/auditor/${a.id}" class="inline"><input type="hidden" name="action" value="fix"><button class="btn sm" data-confirm="Apply the suggested correction (${esc(s.text)})? Stock, batches and cost price are updated; the original entry stays in the history.">✓ Approve fix</button></form>` : ''}
     ${s.restore?.length ? `<form method="post" action="/inventory/auditor/${a.id}" class="inline"><input type="hidden" name="action" value="restore"><button class="btn ghost sm" data-confirm="Put the previous values back?">↺ Restore previous</button></form>` : ''}
-    ${manual}
+    ${fields.length ? manual : ''}
     <form method="post" action="/inventory/auditor/${a.id}" class="inline"><input type="hidden" name="action" value="reject"><button class="btn ghost sm" title="Close without changing anything">Reject</button></form>
-    <form method="post" action="/inventory/auditor/${a.id}" class="inline"><input type="hidden" name="action" value="false_positive"><button class="btn ghost sm" title="The entry is correct — don't warn about this again">False alarm</button></form>` : ''}
+    <details class="aud-fp"><summary class="btn ghost sm" title="The entry is correct — don't warn about this again">False alarm</summary><form method="post" action="/inventory/auditor/${a.id}" class="inline"><input type="hidden" name="action" value="false_positive"><input name="note" placeholder="Why is it correct? (helps the auditor learn)" maxlength="300"><button class="btn ghost sm">Mark false alarm</button></form></details>` : ''}
     <form method="post" action="/inventory/auditor/${a.id}" class="aud-noteform"><input type="hidden" name="action" value="note"><input name="note" placeholder="Add a note" maxlength="500" required><button class="btn ghost sm">Add note</button></form>
   </div></article>`;
+  }
+
+  /** Stored Data Check report: summary, health score per feature, findings by severity, stock reconciliation,
+   *  money checks, top risks, and what changed since the previous check. */
+  function healthReport(keep) {
+    const scans = q('SELECT * FROM inv_scans ORDER BY id DESC LIMIT 2').all();
+    const last = scans[0]; const prev = scans[1];
+    if (!last) return `<section class="card empty"><p>No full check has run yet. Open <b>⚙ Alerts & scan</b> and press <b>Check now</b> — it also runs by itself every night.</p></section>`;
+    const scanned = JSON.parse(last.scanned || '{}');
+    const open = q("SELECT a.*, p.name AS pname FROM inv_alerts a LEFT JOIN products p ON p.id = a.product_id WHERE a.status = 'pending'").all();
+    const W = { critical: 20, high: 8, warning: 3, info: 1 };
+    const feats = Object.keys(FEATURES).map((k) => {
+      const mine = open.filter((a) => (a.feature || 'products') === k);
+      const sev = { critical: 0, high: 0, warning: 0, info: 0 }; for (const a of mine) sev[riskLevel(a.risk)] += 1;
+      const records = scanned[k] || 0; const pen = Object.entries(sev).reduce((t, [l, n]) => t + W[l] * n, 0);
+      const score = records || mine.length ? Math.max(0, Math.round(100 - (pen * 100) / Math.max(records + pen, 20))) : null;
+      return { k, label: FEATURES[k], records, sev, money: mine.reduce((t, a) => t + (a.money || 0), 0), score, n: mine.length };
+    });
+    const rated = feats.filter((x) => x.score != null);
+    const overall = rated.length ? Math.round(rated.reduce((t, x) => t + x.score * Math.max(1, x.records), 0) / rated.reduce((t, x) => t + Math.max(1, x.records), 0)) : 100;
+    const sevAll = { critical: 0, high: 0, warning: 0, info: 0 }; for (const a of open) sevAll[riskLevel(a.risk)] += 1;
+    const moneyAll = open.reduce((t, a) => t + (a.money || 0), 0);
+    const scoreCls = (x) => (x >= 90 ? 'good' : x >= 70 ? 'ok' : 'bad');
+    // stock reconciliation
+    const ledger = new Map(q('SELECT product_id, balance FROM stock_moves WHERE id IN (SELECT MAX(id) FROM stock_moves GROUP BY product_id)').all().map((r) => [r.product_id, r.balance]));
+    const lotsT = new Map(q('SELECT product_id, SUM(qty_left) AS n FROM lots GROUP BY product_id').all().map((r) => [r.product_id, r.n]));
+    const recon = q('SELECT id, name, sku, stock FROM products WHERE deleted_at IS NULL').all()
+      .map((p) => ({ ...p, led: ledger.has(p.id) ? ledger.get(p.id) : null, lots: lotsT.get(p.id) ?? null }))
+      .filter((p) => (p.led != null && p.led !== p.stock) || (p.lots != null && p.lots > Math.max(0, p.stock)) || p.stock < 0);
+    // money checks
+    const cod = q(`SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(cod_collected, total - paid)), 0) AS amt, COALESCE(SUM(CASE WHEN cod_received THEN COALESCE(cod_collected, total - paid) ELSE 0 END), 0) AS got,
+      COALESCE(SUM(CASE WHEN cod_received THEN 0 ELSE 1 END), 0) AS due_n FROM orders WHERE status IN ('delivered','partial_delivered')`).get();
+    const sups = q(`SELECT s.id, s.name, s.opening_balance + COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id), 0) - COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE supplier_id = s.id), 0) AS bal FROM suppliers s`).all();
+    // top risks
+    const top = (keyFn, labelFn) => { const m = new Map(); for (const a of open) { const k = keyFn(a); if (k == null) continue; const x = m.get(k) || { k, label: labelFn(a), risk: 0, n: 0 }; x.risk += a.risk; x.n += 1; m.set(k, x); } return [...m.values()].sort((a, b) => b.risk - a.risk).slice(0, 10); };
+    const topP = top((a) => a.product_id, (a) => a.pname || `#${a.product_id}`);
+    const topO = top((a) => { const r = JSON.parse(a.records || '[]').find((x) => x.type === 'order'); return r ? r.id : null; }, (a) => JSON.parse(a.records || '[]').find((x) => x.type === 'order')?.label);
+    const topS = top((a) => a.user_name || null, (a) => a.user_name);
+    // compared with the previous check
+    const nowK = new Set(JSON.parse(last.keys || '[]')); const prevK = new Set(prev ? JSON.parse(prev.keys || '[]') : []);
+    const newN = [...nowK].filter((k) => !prevK.has(k)).length; const fixedN = [...prevK].filter((k) => !nowK.has(k)).length; const stillN = [...nowK].filter((k) => prevK.has(k)).length;
+    const recurring = q("SELECT COUNT(*) AS n FROM inv_alerts WHERE status = 'pending' AND note LIKE '%raised again%'").get().n;
+    const sp2 = supplierPrices({ from: daysAgo(30), to: daysAgo(0) });
+    const list = (rows, cols) => (rows.length ? `<div class="tablewrap"><table><thead><tr>${cols.map(([h, , r]) => `<th class="${r ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map((x) => `<tr>${cols.map(([, fn, r]) => `<td class="${r ? 'r' : ''}">${fn(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing here.</p>');
+    return `<section class="card aud-health"><div class="aud-score ${scoreCls(overall)}"><b>${overall}</b><span>Data health</span></div><div>
+      <h2>Data check report <small class="muted">${fmt(last.at)} · ${esc(last.kind || '')}</small></h2>
+      <p>Open problems: <b>${sevAll.critical}</b> critical · <b>${sevAll.high}</b> high · <b>${sevAll.warning}</b> warning · <b>${sevAll.info}</b> info. Money at risk: <b>${money(moneyAll)}</b>. Waiting for approval: <b>${open.length}</b>${recurring ? ` · recurring critical: <b>${recurring}</b>` : ''}.</p>
+      <p class="muted">Since the previous check: <b>${newN}</b> new · <b>${fixedN}</b> fixed or gone · <b>${stillN}</b> still open.</p></div></section>
+    <section class="card"><h2>By feature</h2>${list(feats.filter((x) => x.records || x.n), [['Feature', (x) => `<a href="${esc(keep({ view: 'alerts', feature: x.k, status: 'open', cat: '', risk: '' }))}">${esc(x.label)}</a>`], ['Records checked', (x) => x.records, 1], ['Critical', (x) => x.sev.critical || '·', 1], ['High', (x) => x.sev.high || '·', 1], ['Warning', (x) => x.sev.warning || '·', 1], ['Info', (x) => x.sev.info || '·', 1], ['Money at risk', (x) => (x.money ? money(x.money) : '·'), 1], ['Health', (x) => (x.score == null ? '—' : `<span class="aud-pill ${scoreCls(x.score)}">${x.score}</span>`), 1]])}</section>
+    <section class="card"><h2>Stock reconciliation <small class="muted">products where the numbers don't agree</small></h2>${list(recon, [['Product', (p) => `<a href="/products?edit=${p.id}">${esc(p.name)}</a>${p.sku ? ` <code>${esc(p.sku)}</code>` : ''}`], ['System stock', (p) => p.stock, 1], ['Stock ledger', (p) => (p.led ?? '—'), 1], ['Batches', (p) => (p.lots ?? '—'), 1], ['Difference', (p) => `<b class="sp-up">${p.led != null && p.led !== p.stock ? (p.stock - p.led > 0 ? '+' : '') + (p.stock - p.led) : p.lots != null && p.lots > p.stock ? `${p.lots - p.stock} in batches` : p.stock}</b>`, 1]])}</section>
+    <section class="card"><h2>Money checks</h2>
+      <p>COD on delivered orders: expected <b>${money(cod.amt)}</b> · received <b>${money(cod.got)}</b> · not received yet <b>${money(cod.amt - cod.got)}</b> (${cod.due_n} order${cod.due_n === 1 ? '' : 's'}).</p>
+      <p>Suppliers: you owe <b>${money(sups.filter((x) => x.bal > 0).reduce((t, x) => t + x.bal, 0))}</b> to ${sups.filter((x) => x.bal > 0).length} supplier${sups.filter((x) => x.bal > 0).length === 1 ? '' : 's'}${sups.some((x) => x.bal < 0) ? `; ${sups.filter((x) => x.bal < 0).length} hold your credit (${money(-sups.filter((x) => x.bal < 0).reduce((t, x) => t + x.bal, 0))})` : ''}.</p>
+      <p class="muted">Reports and P&amp;L are calculated from these same orders, purchases and expenses, so the record checks above cover them.</p></section>
+    <section class="card aud-tops"><div><h3>Riskiest products</h3>${list(topP, [['Product', (x) => `<a href="/products?edit=${x.k}">${esc(x.label)}</a>`], ['Alerts', (x) => x.n, 1], ['Risk', (x) => x.risk, 1]])}</div>
+      <div><h3>Riskiest orders</h3>${list(topO, [['Order', (x) => `<a href="/orders/${x.k}">${esc(x.label)}</a>`], ['Alerts', (x) => x.n, 1], ['Risk', (x) => x.risk, 1]])}</div>
+      <div><h3>Mistake sources</h3>${list(topS, [['Entered by', (x) => esc(x.label)], ['Alerts', (x) => x.n, 1], ['Risk', (x) => x.risk, 1]])}</div></section>
+    <section class="card"><h2>Admin: suppliers <small class="muted">last 30 days</small></h2>
+      <p>${sp2.increases.length} purchase price${sp2.increases.length === 1 ? '' : 's'} went up · ${sp2.cheapest.filter((c) => c.saving > 0).length} product${sp2.cheapest.filter((c) => c.saving > 0).length === 1 ? ' is' : 's are'} cheaper from another supplier. <a href="${esc(keep({ view: 'suppliers' }))}">Open supplier prices</a></p>
+      ${list(sp2.increases.slice(0, 5), [['Product', (r) => esc(r.name)], ['Supplier', (r) => esc(r.supplier || '')], ['Before', (r) => money(r.prev.cost), 1], ['Now', (r) => money(r.cost), 1], ['Change', (r) => `<span class="sp-up">+${r.pct}%</span>`, 1]])}</section>`;
   }
 
   onA('GET', '/inventory/auditor', (req, res) => {
@@ -1005,7 +1150,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     const sp = new URL(req.url, 'http://x').searchParams;
     const f = filtersFrom(sp);
     const { where, args } = alertWhere(f, { withStatus: false });
-    const all = q(`SELECT a.category, a.risk, a.status FROM inv_alerts a LEFT JOIN products p ON p.id = a.product_id WHERE ${where}`).all(...args);
+    const all = q(`SELECT a.category, a.risk, a.status, a.field, a.feature, COALESCE(a.money, 0) AS money FROM inv_alerts a LEFT JOIN products p ON p.id = a.product_id WHERE ${where}`).all(...args);
     const checked = q(`SELECT COUNT(*) AS n FROM inv_audit_log WHERE entry_type != 'auditor_fix' AND date(at, ?) BETWEEN ? AND ? ${f.staff ? 'AND user_name = ?' : ''}`).get(tz, f.from, f.to, ...(f.staff ? [f.staff] : [])).n;
     const cnt = (fn) => all.filter(fn).length;
     const staffNames = q("SELECT DISTINCT user_name FROM inv_audit_log WHERE user_name IS NOT NULL UNION SELECT DISTINCT user_name FROM inv_alerts WHERE user_name IS NOT NULL ORDER BY 1").all().map((r) => r.user_name);
@@ -1035,6 +1180,8 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       main = `<section class="card flush"><div class="tablewrap"><table><thead><tr><th>Time</th><th>Entered by</th><th>Product</th><th>Entry</th><th>Field</th><th class="r">Old</th><th class="r">New</th><th>Transaction</th><th>Note</th></tr></thead><tbody>
       ${rows.slice(0, 100).map((r) => (TEXT_FIELDS.includes(r.field) ? { ...r, old_value: r.old_text, new_value: r.new_text } : r)).map((r) => `<tr><td class="nowrap">${fmt(r.at)}</td><td>${esc(r.user_name || '—')}</td><td>${r.product_id ? `<a href="/products?edit=${r.product_id}">${esc(r.name || `#${r.product_id}`)}</a>${r.sku ? ` <code>${esc(r.sku)}</code>` : ''}` : '—'}</td><td>${esc(typeName[r.entry_type] || r.entry_type)}</td><td>${esc(r.field)}</td><td class="r">${showV(r, r.old_value)}</td><td class="r"><b>${showV(r, r.new_value)}</b></td><td>${r.ref_type === 'purchase' ? `<a href="/purchases/${r.ref_id}">${po(r.ref_id)}</a>` : r.ref_type === 'alert' ? `<a href="${esc(keep({ view: 'alerts', status: 'all' }))}#a${r.ref_id}">Alert #${r.ref_id}</a>` : '—'}</td><td><small>${esc(r.note || '')}</small></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No entries in this period.</td></tr>'}
       </tbody></table></div>${rows.length > 100 || pg > 1 ? `<div class="pager">${pg > 1 ? `<a class="btn ghost sm" href="${esc(keep({ view: 'log', page: pg - 1 }))}">← Newer</a>` : ''}${rows.length > 100 ? `<a class="btn ghost sm" href="${esc(keep({ view: 'log', page: pg + 1 }))}">Older →</a>` : ''}</div>` : ''}</section>`;
+    } else if (f.view === 'health') {
+      main = healthReport(keep);
     } else if (f.view === 'suppliers') {
       const sp2 = supplierPrices({ from: f.from, to: f.to, search: f.q });
       const supA = (id, name) => (id ? `<a href="/purchases/suppliers/${id}">${esc(name)}</a>` : esc(name || '—'));
@@ -1064,6 +1211,9 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       <p><b>${r.rows.length}</b> possible mistake${r.rows.length === 1 ? '' : 's'}${r.critical ? `, <b>${r.critical}</b> critical` : ''}. Waiting for review overall: <b>${r.pending}</b>.</p>
       ${Object.keys(r.by).length ? `<ul>${Object.entries(r.by).map(([k, n]) => `<li>${esc(CATEGORIES[k])}: ${n}</li>`).join('')}</ul>` : ''}
       ${Object.keys(r.staff).length ? `<p class="muted">Entries flagged by person: ${Object.entries(r.staff).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</p>` : ''}
+      <p>COD not received: <b>${r.cod.n}</b> order${r.cod.n === 1 ? '' : 's'} (${money(r.cod.amt)}) · batches expiring within 30 days: <b>${r.expiring}</b></p>
+      ${r.topRisky.length ? `<h3>Top unresolved</h3><ul>${r.topRisky.map((x) => `<li>${pill(x.risk)} ${esc(x.reason)}</li>`).join('')}</ul>` : ''}
+      <h3>Admin: supplier prices</h3><p>${r.priceUps} purchase price${r.priceUps === 1 ? '' : 's'} went up today. <a href="/inventory/auditor?view=suppliers">Supplier prices</a></p>
       <p class="muted">SMS text sent to owners${s.daily ? ` at ${esc(s.dailyAt)} when there is something to report` : ' (daily report is off)'}:</p><pre class="aud-sms">${esc(reportText(r))}</pre></section>`;
     } else {
       const { where: w2, args: a2 } = alertWhere(f);
@@ -1088,13 +1238,14 @@ ${tile('Wrong stock', cnt((a) => ['qty', 'stock'].includes(a.field) && a.categor
 ${tile('SKU, photo & notes', cnt((a) => ['sku', 'image', 'agent_note'].includes(a.field)), { status: 'all', cat: '' }, '', 'barcodes, pictures, agent notes')}
 ${tile('Resolved', cnt((a) => a.status !== 'pending'), { status: 'resolved' }, 'good')}
 ${tile('Pending', cnt((a) => a.status === 'pending'), { status: 'open' }, cnt((a) => a.status === 'pending') ? 'hot' : '')}
+${tile('Money at risk', money(all.filter((a) => a.status === 'pending').reduce((t, a) => t + a.money, 0)), { status: 'open' }, '', 'open alerts')}
 </div>
-<nav class="tabs sub">${[['alerts', 'Alerts'], ['staff', 'Staff'], ['suppliers', 'Supplier prices'], ['log', 'Audit log'], ['report', 'Daily report']].map(([k, t]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
-${f.view === 'report' ? '' : `<form method="get" class="filters aud-filters"><input type="hidden" name="view" value="${esc(f.view)}">
+<nav class="tabs sub">${[['alerts', 'Alerts'], ['health', 'Data check report'], ['staff', 'Staff'], ['suppliers', 'Supplier prices'], ['log', 'Audit log'], ['report', 'Daily report']].map(([k, t]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
+${['report', 'health'].includes(f.view) ? '' : `<form method="get" class="filters aud-filters"><input type="hidden" name="view" value="${esc(f.view)}">
 <label>From <input type="date" name="from" value="${esc(f.from)}" data-autosubmit></label><label>To <input type="date" name="to" value="${esc(f.to)}" data-autosubmit></label>
 ${f.view === 'suppliers' ? '' : sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}
 <input type="search" name="q" value="${esc(f.q)}" placeholder="${f.view === 'suppliers' ? 'Product, SKU or supplier' : 'Product or SKU'}">
-${f.view === 'alerts' ? `${sel('cat', f.cat, Object.entries(CATEGORIES), 'All categories')}${sel('risk', f.risk, [['critical', 'Critical (80–100)'], ['high', 'High (60–79)'], ['medium', 'Medium (30–59)'], ['low', 'Low (0–29)']], 'Any risk')}
+${f.view === 'alerts' ? `${sel('cat', f.cat, Object.entries(CATEGORIES), 'All categories')}${sel('feature', f.feature, Object.entries(FEATURES), 'All features')}${sel('risk', f.risk, [['critical', 'Critical (80–100)'], ['high', 'High (50–79)'], ['warning', 'Warning (20–49)'], ['info', 'Info (0–19)']], 'Any risk')}
 <select name="status" data-autosubmit>${[['open', 'Unresolved'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
 <button class="btn ghost sm">Filter</button></form>`}
 ${main}`;

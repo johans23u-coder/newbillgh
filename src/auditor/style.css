@@ -39,3 +39,13 @@
 .sp-up { color: var(--danger); font-weight: 700; } .sp-save { color: var(--ok); font-weight: 700; }
 .sp-offers { display: flex; flex-wrap: wrap; gap: 4px 6px; } .sp-offers span { background: var(--line-2); border-radius: 7px; padding: 2px 8px; font-size: .84rem; white-space: nowrap; } .sp-offers span.best { background: var(--ok-soft); color: var(--ok); font-weight: 600; } .sp-offers small { color: var(--muted); font-weight: 400; }
 .aud-scan { display: grid; gap: 6px; } .aud-scan span { display: flex; gap: 6px; align-items: center; } .aud-scan select { width: auto; margin: 0; }
+.risk-warning { background: #fff1c9; color: #6e5100; } .risk-info { background: #e8eef5; color: #3e5268; }
+.aud-alert.lv-warning { border-left-color: #e9b949; } .aud-alert.lv-info { border-left-color: #9fb3c8; }
+.aud-feat { font-size: .78rem; color: var(--muted); background: var(--line-2); border-radius: 99px; padding: 1px 8px; }
+.aud-fact { display: inline-block; margin-right: 10px; font-size: .86rem; color: var(--ink-2); }
+.aud-money { margin: 6px 0; } .aud-fp > summary { list-style: none; display: inline-block; } .aud-fp > summary::-webkit-details-marker { display: none; } .aud-fp form { display: inline-flex; gap: 6px; margin-left: 6px; } .aud-fp input { width: 240px; margin: 0; padding: 4px 8px; }
+.aud-health { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; } .aud-health > div:last-child { flex: 1 1 380px; } .aud-health p { margin: 4px 0; }
+.aud-score { width: 104px; height: 104px; border-radius: 50%; display: grid; place-content: center; text-align: center; border: 6px solid currentColor; }
+.aud-score b { font-size: 2rem; line-height: 1; } .aud-score span { font-size: .72rem; color: var(--muted); }
+.aud-score.good, .aud-pill.good { color: var(--ok); } .aud-score.ok, .aud-pill.ok { color: #b07a00; } .aud-score.bad, .aud-pill.bad { color: var(--danger); }
+.aud-pill { font-weight: 700; } .aud-tops { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; } .aud-tops h3 { margin-top: 0; }

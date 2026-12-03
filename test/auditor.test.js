@@ -1,6 +1,6 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { startMock, startApp, browser } from './helpers.js';
+import { startMock, startApp, browser, makeOrder } from './helpers.js';
 
 describe('inventory auditor agent', () => {
   let mock; let app; let admin; let sid; let db;
@@ -229,6 +229,67 @@ describe('inventory auditor agent', () => {
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku'").get(L2).n, 1);
     await admin.text('/inventory/auditor'); // opening again doesn't repeat it
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku'").get(L2).n, 1);
+  });
+
+  test('business record checks: normal order flows raise nothing; real problems are found, scored and reported', async () => {
+    const O = prod('Orange Oil', '81001', 400, 150);
+    await buy([[O, 50, 150]], '2026-11-01');
+    // normal flows: confirm, return, cancel, back to pending — none of these may be flagged
+    const a1 = await makeOrder(admin, [[O, 2]], { status: 'confirmed' });
+    const a2 = await makeOrder(admin, [[O, 3]], { status: 'confirmed' });
+    app.repo.setStatus(a2, 'pending_return', { force: true });
+    const items = db.prepare('SELECT id, qty FROM order_items WHERE order_id = ?').all(a2);
+    app.repo.receiveReturn(a2, Object.fromEntries(items.map((i) => [i.id, i.qty])));
+    const a3 = await makeOrder(admin, [[O, 1]], { status: 'confirmed' });
+    app.repo.setStatus(a3, 'cancelled', { force: true });
+    const a4 = await makeOrder(admin, [[O, 1]], { status: 'confirmed' });
+    app.repo.setStatus(a4, 'pending', { force: true });
+    let r = app.ctx.auditor.checkData({ days: 0 });
+    const orderIds = new Set([a1, a2, a3, a4]);
+    const onOrders = r.alerts.filter((a) => { const rec = JSON.parse(db.prepare('SELECT records FROM inv_alerts WHERE id = ?').get(a.id).records); return rec.some((x) => x.type === 'order' && orderIds.has(Number(x.id))); });
+    assert.deepEqual(onOrders.map((a) => a.reason), [], 'normal flows are not mistakes');
+    // plant real problems
+    const inv = (id) => db.prepare('SELECT invoice_no FROM orders WHERE id = ?').get(id).invoice_no;
+    db.prepare('UPDATE orders SET total = total + 100 WHERE id = ?').run(a1); // total doesn't add up
+    db.prepare("UPDATE orders SET consignment_id = 'P-777', status = 'shipped' WHERE id IN (?, ?)").run(a1, a4); // same parcel on two orders
+    db.prepare('UPDATE products SET discount_price = 120 WHERE id = ?').run(O); // agent price below cost 150
+    app.ctx.purchases.saveSupplier({ name: 'Dup Sup' });
+    db.prepare("INSERT INTO expenses (date, category, amount) VALUES ('2026-11-10', 'Rent', 9000), ('2026-11-10', 'Rent', 9000)").run();
+    r = app.ctx.auditor.checkData({ days: 0 });
+    const reasons = db.prepare("SELECT reason, risk, feature, money FROM inv_alerts WHERE category = 'record_check' AND status = 'pending'").all();
+    const find = (re) => reasons.find((x) => re.test(x.reason));
+    assert.ok(find(new RegExp(`${inv(a1)}: total is`)), 'total mismatch');
+    assert.equal(find(new RegExp(`${inv(a1)}: total is`)).feature, 'orders');
+    assert.ok(find(/Parcel ID P-777 is on 2 orders/).risk >= 80, 'duplicate parcel is critical');
+    assert.ok(find(/agent discount price ৳120 is below the cost price ৳150/));
+    assert.ok(find(/Two Rent expenses of ৳9,000 on 2026-11-10/));
+    // report page
+    const h = await admin.text('/inventory/auditor?view=health');
+    assert.match(h, /Data check report/); assert.match(h, /Data health/); assert.match(h, /Stock reconciliation/); assert.match(h, /COD on delivered orders/); assert.match(h, /Riskiest orders/);
+    assert.match(await admin.text('/inventory/auditor?feature=courier'), /Parcel ID P-777/);
+    // fixed in the data → closed as "No longer found" on the next check
+    db.prepare("UPDATE orders SET consignment_id = 'P-778' WHERE id = ?").run(a4);
+    app.ctx.auditor.checkData({ days: 0 });
+    assert.equal(db.prepare("SELECT status FROM inv_alerts WHERE reason LIKE 'Parcel ID P-777%'").get().status, 'gone');
+    // a critical problem marked false alarm long ago comes back while it's still there
+    db.prepare("UPDATE orders SET consignment_id = 'P-777' WHERE id = ?").run(a4);
+    app.ctx.auditor.checkData({ days: 0 });
+    const crit = db.prepare("SELECT id FROM inv_alerts WHERE reason LIKE 'Parcel ID P-777%' AND status = 'pending'").get();
+    await admin.post(`/inventory/auditor/${crit.id}`, { action: 'false_positive', note: 'test' });
+    db.prepare("UPDATE inv_alerts SET resolved_at = datetime('now', '-40 days') WHERE id = ?").run(crit.id);
+    app.ctx.auditor.checkData({ days: 0 });
+    const back = db.prepare('SELECT status, note FROM inv_alerts WHERE id = ?').get(crit.id);
+    assert.equal(back.status, 'pending'); assert.match(back.note, /raised again/);
+  });
+
+  test('live: a saved order is checked straight away (duplicate order)', async () => {
+    const D = prod('Daily Cream', '81002', 500, 200);
+    await buy([[D, 20, 200]], '2026-11-02');
+    const extra = { customer_name: 'Same Person', customer_phone: '01799887766', customer_address: 'Road 5, Dhaka' };
+    await makeOrder(admin, [[D, 1]], { extra });
+    await makeOrder(admin, [[D, 1]], { extra });
+    const a = db.prepare("SELECT * FROM inv_alerts WHERE reason LIKE '%look like the same order%' ORDER BY id DESC").get();
+    assert.ok(a, 'duplicate order found on save'); assert.equal(a.entry_type, 'order_save');
   });
 
   test('picture: same photo as another product, and a removed photo', async () => {
