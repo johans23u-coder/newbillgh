@@ -405,6 +405,53 @@ describe('inventory auditor agent', () => {
     assert.ok(!sn.groups.some((x) => x.key === 'auditor'));
   });
 
+  test('✋ staff mistakes alert only that staff member; admin sees whether they checked it', async () => {
+    await admin.post('/users', { name: 'Staff M', username: 'staffm', password: 'staff-pass', role: 'staff' });
+    await admin.post('/users', { name: 'Staff N', username: 'staffn', password: 'staff-pass', role: 'staff' });
+    const uid = db.prepare("SELECT id FROM users WHERE username = 'staffm'").get().id;
+    const P = prod('Neem Soap', '55501', 300, 120);
+    const before = app.repo.getProduct(P);
+    app.repo.saveProduct({ ...before, sku: 'NS-1' }, P);
+    const made = app.ctx.auditor.productSaved(before, P, { id: uid, name: 'Staff M' });
+    assert.ok(made.length > 0);
+    const a = db.prepare('SELECT * FROM inv_alerts WHERE product_id = ? ORDER BY id DESC LIMIT 1').get(P);
+    assert.equal(a.user_id, uid); assert.equal(a.staff_seen_at, null);
+    const m = browser(app.base); await m.login('staffm', 'staff-pass');
+    const other = browser(app.base); await other.login('staffn', 'staff-pass');
+    const mn = await (await m.get('/notifications')).json();
+    const g = mn.groups.find((x) => x.key === 'my_checks');
+    assert.ok(g && g.count >= 1 && g.items.some((i) => i.href === `/my-checks#m${a.id}`));
+    assert.ok(!(await (await other.get('/notifications')).json()).groups.some((x) => x.key === 'my_checks'), 'other staff are not told');
+    let h = await m.text('/my-checks');
+    assert.match(h, /My entries to check/); assert.match(h, new RegExp(`id="m${a.id}"`)); assert.match(h, /Admin: <b>not reviewed yet<\/b>/);
+    assert.doesNotMatch(await other.text('/my-checks'), new RegExp(`id="m${a.id}"`));
+    assert.match(await m.text('/'), /possible mistakes? in your entries/);
+    h = await admin.text('/inventory/auditor?status=all&staff=Staff%20M');
+    assert.match(h, /✋ Sent to <b>Staff M<\/b> — not checked by them yet/);
+    // another staff member can't mark it
+    await other.post(`/my-checks/${a.id}`, { note: 'x' });
+    assert.equal(db.prepare('SELECT staff_seen_at FROM inv_alerts WHERE id = ?').get(a.id).staff_seen_at, null);
+    // the staff member checks it
+    const r = await m.post(`/my-checks/${a.id}`, { note: 'Fixed the SKU' });
+    assert.equal(r.status, 303); assert.match(m.flash().text, /Marked as checked/);
+    const a2 = db.prepare('SELECT * FROM inv_alerts WHERE id = ?').get(a.id);
+    assert.ok(a2.staff_seen_at); assert.equal(a2.staff_note, 'Fixed the SKU'); assert.equal(a2.status, 'pending', 'admin review is still needed');
+    assert.ok(!((await (await m.get('/notifications')).json()).groups.find((x) => x.key === 'my_checks')?.items || []).some((i) => i.href === `/my-checks#m${a.id}`));
+    h = await admin.text('/inventory/auditor?status=all&staff=Staff%20M');
+    assert.match(h, /👁 <b>Staff M<\/b> checked it on [^—]+— “Fixed the SKU”/);
+    h = await admin.text('/inventory/auditor?view=staff');
+    assert.match(h, /Not checked by staff/); assert.match(h, /Waiting for admin review/);
+    assert.match(await admin.text('/inventory/auditor?status=all&seen=yes'), new RegExp(`id="a${a.id}"`));
+    assert.doesNotMatch(await admin.text('/inventory/auditor?status=all&seen=no'), new RegExp(`id="a${a.id}"`));
+    // alerts found later go to the person who last changed that product
+    const Q = prod('Tea Tree Wash', '55502', 400, 150);
+    db.prepare("INSERT INTO inv_audit_log (user_id, user_name, product_id, field, old_text, new_text, entry_type) VALUES (?, 'Staff M', ?, 'sku', '55502', 'TT9', 'product_edit')").run(uid, Q);
+    app.repo.saveProduct({ ...app.repo.getProduct(Q), sku: 'TT9' }, Q);
+    app.ctx.auditor.skuSweep({ force: true });
+    const b = db.prepare("SELECT * FROM inv_alerts WHERE product_id = ? AND category = 'wrong_sku' ORDER BY id DESC LIMIT 1").get(Q);
+    assert.ok(b, 'SKU sweep raised an alert'); assert.equal(b.user_name, 'Staff M'); assert.match(b.evidence, /Last changed by Staff M/);
+  });
+
   test('daily mistake report goes to owners once', async () => {
     await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
     await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0' });

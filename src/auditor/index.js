@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 `);
   for (const c of ['old_text', 'new_text']) if (!q('PRAGMA table_info(inv_audit_log)').all().some((x) => x.name === c)) db.exec(`ALTER TABLE inv_audit_log ADD COLUMN ${c} TEXT`); // SKU, photo, note values (kept exactly, leading zeros too)
   if (!q('PRAGMA table_info(inv_alerts)').all().some((c) => c.name === 'new_text')) db.exec('ALTER TABLE inv_alerts ADD COLUMN new_text TEXT'); // SKU / photo alerts
-  for (const [c, ddl] of [['feature', 'TEXT'], ['money', 'INTEGER'], ['records', "TEXT NOT NULL DEFAULT '[]'"], ['last_seen', 'TEXT']]) {
+  for (const [c, ddl] of [['feature', 'TEXT'], ['money', 'INTEGER'], ['records', "TEXT NOT NULL DEFAULT '[]'"], ['last_seen', 'TEXT'], ['staff_seen_at', 'TEXT'], ['staff_note', 'TEXT']]) {
     if (!q('PRAGMA table_info(inv_alerts)').all().some((x) => x.name === c)) {
       db.exec(`ALTER TABLE inv_alerts ADD COLUMN ${c} ${ddl}`);
       if (c === 'feature') db.exec(`UPDATE inv_alerts SET feature = CASE WHEN category = 'agent_note' THEN 'agent' WHEN category IN ('wrong_sku','wrong_picture') THEN 'products'
@@ -562,19 +562,26 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     let risk = a.risk;
     const evidence = [...(a.evidence || [])];
     if (fps.length) { risk -= 15; evidence.push('Similar alerts for this product were marked as false alarms before'); }
-    const who = ctxInfo.user?.name || null;
-    if (who) {
-      const c = q(`SELECT COUNT(*) AS n FROM inv_alerts WHERE user_name = ? AND status IN ('fixed','corrected','restored') AND created_at >= datetime('now', '-30 days')`).get(who).n;
+    const who0 = ctxInfo.user?.name || null;
+    if (who0) {
+      const c = q(`SELECT COUNT(*) AS n FROM inv_alerts WHERE user_name = ? AND status IN ('fixed','corrected','restored') AND created_at >= datetime('now', '-30 days')`).get(who0).n;
       if (c >= 3) { risk += 5; evidence.push(`${c} confirmed corrections on entries by the same person in the last 30 days`); }
     }
     if (ctxInfo.warned) evidence.push('Saved after the before-save warning was shown');
+    // found later (saved-data check, SKU sweep): the alert goes to the person who last changed this product
+    let user = ctxInfo.user || null;
+    if (!user?.name && a.product_id) {
+      const fl = ['qty', 'stock'].includes(a.field) ? ['stock', 'qty'] : a.field ? [a.field] : null;
+      const last = q(`SELECT user_id, user_name, at FROM inv_audit_log WHERE product_id = ? AND user_name IS NOT NULL AND entry_type != 'auditor_fix'${fl ? ` AND field IN (${fl.map(() => '?').join(',')})` : ''} ORDER BY id DESC LIMIT 1`).get(a.product_id, ...(fl || []));
+      if (last) { user = { id: last.user_id, name: last.user_name }; evidence.push(`Last changed by ${last.user_name} on ${String(last.at).slice(0, 16)}`); }
+    }
     risk = clamp(risk);
     const ids = a.lineIds?.length ? a.lineIds.join(',') : pids.join(',');
     const dedupe = a.dedupe || [a.category, a.field, ctxInfo.ref_type, a.pairKey || ctxInfo.ref_id || '', ids, a.dayKey ? new Date().toISOString().slice(0, 10) : (ctxInfo.ref_type === 'product' ? `${val}` : '')].join('|');
     const feature = a.feature || (a.category === 'agent_note' ? 'agent' : ['wrong_sku', 'wrong_picture'].includes(a.category) ? 'products' : ctxInfo.entry_type === 'purchase' ? 'purchases' : ['stock', 'qty'].includes(a.field) || a.category === 'stock_adjust' ? 'stock' : 'products');
     const r = q(`INSERT OR IGNORE INTO inv_alerts (dedupe, category, risk, field, product_id, related, old_cost, new_cost, old_qty, new_qty, new_text, user_id, user_name, entry_type, ref_type, ref_id, txn, reason, evidence, suggestion, feature, money, records, last_seen)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`).run(dedupe, a.category, risk, a.field ?? null, a.product_id ?? null, JSON.stringify(a.related || []), text ? null : a.old_cost ?? null, text ? null : a.new_cost ?? null, a.old_qty ?? null, a.new_qty ?? null, text ? a.new_text : null,
-      ctxInfo.user?.id ?? null, who, ctxInfo.entry_type, ctxInfo.ref_type ?? null, ctxInfo.ref_id ?? null, ctxInfo.txn ?? null, a.reason, JSON.stringify(evidence), JSON.stringify({ text: a.suggest || '', fixes: a.fixes || [], restore: a.restore || [] }),
+      user?.id ?? null, user?.name || null, ctxInfo.entry_type, ctxInfo.ref_type ?? null, ctxInfo.ref_id ?? null, ctxInfo.txn ?? null, a.reason, JSON.stringify(evidence), JSON.stringify({ text: a.suggest || '', fixes: a.fixes || [], restore: a.restore || [] }),
       feature, a.money != null ? Math.round(a.money) : null, JSON.stringify(a.records || []));
     if (!r.changes) return null;
     for (const id of a.lineIds || []) q("INSERT INTO inv_line_state (line_id, state) VALUES (?, 'suspect') ON CONFLICT(line_id) DO UPDATE SET state = CASE WHEN state = 'fixed' THEN state ELSE 'suspect' END").run(id);
@@ -718,7 +725,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     reason: f.reason, evidence: f.evidence || [], suggest: f.suggest || '', fixes: f.fixes || [], money: f.money ?? null });
   /** Runs the record checks. Full run: alerts no longer found are closed as "No longer found"; a critical problem
    *  marked as a false alarm over 30 days ago is opened again if it is still there (never hidden for good). */
-  function recordChecks({ quiet = true, onlyOrder = null } = {}) {
+  function recordChecks({ quiet = true, onlyOrder = null, user = null } = {}) {
     if (!enabled()) return { made: [], scanned: {}, keys: [] };
     const { findings, scanned } = runChecks(checkEnv({ onlyOrder }));
     const made = []; const keys = [];
@@ -734,7 +741,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
         }
         continue;
       }
-      made.push(...saveAll([a], { user: null, entry_type: onlyOrder ? 'order_save' : 'data_check', ref_type: f.records?.[0]?.type || null, ref_id: Number(f.records?.[0]?.id) || null }, { quiet }));
+      made.push(...saveAll([a], { user: onlyOrder ? user : null, entry_type: onlyOrder ? 'order_save' : 'data_check', ref_type: f.records?.[0]?.type || null, ref_id: Number(f.records?.[0]?.id) || null }, { quiet }));
     }
     if (!onlyOrder) {
       const present = new Set(keys);
@@ -755,7 +762,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   }
   // live: check each saved order (never blocks — runs after the save)
   for (const ev of ['orderCreated', 'orderEdited']) {
-    if (ctx.hooks?.[ev]) ctx.hooks[ev].push((orderId) => { if (enabled()) { try { recordChecks({ onlyOrder: Number(orderId), quiet: false }); } catch (e) { log.error(e); } } });
+    if (ctx.hooks?.[ev]) ctx.hooks[ev].push((orderId, user) => { if (enabled()) { try { recordChecks({ onlyOrder: Number(orderId), quiet: false, user: user || null }); } catch (e) { log.error(e); } } });
   }
 
   // ---------------- before-save warning ----------------
@@ -1025,7 +1032,23 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     return { key: 'auditor', title: 'Inventory auditor', icon: '🛡', count: c.n, level: riskLevel(top[0]?.risk ?? 0), href: '/inventory/auditor', tab: '/inventory/auditor',
       items: top.map((a) => ({ text: a.reason.length > 140 ? `${a.reason.slice(0, 137)}…` : a.reason, href: `/inventory/auditor?status=open#a${a.id}`, level: riskLevel(a.risk) })) };
   });
+  // ✋ staff: each person is told only about their own entries; the admin sees everyone's and whether they checked it
+  const MINE = '(a.user_id = ? OR (a.user_id IS NULL AND a.user_name = ?))';
+  const mineArgs = (u) => [u.id ?? -1, u.name ?? ''];
+  const myOpen = (u) => q(`SELECT COUNT(*) AS n, COALESCE(MAX(a.risk), 0) AS top FROM inv_alerts a WHERE ${MINE} AND a.status = 'pending' AND a.staff_seen_at IS NULL`).get(...mineArgs(u));
+  ctx.auditorLink = (user) => (isAdmin(user) ? '/inventory/auditor' : '/my-checks');
+  if (Array.isArray(ctx.notifications)) ctx.notifications.push((user) => {
+    if (!enabled() || !user || isAdmin(user)) return null;
+    const c = myOpen(user); if (!c.n) return null;
+    const top = q(`SELECT a.id, a.reason, a.risk FROM inv_alerts a WHERE ${MINE} AND a.status = 'pending' AND a.staff_seen_at IS NULL ORDER BY a.risk DESC, a.id DESC LIMIT 8`).all(...mineArgs(user));
+    return { key: 'my_checks', title: 'My entries to check', icon: '✋', count: c.n, level: riskLevel(c.top), href: '/my-checks', tab: '/my-checks',
+      items: top.map((a) => ({ text: a.reason.length > 140 ? `${a.reason.slice(0, 137)}…` : a.reason, href: `/my-checks#m${a.id}`, level: riskLevel(a.risk) })) };
+  });
   ctx.auditorAlertLine = (user) => {
+    if (enabled() && user && !isAdmin(user)) {
+      const c = myOpen(user);
+      return c.n ? `✋ The auditor found <b>${c.n}</b> possible mistake${c.n === 1 ? '' : 's'} in your entries — <a href="/my-checks">please check</a>.` : null;
+    }
     if (!enabled() || !isAdmin(user)) return null;
     try { skuSweep(); } catch (e) { log.error(e); }
     const c = pendingCounts(); if (!c.n) return null;
@@ -1040,7 +1063,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   const sel = (name, cur, opts, all) => `<select name="${name}" data-autosubmit><option value="">${all}</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const daysAgo = (n) => localNow().slice(0, 10) === '' ? '' : new Date(Date.parse(`${localNow().slice(0, 10)}T00:00:00Z`) - n * 864e5).toISOString().slice(0, 10);
   function filtersFrom(sp) {
-    const f = { from: sp.get('from') || daysAgo(29), to: sp.get('to') || daysAgo(0), staff: sp.get('staff') || '', q: (sp.get('q') || '').trim().slice(0, 80), cat: sp.get('cat') || '', risk: sp.get('risk') || '', feature: sp.get('feature') || '', status: sp.get('status') ?? 'open', view: sp.get('view') || 'alerts' };
+    const f = { from: sp.get('from') || daysAgo(29), to: sp.get('to') || daysAgo(0), staff: sp.get('staff') || '', q: (sp.get('q') || '').trim().slice(0, 80), cat: sp.get('cat') || '', risk: sp.get('risk') || '', feature: sp.get('feature') || '', status: sp.get('status') ?? 'open', seen: ['no', 'yes'].includes(sp.get('seen')) ? sp.get('seen') : '', view: sp.get('view') || 'alerts' };
     if (!/^\d{4}-\d\d-\d\d$/.test(f.from)) f.from = daysAgo(29);
     if (!/^\d{4}-\d\d-\d\d$/.test(f.to)) f.to = daysAgo(0);
     return f;
@@ -1052,6 +1075,8 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     if (f.risk) { const [lo, hi] = { critical: [80, 100], high: [50, 79], warning: [20, 49], info: [0, 19] }[f.risk] || [0, 100]; w.push('a.risk BETWEEN ? AND ?'); args.push(lo, hi); }
     if (f.feature && FEATURES[f.feature]) { w.push('a.feature = ?'); args.push(f.feature); }
     if (f.q) { w.push('(a.related LIKE ? OR p.name LIKE ? OR p.sku LIKE ?)'); args.push(`%${f.q}%`, `%${f.q}%`, `%${f.q}%`); }
+    if (f.seen === 'no') w.push('a.user_name IS NOT NULL AND a.staff_seen_at IS NULL');
+    else if (f.seen === 'yes') w.push('a.staff_seen_at IS NOT NULL');
     if (withStatus && f.status === 'open') w.push("a.status = 'pending'");
     else if (withStatus && f.status === 'resolved') w.push("a.status != 'pending'");
     else if (withStatus && STATUS[f.status]) { w.push('a.status = ?'); args.push(f.status); }
@@ -1076,6 +1101,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     return `<article class="aud-alert lv-${riskLevel(a.risk)} ${open ? '' : 'done'}" id="a${a.id}">
   <header>${pill(a.risk)}<span class="aud-cat">${esc(a.category === 'record_check' ? (FEATURES[a.feature] || 'Record check') : CATEGORIES[a.category] || a.category)}</span><span class="aud-feat">${esc(FEATURES[a.feature] || '')}</span><span class="muted">#${a.id} · ${ref} · ${fmt(a.created_at)}${a.user_name ? ` · entered by ${esc(a.user_name)}` : ''}</span>${open ? '' : `<span class="badge st-${a.status}">${esc(STATUS[a.status] || a.status)}${a.resolved_by ? ` · ${esc(a.resolved_by)}` : ''}</span>`}</header>
   <p class="aud-reason">${esc(a.reason)}</p>
+  ${a.user_name ? `<p class="aud-staff ${a.staff_seen_at ? 'seen' : 'unseen'}">${a.staff_seen_at ? `👁 <b>${esc(a.user_name)}</b> checked it on ${fmt(a.staff_seen_at)}${a.staff_note ? ` — “${esc(a.staff_note)}”` : ''}` : `✋ Sent to <b>${esc(a.user_name)}</b> — not checked by them yet`}</p>` : ''}
   ${a.related.length ? `<div class="tablewrap"><table class="aud-vals"><thead><tr><th>Product</th><th>SKU</th>${fields.map((f) => `<th>${fieldName[f]}</th>`).join('')}</tr></thead><tbody>
   ${a.related.map((r) => `<tr><td><a href="/products?edit=${r.pid}">${esc(r.name)}</a></td><td>${r.sku ? `<code>${esc(r.sku)}</code>` : '—'}</td>${fields.map((f) => valCell(r[f], f)).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
   ${a.records?.length ? `<div class="tablewrap"><table class="aud-vals"><thead><tr><th>Record</th><th>Details</th></tr></thead><tbody>
@@ -1169,14 +1195,14 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
     let main = '';
     if (f.view === 'staff') {
       const rows = q(`SELECT user_name, COUNT(*) AS checked FROM inv_audit_log WHERE entry_type != 'auditor_fix' AND user_name IS NOT NULL AND date(at, ?) BETWEEN ? AND ? GROUP BY user_name`).all(tz, f.from, f.to);
-      const al = q(`SELECT user_name, COUNT(*) AS possible, COALESCE(SUM(status IN ('fixed','corrected','restored')),0) AS confirmed, COALESCE(SUM(status = 'false_positive'),0) AS fp, COALESCE(SUM(status = 'pending'),0) AS pending,
+      const al = q(`SELECT user_name, COUNT(*) AS possible, COALESCE(SUM(status IN ('fixed','corrected','restored')),0) AS confirmed, COALESCE(SUM(status = 'false_positive'),0) AS fp, COALESCE(SUM(status = 'pending'),0) AS pending, COALESCE(SUM(staff_seen_at IS NOT NULL),0) AS seen, COALESCE(SUM(staff_seen_at IS NULL),0) AS unseen,
         COALESCE(SUM(category = 'exchange'),0) AS ex, COALESCE(SUM(category IN ('wrong_cost','extra_zero','price_change') AND field IN ('cost','price')),0) AS cost, COALESCE(SUM(field IN ('qty','stock')),0) AS stock
         FROM inv_alerts WHERE user_name IS NOT NULL AND date(created_at, ?) BETWEEN ? AND ? GROUP BY user_name`).all(tz, f.from, f.to);
       const by = new Map(); for (const r of rows) by.set(r.user_name, { ...r }); for (const r of al) by.set(r.user_name, { ...(by.get(r.user_name) || { user_name: r.user_name, checked: 0 }), ...r });
       const list = [...by.values()].sort((a, b) => (b.confirmed || 0) - (a.confirmed || 0) || (b.possible || 0) - (a.possible || 0));
       main = `<section class="card"><h2>Staff entries</h2><p class="muted">Possible mistakes are only flags — nothing is confirmed until an admin approves a fix. Use this to help people, not to blame them.</p>
-      <div class="tablewrap"><table><thead><tr><th>Entered by</th><th class="r">Values entered</th><th class="r">Possible mistakes</th><th class="r">Confirmed mistakes</th><th class="r">False alarms</th><th class="r">Waiting</th><th class="r">Exchanges</th><th class="r">Cost</th><th class="r">Stock / qty</th><th class="r">Accuracy</th></tr></thead><tbody>
-      ${list.map((r) => `<tr><td><a href="${esc(keep({ view: 'alerts', staff: r.user_name, status: 'all' }))}">${esc(r.user_name)}</a></td><td class="r">${r.checked || 0}</td><td class="r">${r.possible || 0}</td><td class="r"><b>${r.confirmed || 0}</b></td><td class="r">${r.fp || 0}</td><td class="r">${r.pending || 0}</td><td class="r">${r.ex || 0}</td><td class="r">${r.cost || 0}</td><td class="r">${r.stock || 0}</td><td class="r">${r.checked ? `${Math.max(0, Math.round(100 - ((r.confirmed || 0) / r.checked) * 100))}%` : '—'}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No entries in this period.</td></tr>'}
+      <div class="tablewrap"><table><thead><tr><th>Entered by</th><th class="r">Values entered</th><th class="r">Possible mistakes</th><th class="r">Confirmed mistakes</th><th class="r">False alarms</th><th class="r">Checked by staff</th><th class="r">Not checked by staff</th><th class="r">Waiting for admin review</th><th class="r">Exchanges</th><th class="r">Cost</th><th class="r">Stock / qty</th><th class="r">Accuracy</th></tr></thead><tbody>
+      ${list.map((r) => `<tr><td><a href="${esc(keep({ view: 'alerts', staff: r.user_name, status: 'all' }))}">${esc(r.user_name)}</a></td><td class="r">${r.checked || 0}</td><td class="r">${r.possible || 0}</td><td class="r"><b>${r.confirmed || 0}</b></td><td class="r">${r.fp || 0}</td><td class="r">${r.seen || 0}</td><td class="r">${r.unseen ? `<a href="${esc(keep({ view: 'alerts', staff: r.user_name, status: 'all', seen: 'no' }))}"><b>${r.unseen}</b></a>` : 0}</td><td class="r">${r.pending || 0}</td><td class="r">${r.ex || 0}</td><td class="r">${r.cost || 0}</td><td class="r">${r.stock || 0}</td><td class="r">${r.checked ? `${Math.max(0, Math.round(100 - ((r.confirmed || 0) / r.checked) * 100))}%` : '—'}</td></tr>`).join('') || '<tr><td colspan="12" class="muted">No entries in this period.</td></tr>'}
       </tbody></table></div></section>`;
     } else if (f.view === 'log') {
       const w = ['date(l.at, ?) BETWEEN ? AND ?']; const a2 = [tz, f.from, f.to];
@@ -1259,11 +1285,44 @@ ${['report', 'health'].includes(f.view) ? '' : `<form method="get" class="filter
 ${f.view === 'suppliers' ? '' : sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}
 <input type="search" name="q" value="${esc(f.q)}" placeholder="${f.view === 'suppliers' ? 'Product, SKU or supplier' : 'Product or SKU'}">
 ${f.view === 'alerts' ? `${sel('cat', f.cat, Object.entries(CATEGORIES), 'All categories')}${sel('feature', f.feature, Object.entries(FEATURES), 'All features')}${sel('risk', f.risk, [['critical', 'Critical (80–100)'], ['high', 'High (50–79)'], ['warning', 'Warning (20–49)'], ['info', 'Info (0–19)']], 'Any risk')}
-<select name="status" data-autosubmit>${[['open', 'Unresolved'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+<select name="status" data-autosubmit>${[['open', 'Unresolved'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+${sel('seen', f.seen, [['no', 'Not checked by staff'], ['yes', 'Checked by staff']], 'Staff: any')}` : ''}
 <button class="btn ghost sm">Filter</button></form>`}
 ${main}`;
     page(req, res, 'Inventory auditor', body, { active: 'products' });
   }, { perm: 'admin' });
+
+  onA('GET', '/my-checks', (req, res) => {
+    const u = req.user;
+    const sp = new URL(req.url, 'http://x').searchParams;
+    const show = ['open', 'checked', 'all'].includes(sp.get('show')) ? sp.get('show') : 'open';
+    const w = { open: "AND a.status = 'pending' AND a.staff_seen_at IS NULL", checked: 'AND a.staff_seen_at IS NOT NULL', all: '' }[show];
+    const list = q(`SELECT a.* FROM inv_alerts a WHERE ${MINE} AND a.created_at >= datetime('now', '-90 days') ${w} ORDER BY (a.staff_seen_at IS NULL AND a.status = 'pending') DESC, a.risk DESC, a.id DESC LIMIT 200`).all(...mineArgs(u))
+      .map((a) => ({ ...a, records: JSON.parse(a.records || '[]'), suggestion: JSON.parse(a.suggestion || '{}') }));
+    const n = myOpen(u).n;
+    const card = (a) => `<article class="aud-alert lv-${riskLevel(a.risk)} ${a.staff_seen_at || a.status !== 'pending' ? 'done' : ''}" id="m${a.id}">
+  <header>${pill(a.risk)}<span class="aud-cat">${esc(a.category === 'record_check' ? (FEATURES[a.feature] || 'Record check') : CATEGORIES[a.category] || a.category)}</span><span class="muted">#${a.id} · ${fmt(a.created_at)}</span></header>
+  <p class="aud-reason">${esc(a.reason)}</p>
+  ${a.suggestion.text ? `<p class="aud-sug">Suggested correction: <b>${esc(a.suggestion.text)}</b></p>` : ''}
+  ${a.records.length ? `<p>${a.records.slice(0, 10).filter((r) => r.href && String(r.href).startsWith('/')).map((r) => `<a class="btn ghost sm" href="${esc(r.href)}">${esc(r.label)}</a>`).join(' ')}</p>` : ''}
+  <p class="aud-staff">${a.staff_seen_at ? `👁 You checked it on ${fmt(a.staff_seen_at)}${a.staff_note ? ` — “${esc(a.staff_note)}”` : ''}` : '✋ Waiting for you to check'} · Admin: <b>${esc(a.status === 'pending' ? 'not reviewed yet' : STATUS[a.status] || a.status)}</b></p>
+  ${a.staff_seen_at ? '' : `<form method="post" action="/my-checks/${a.id}" class="aud-noteform"><input name="note" maxlength="300" placeholder="What did you find? (optional, e.g. fixed it / the number is right)"><button class="btn sm">✓ I have checked</button></form>`}
+</article>`;
+    const tabs = [['open', `Waiting for me${n ? ` (${n})` : ''}`], ['checked', 'Checked by me'], ['all', 'All (90 days)']].map(([k, t]) => `<a href="/my-checks?show=${k}" class="${show === k ? 'on' : ''}">${t}</a>`).join('');
+    const body = `<section class="card aud-head"><div><h2>✋ My entries to check</h2><p class="muted">The auditor found these possible mistakes in entries you made — wrong SKU, wrong product, cost, price or quantity, and similar. Please check each one. If it is wrong, fix it or tell your admin. Then press <b>I have checked</b>. Only you and the admin see this list, and the admin sees when you checked it.</p></div></section>
+<nav class="tabs sub">${tabs}</nav>
+${list.length ? `<div class="aud-list">${list.map(card).join('')}</div>` : `<section class="card empty"><p>${show === 'open' ? '✅ Nothing to check. Your entries look right.' : 'Nothing here yet.'}</p></section>`}`;
+    page(req, res, 'My entries to check', body, { active: 'dash' });
+  });
+  onA('POST', '/my-checks/:id', async (req, res, params) => {
+    const b = await formBody(req);
+    const id = Number(params.id);
+    const a = q(`SELECT a.id FROM inv_alerts a WHERE a.id = ? AND ${MINE}`).get(id, ...mineArgs(req.user));
+    if (!a) return redirect(res, '/my-checks', { type: 'error', text: 'Alert not found' });
+    q("UPDATE inv_alerts SET staff_seen_at = COALESCE(staff_seen_at, datetime('now')), staff_note = ? WHERE id = ?").run(String(b.get('note') || '').trim().slice(0, 300) || null, id);
+    ctx.bellRefresh?.(req.user);
+    redirect(res, `/my-checks#m${id}`, { type: 'ok', text: 'Marked as checked — your admin can see it' });
+  });
 
   onA('POST', '/inventory/auditor/settings', async (req, res) => {
     const b = await formBody(req);

@@ -51,3 +51,6 @@
 .aud-pill { font-weight: 700; } .aud-tops { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; } .aud-tops h3 { margin-top: 0; }
 .tabs a .tab-badge, .tab-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 6px; border-radius: 99px; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; background: #e8eef5; color: #3e5268; vertical-align: 1px; }
 .tab-badge.lv-critical { background: #c62828; color: #fff; } .tab-badge.lv-high { background: #e8762c; color: #fff; } .tab-badge.lv-warning { background: #f2c14e; color: #4a3600; }
+/* ✋ staff: who the alert was sent to and whether they checked it */
+.aud-staff { margin: 4px 0; font-size: .9em; } .aud-staff.unseen { color: #a15c00; } .aud-staff.seen { color: #1a7f37; }
+#my-checks .aud-noteform, .aud-list .aud-noteform input { min-width: 0; }
