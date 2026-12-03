@@ -1157,7 +1157,7 @@ export function createRepo(db, opts) {
     },
 
     // ================= pick list & needed stock =================
-    /** Products to pick for the given orders (or all orders in a status), grouped by product. */
+    /** Products in the selected orders (or all orders in a status), one line per product, most quantity first. */
     pickList({ ids = [], status = 'pending' } = {}) {
       const orders = ids.length
         ? ids.map((i) => q('SELECT id, invoice_no, customer_name, status FROM orders WHERE id = ?').get(i)).filter(Boolean)
@@ -1172,7 +1172,8 @@ export function createRepo(db, opts) {
           map.set(key, line);
         }
       }
-      const lines = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+      // biggest quantity first (then by name); stock isn't checked — it's just what the selected orders contain
+      const lines = [...map.values()].sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
       return { orders, lines, units: lines.reduce((t, l) => t + l.qty, 0) };
     },
     /** What pending orders need, against current stock — the shopping list for confirming them. */

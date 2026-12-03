@@ -102,7 +102,7 @@ describe('pick list, needed stock, parcel barcode', () => {
     assert.ok(row, 'Cherry Jar row with image');
     assert.match(row, /<td>CJ1<\/td><td class="pk-qty">3<\/td><td>Cherry Jar<\/td>/);
     assert.ok(row.includes(`${app.repo.getOrder(o1).invoice_no} (2)`) && row.includes(app.repo.getOrder(o2).invoice_no));
-    assert.ok(html.indexOf('Beta Pack') < html.indexOf('Cherry Jar'), 'sorted by name');
+    assert.ok(html.indexOf('Cherry Jar') < html.indexOf('Beta Pack'), 'most quantity first (3 before 1), stock not checked (only 1 in stock)');
     assert.match(html, /Picked By:/); assert.match(html, /Signature:/);
     assert.match(html, /data-autoprint="1"/);
     // orders page has the Pick list button for selected orders; bulk action still works
