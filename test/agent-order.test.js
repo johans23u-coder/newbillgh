@@ -67,6 +67,16 @@ describe('agent orders saved from the price list, advance verification, totals, 
     assert.equal(app.ctx.db.prepare('SELECT advance FROM agent_orders').get().advance, 200);
   });
 
+  test('same customer number made again: only the last order counts in the totals', async () => {
+    await send({ key: 'obtestkey002', items: [{ id: P, qty: 1 }], cust: '+880 1712-345678 Rahim again', zone: 'inside', dc: 60 });
+    await send({ key: 'obtestkey003', items: [{ id: P, qty: 1 }], cust: '01999000111 Karim', zone: 'inside', dc: 60 });
+    await send({ key: 'obtestkey004', items: [{ id: P, qty: 2 }], cust: '019-9900-0111 Karim, new address', zone: 'inside', dc: 60 });
+    const h = await admin.text('/inventory/agent');
+    // 4 orders made; Karim twice → only his last (৳1,460) counts: ৳2,160 + ৳760 + ৳1,460 = ৳4,380
+    assert.match(h, /<b>Rumi<\/b><\/a><\/td><td class="r">3<\/td><td class="r"><b>৳4,380<\/b><\/td><td class="r">৳200<\/td><td class="r">1<\/td>/);
+    assert.match(h, /not counted · replaced by #\d+/);
+  });
+
   test('agent logins from more than one IP are shown in red', async () => {
     let h = await admin.text('/inventory/agent');
     assert.ok(!h.includes('ip-alert'));
