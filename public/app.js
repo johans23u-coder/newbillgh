@@ -73,7 +73,7 @@ function pickBatch({ title, sub = '', options }) {
     ov.addEventListener('click', (ev) => { if (ev.target === ov || ev.target.closest('.bp-close')) done(null); else choose(ev.target.closest('.bp-opt')); });
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(ov);
-    ($('.bp-opt.on', ov) || $('.bp-opt:not([disabled])', ov))?.focus();
+    ($('.bp-opt.on', ov) || $('.bp-opt:not([disabled])', ov))?.focus({ preventScroll: true });
   });
 }
 
@@ -234,8 +234,10 @@ function pickBatch({ title, sub = '', options }) {
   const pick = (i) => {
     const p = hits[i]; if (!p) return;
     if (p.off) { const li = $$('li[data-i]', sList)[i]; li?.classList.remove('shake'); void li?.offsetWidth; li?.classList.add('shake'); return; }
+    const y = window.scrollY; // stay where you are — don't jump down to the new row
     addRow({ product_id: p.id, qty: 1, ask: true });
-    sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus();
+    sInput.value = ''; sList.hidden = true; sInput.setAttribute('aria-expanded', 'false'); sInput.focus({ preventScroll: true });
+    window.scrollTo({ top: y });
   };
   const setActive = (i) => { active = (i + hits.length) % hits.length; sList._upTo?.(active); $$('li[data-i]', sList).forEach((li, n) => li.classList.toggle('on', n === active)); $$('li[data-i]', sList)[active]?.scrollIntoView({ block: 'nearest' }); };
   if (sInput) {
@@ -945,7 +947,11 @@ document.addEventListener('click', (e) => {
     pList.scrollTop = 0;
     pList.hidden = false; pIn.setAttribute('aria-expanded', 'true');
   };
-  const ppick = (i) => { const p = phits[i]; if (!p) return; const tr = add({ product_id: p.id, qty: 1 }); pIn.value = ''; pList.hidden = true; tr?.querySelector('[name="lot_no"]')?.focus(); };
+  const ppick = (i) => { // stay where you are — the cursor goes to the new line's Lot box without scrolling down
+    const p = phits[i]; if (!p) return; const y = window.scrollY;
+    const tr = add({ product_id: p.id, qty: 1 }); pIn.value = ''; pList.hidden = true;
+    tr?.querySelector('[name="lot_no"]')?.focus({ preventScroll: true }); window.scrollTo({ top: y });
+  };
   const pset = (i) => { pact = (i + phits.length) % phits.length; pList._upTo?.(pact); $$('li[data-i]', pList).forEach((li, n) => li.classList.toggle('on', n === pact)); $$('li[data-i]', pList)[pact]?.scrollIntoView({ block: 'nearest' }); };
   if (pIn) {
     pIn.addEventListener('input', psearch); pIn.addEventListener('focus', psearch);
@@ -1556,4 +1562,12 @@ document.addEventListener('change', (e) => {
     go();
   });
   scroll();
+})();
+
+// ---------- sticky product search (New order / New purchase) sits just under the top bar ----------
+(() => {
+  const top = document.querySelector('header.top');
+  if (!top || !document.querySelector('#psearch, #pp-search')) return;
+  const set = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`);
+  set(); window.addEventListener('resize', set);
 })();
