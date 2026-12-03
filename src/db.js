@@ -357,7 +357,12 @@ export function createRepo(db, opts) {
    * Validate items [{product_id|sku, qty}]. Merges repeated products.
    * With `check`, also requires enough stock; `credit` = stock this order already holds (when editing).
    */
-  function resolveItems(items, { check = false, credit = new Map() } = {}) {
+  /** Default selling price: the agents' discount price while discounts are switched on for agents, else the price. */
+  function listPrice(p) {
+    const on = q("SELECT value FROM settings WHERE key = 'agent_discount_on'").get()?.value === '1';
+    return on && p.discount_price > 0 && p.discount_price < p.price ? p.discount_price : p.price;
+  }
+  function resolveItems(items, { check = false, credit = new Map(), prices = false } = {}) {
     const merged = new Map();
     for (const i of items || []) {
       const qty = toInt(i.qty);
@@ -369,7 +374,10 @@ export function createRepo(db, opts) {
       if (!p) throw new UserError(`Product ${i.sku ? `SKU "${i.sku}"` : `#${i.product_id}`} not found`);
       if (p.deleted_at) throw new UserError(`${p.name} was deleted — restore it in Inventory → Products → Deleted to sell it again`);
       const prev = merged.get(p.id);
-      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty, key: prev?.key || cleanKey(i.lot_key) });
+      const list = listPrice(p);
+      const typed = prices && i.price !== undefined && i.price !== null && String(i.price).trim() !== '' ? toInt(i.price) : null; // staff may change the selling price
+      if (typed !== null && typed < 0) throw new UserError(`${p.name}: price can't be negative`);
+      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty, key: prev?.key || cleanKey(i.lot_key), list, price: prev ? prev.price : (typed ?? list) });
     }
     if (!merged.size) throw new UserError('Add at least one product');
     let subtotal = 0;
@@ -378,7 +386,7 @@ export function createRepo(db, opts) {
     for (const { p, qty } of lines) {
       const available = p.stock + (credit.get(p.id) || 0);
       if (check && available < qty) short.push({ name: p.name, have: Math.max(0, available), need: qty });
-      subtotal += p.price * qty;
+      subtotal += lines.find((l) => l.p === p).price * qty;
     }
     if (short.length) throw new UserError(shortageText(short));
     return { lines, subtotal };
@@ -762,15 +770,15 @@ export function createRepo(db, opts) {
       const source = String(d.source || '').trim().slice(0, 40) || null;
 
       return tx(db, () => {
-        const { lines, subtotal } = resolveItems(d.items);
+        const { lines, subtotal } = resolveItems(d.items, { prices: Boolean(d.prices_from_form) });
         const m = money(d, subtotal);
         const id = Number(q(`INSERT INTO orders (customer_name, customer_phone, customer_address, note, internal_note, source, delivery_zone,
             subtotal, delivery_charge, discount, total, paid, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(customer_name, phone, customer_address, String(d.note || '').trim().slice(0, 200) || null, String(d.internal_note || '').trim() || null,
             source, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, user?.name || d.created_by || null).lastInsertRowid);
         q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
-        for (const { p, qty, key } of lines) {
-          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty, key);
+        for (const { p, qty, key, price } of lines) {
+          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key);
         }
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
@@ -791,13 +799,13 @@ export function createRepo(db, opts) {
             if (it.product_id) credit.set(it.product_id, (credit.get(it.product_id) || 0) + it.qty);
           }
         }
-        const { lines, subtotal } = resolveItems(d.items, { check: held, credit });
+        const { lines, subtotal } = resolveItems(d.items, { check: held, credit, prices: Boolean(d.prices_from_form) });
         const m = money(d, subtotal);
         if (held) restock(id, +1, 'Order edited (old items back)', user);
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         q('DELETE FROM lot_allocations WHERE order_id = ?').run(id); // all released above
-        for (const { p, qty, key } of lines) {
-          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, p.price, p.cost || 0, qty, key).lastInsertRowid);
+        for (const { p, qty, key, price } of lines) {
+          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key).lastInsertRowid);
           if (held) allocateLots(id, itemId, p.id, qty, key);
           if (held) moveStock(p.id, -qty, 'Order edited (new items out)', { refType: 'order', refId: id, note: o.invoice_no, user });
         }
@@ -1226,7 +1234,7 @@ export function createRepo(db, opts) {
         WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL GROUP BY i.product_id`).all().map((r) => [r.id, r.n]));
     },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
-    planLots, fifoCost, refreshCost,
+    planLots, fifoCost, refreshCost, listPrice,
     /** Add a lot for stock that just came in (purchase line). */
     addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
       refreshCost(product_id); // freezes the cost of older stock before this lot counts

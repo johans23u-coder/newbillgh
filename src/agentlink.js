@@ -395,6 +395,28 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     advance INTEGER NOT NULL DEFAULT 0, advance_no TEXT, advance_verified_at TEXT, advance_verified_by TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE INDEX IF NOT EXISTS idx_agent_orders_at ON agent_orders(created_at);`);
+  if (!q('PRAGMA table_info(agent_orders)').all().some((c) => c.name === 'cut_alerted')) db.exec('ALTER TABLE agent_orders ADD COLUMN cut_alerted INTEGER'); // subtotal already reported
+  /** Prices cut more than 12% below the usual agent prices → Higher discount bill (auditor) + SMS to owners, once per amount. */
+  function cutAlert(id, who) {
+    const o = q('SELECT * FROM agent_orders WHERE id = ?').get(id);
+    if (!o) return;
+    const its = JSON.parse(o.items || '[]');
+    const list = its.reduce((t, i) => t + (i.usual ?? i.price) * i.qty, 0);
+    const pct = list ? ((list - o.subtotal) / list) * 100 : 0;
+    if (pct <= 12 || o.cut_alerted === o.subtotal) return;
+    q('UPDATE agent_orders SET cut_alerted = ? WHERE id = ?').run(o.subtotal, id);
+    const lines = its.filter((i) => i.usual != null && i.price < i.usual).map((i) => `${i.name} ${i.qty}x${tk(i.price)} (usual ${tk(i.usual)})`);
+    const p2 = Math.round(pct);
+    ctx.priceCutAlert?.({
+      user: { name: who },
+      finding: { category: 'high_discount', feature: 'agent', dedupe: `hd|agent|${id}|${o.subtotal}`, risk: p2 >= 30 ? 85 : p2 >= 20 ? 72 : 62, money: list - o.subtotal,
+        reason: `Agent order #${id} by ${who}: prices ${p2}% below the usual (${tk(list)} → ${tk(o.subtotal)}, ${tk(list - o.subtotal)} less).`,
+        evidence: [...lines, ...(o.phone ? [`Customer ${o.phone}`] : []), 'Limit 12%'],
+        records: [{ type: 'agent_order', id, label: `Agent order #${id}`, href: '/inventory/agent#agent-orders', facts: [['Agent', who], ['Customer', o.phone || '—'], ['Usual', tk(list)], ['Billed', tk(o.subtotal)]] }],
+        suggest: 'Check the reason with the agent' },
+      text: `${S().shop?.name || 'Shop'} higher discount: agent order #${id} ${p2}% below price (${tk(list)} -> ${tk(o.subtotal)}). Customer ${o.phone || '-'}. ${lines.join('; ')}. By ${who}.`.replace(/৳/g, 'Tk'),
+    });
+  }
   on('POST', '/prices/orders', async (req, res) => {
     const agent = A.fromToken(req.cookies.agent_sid);
     const staff = !agent && req.user && ctx.can(req.user, 'inventory.products:view');
@@ -409,7 +431,9 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
       const p = repo.getProduct(Number(it.id)); const qty = Math.round(Number(it.qty) || 0);
       if (!p || p.deleted_at || qty <= 0 || qty > 999) continue;
       const v = agentView(p, dOn);
-      items.push({ id: p.id, name: p.name, qty, price: v.discount || p.price }); // prices from the price list, never from the phone
+      const usual = v.discount || p.price;
+      const typed = it.price !== undefined && it.price !== null && String(it.price).trim() !== '' ? Math.round(Number(it.price)) : null; // agents may change the price
+      items.push({ id: p.id, name: p.name, qty, price: typed !== null && Number.isFinite(typed) && typed >= 0 ? typed : usual, usual });
     }
     if (!items.length) return ctx.json(res, 400, { error: 'Add at least one product' });
     const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0);
@@ -427,10 +451,12 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
       const keepAdv = Boolean(old.advance_verified_at); // a verified advance can't be changed from the phone
       q(`UPDATE agent_orders SET items = ?, customer = ?, phone = ?, zone = ?, delivery = ?, subtotal = ?, total = ?, advance = ?, advance_no = ?, updated_at = datetime('now') WHERE id = ?`)
         .run(JSON.stringify(items), customer, phone, zone, delivery, subtotal, total, keepAdv ? old.advance : advance, keepAdv ? old.advance_no : (advanceNo || null), old.id);
+      cutAlert(old.id, who);
       return ctx.json(res, 200, { ok: true, id: old.id, total, advance: keepAdv ? old.advance : advance, verified: keepAdv });
     }
     const id = Number(q(`INSERT INTO agent_orders (client_key, agent_id, user_id, who, items, customer, phone, zone, delivery, subtotal, total, advance, advance_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(key, agent ? agent.id : null, agent ? null : req.user.id, who, JSON.stringify(items), customer, phone, zone, delivery, subtotal, total, advance, advanceNo || null).lastInsertRowid);
+    cutAlert(id, who);
     ctx.json(res, 200, { ok: true, id, total, advance, verified: false });
   }, { auth: false });
   on('POST', '/inventory/agent/orders/:id/verify', async (req, res, { id }) => {
@@ -685,7 +711,8 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-res li button:disabled{opacity:.55;cursor:not-allowed}.ob-res img,.ob-res .ph{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-size:.7rem;font-weight:700;color:#7c857f}
 .ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .ag-hl,.ob-cart .ag-hl{margin:2px 0 0;font-size:.72rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
 .ob-cart li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;border-bottom:1px dashed #e6e3da;padding:8px 0}
-.ob-cart .nm{font-weight:600;line-height:1.25}.ob-cart .nm small{display:block;color:#7c857f;font-weight:400}
+.ob-cart .nm{font-weight:600;line-height:1.25}.ob-cart .nm small{display:block;color:#7c857f;font-weight:400}.ob-pr{display:flex;align-items:center;gap:4px;margin-top:4px;font-weight:600;font-size:.82rem;color:#5d6862}.ob-pr input{width:84px;padding:6px 8px;border:1.5px solid #ddd9cf;border-radius:8px;font:700 15px Inter,system-ui,sans-serif}.ob-pr input:focus{outline:none;border-color:#2f7d4f}
+.ob-cut{color:#8a5a00!important;font-weight:700!important}.ob-cut.over{color:#c62828!important}
 .ob-q{display:flex;align-items:center;border:1.5px solid #ddd9cf;border-radius:10px;overflow:hidden}.ob-q button{width:38px;height:38px;border:0;background:#f4f3ee;font:700 1.1rem inherit;cursor:pointer}.ob-q input{width:44px;height:38px;border:0;text-align:center;font:700 16px inherit;-moz-appearance:textfield}
 .ob-q input::-webkit-inner-spin-button{-webkit-appearance:none}.ob-cart .lt{font-weight:700;min-width:70px;text-align:right}
 .ob-zones{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px}.ob-zones button{border:1.5px solid #ddd9cf;background:#fff;border-radius:10px;padding:10px 8px;font:600 .85rem inherit;cursor:pointer;display:flex;flex-direction:column;gap:2px;color:#3d4a43}
