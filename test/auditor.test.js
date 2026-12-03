@@ -213,6 +213,8 @@ describe('inventory auditor agent', () => {
     const C = db.prepare("SELECT id FROM products WHERE sku = 'CT'").get().id;
     const pre = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'purchase', supplier_id: sid, items: [{ product_id: C, qty: 10, cost: 1250 }] })).json();
     assert.match(pre.warnings[0], /10 times higher/);
+    assert.match(await (await admin.get('/auditor/client.js')).text(), /Please check before saving/); // shared browser file
+    assert.match(await (await admin.get('/auditor/style.css')).text(), /\.aud-alert/);
     const ok = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'purchase', items: [{ product_id: C, qty: 10, cost: 130 }] })).json();
     assert.deepEqual(ok.warnings, []);
     const G = db.prepare("SELECT id FROM products WHERE sku = 'HO'").get().id;

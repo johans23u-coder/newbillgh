@@ -55,6 +55,7 @@ export function layout({ title, body, shop, user, flash, active = '', bare = fal
 <meta name="robots" content="noindex">
 <title>${esc(title)} · ${esc(shop.name)}</title>
 <link rel="stylesheet" href="/public/style.css?v=${ASSET_V}">
+<link rel="stylesheet" href="/auditor/style.css?v=${ASSET_V}">
 <link rel="icon" href="/public/favicon.svg" type="image/svg+xml">
 </head><body>
 ${user && !bare ? `<header class="top">
@@ -84,7 +85,7 @@ ${tasks.length && active !== 'tasks' ? `<div class="task-bar" role="region" aria
 ${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}${flash.link && String(flash.link.href).startsWith('/') ? ` <a href="${esc(flash.link.href)}">${esc(flash.link.label)}</a>` : ''}</div>` : ''}
 ${body}
 </main>
-<script src="/public/app.js?v=${ASSET_V}" defer></script>
+<script src="/public/app.js?v=${ASSET_V}" defer></script><script src="/auditor/client.js?v=${ASSET_V}" defer></script>
 </body></html>`;
 }
 

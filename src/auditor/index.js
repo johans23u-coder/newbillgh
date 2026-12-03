@@ -3,7 +3,10 @@
 // exchanged between products. It never changes anything by itself: an admin reviews each alert and decides.
 // Rules + statistics only (median / last / supplier price of verified history). Corrections are logged, purchase
 // records are never overwritten.
-import { tx } from './db.js';
+//
+// SHARED MODULE: this folder (src/auditor/) is the same in Garnish Hunt and Avenik. Change both together — see README.md.
+import { readFileSync } from 'node:fs';
+import { tx } from '../db.js';
 
 const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const off = (a, b) => (a > 0 && b > 0 ? Math.abs(Math.log(a / b)) : Infinity); // 0 = same, ln 3 ≈ 3× apart
@@ -70,7 +73,15 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
 `);
   for (const c of ['old_text', 'new_text']) if (!q('PRAGMA table_info(inv_audit_log)').all().some((x) => x.name === c)) db.exec(`ALTER TABLE inv_audit_log ADD COLUMN ${c} TEXT`); // SKU, photo, note values (kept exactly, leading zeros too)
   if (!q('PRAGMA table_info(inv_alerts)').all().some((c) => c.name === 'new_text')) db.exec('ALTER TABLE inv_alerts ADD COLUMN new_text TEXT'); // SKU / photo alerts
+  // Each business can have the auditor switched on or off (Avenik: by the super admin). Garnish Hunt: always on.
+  const enabled = () => (typeof ctx.feature === 'function' ? Boolean(ctx.feature('auditor')) : true);
   const isAdmin = (u) => can(u, 'admin');
+  // browser files live in this folder too, so both apps get the same ones
+  const here = new URL('.', import.meta.url);
+  const asset = (name) => { try { return readFileSync(new URL(name, here), 'utf8'); } catch { return ''; } };
+  const CLIENT = asset('client.js'); const CSS = asset('style.css');
+  on('GET', '/auditor/client.js', (req, res) => ctx.send(res, 200, CLIENT, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }), { auth: false });
+  on('GET', '/auditor/style.css', (req, res) => ctx.send(res, 200, CSS, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }), { auth: false });
   const settings = () => { const s = repo.getSettings(); return { smsCritical: s.auditor_sms_critical !== '0', daily: s.auditor_daily !== '0', dailyAt: /^\d\d:\d\d$/.test(s.auditor_daily_at || '') ? s.auditor_daily_at : '21:00' }; };
 
   // ---------------- audit log ----------------
@@ -542,7 +553,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   }
 
   // ---------------- entry points (called after each save) ----------------
-  const safe = (fn) => (...args) => { try { return fn(...args); } catch (e) { log.error(e); return []; } }; // the auditor must never break a save
+  const safe = (fn) => (...args) => { if (!enabled()) return []; try { return fn(...args); } catch (e) { log.error(e); return []; } }; // the auditor must never break a save
   const purchaseLines = (purchaseId) => q(`SELECT i.id, i.purchase_id, i.product_id, i.qty, i.cost, i.name FROM purchase_items i WHERE i.purchase_id = ? AND i.product_id IS NOT NULL ORDER BY i.id`).all(purchaseId)
     .map((L) => ({ ...L, product: repo.getProduct(L.product_id) || { id: L.product_id, name: L.name, price: 0 } }));
   const purchaseSaved = safe((purchaseId, user, { warned = false, quiet = false, scan = false } = {}) => {
@@ -762,7 +773,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   const reportText = (r) => `Inventory check ${r.day}: ${r.rows.length} possible mistake${r.rows.length === 1 ? '' : 's'}${r.critical ? ` (${r.critical} critical)` : ''}. ${Object.entries(r.by).map(([k, n]) => `${CATEGORIES[k]} ${n}`).join(', ')}. Waiting for review: ${r.pending}.${r.rows[0] ? ` Top: ${r.rows[0].name || ''} - ${r.rows[0].reason}` : ''}`.slice(0, 480);
   async function runDaily(now = localNow()) {
     const s = settings();
-    if (!s.daily || now.slice(11, 16) < s.dailyAt) return null;
+    if (!enabled() || !s.daily || now.slice(11, 16) < s.dailyAt) return null;
     const day = now.slice(0, 10);
     if (repo.getSettings().auditor_daily_last === day) return null;
     repo.setSettings({ auditor_daily_last: day }); // mark first so a slow SMS can't send twice
@@ -778,17 +789,19 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   const pendingCounts = () => q("SELECT COUNT(*) AS n, COALESCE(SUM(risk >= 80), 0) AS crit FROM inv_alerts WHERE status = 'pending'").get();
   ctx.auditor = { purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
   ctx.auditorBanner = (user) => {
-    if (!isAdmin(user)) return '';
+    if (!enabled() || !isAdmin(user)) return '';
     const c = pendingCounts(); if (!c.n) return '';
     return `<a class="aud-banner ${c.crit ? 'crit' : ''}" href="/inventory/auditor">🛡 <b>Inventory auditor: ${c.n} alert${c.n === 1 ? '' : 's'} waiting for review</b>${c.crit ? ` · ${c.crit} critical` : ''} <span>Review</span></a>`;
   };
   ctx.auditorAlertLine = (user) => {
-    if (!isAdmin(user)) return null;
+    if (!enabled() || !isAdmin(user)) return null;
     const c = pendingCounts(); if (!c.n) return null;
     return `🛡 <b>${c.n}</b> inventory alert${c.n === 1 ? '' : 's'} waiting for review${c.crit ? ` (<b>${c.crit}</b> critical)` : ''} — <a href="/inventory/auditor">open the auditor</a>.`;
   };
 
   // ---------------- pages ----------------
+  const notOn = (req, res) => (req.method === 'GET' ? page(req, res, 'Not available', '<section class="card empty"><p>The inventory auditor is not turned on for this business.</p></section>', { status: 404 }) : json(res, 404, { error: 'The inventory auditor is not turned on' }));
+  const onA = (method, path, handler, opts) => on(method, path, (req, res, params) => (enabled() ? handler(req, res, params) : notOn(req, res)), opts);
   const fmt = V.fmtDate;
   const pill = (r) => `<span class="risk risk-${riskLevel(r)}" title="Risk ${r} of 100"><b>${r}</b> ${riskLevel(r)}</span>`;
   const sel = (name, cur, opts, all) => `<select name="${name}" data-autosubmit><option value="">${all}</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
@@ -844,7 +857,7 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   </div></article>`;
   }
 
-  on('GET', '/inventory/auditor', (req, res) => {
+  onA('GET', '/inventory/auditor', (req, res) => {
     const sp = new URL(req.url, 'http://x').searchParams;
     const f = filtersFrom(sp);
     const { where, args } = alertWhere(f, { withStatus: false });
@@ -922,27 +935,27 @@ ${main}`;
     page(req, res, 'Inventory auditor', body, { active: 'products' });
   }, { perm: 'admin' });
 
-  on('POST', '/inventory/auditor/settings', async (req, res) => {
+  onA('POST', '/inventory/auditor/settings', async (req, res) => {
     const b = await formBody(req);
     const at = String(b.get('daily_at') || '21:00');
     repo.setSettings({ auditor_sms_critical: b.get('sms_critical') ? '1' : '0', auditor_daily: b.get('daily') ? '1' : '0', auditor_daily_at: /^\d\d:\d\d$/.test(at) ? at : '21:00' });
     redirect(res, '/inventory/auditor', { type: 'ok', text: 'Auditor alerts saved' });
   }, { perm: 'admin' });
-  on('POST', '/inventory/auditor/scan', (req, res) => {
+  onA('POST', '/inventory/auditor/scan', (req, res) => {
     const since = daysAgo(90);
     const ids = q('SELECT id FROM purchases WHERE date >= ? ORDER BY date, id').all(since).map((r) => r.id);
     let n = 0;
     for (const id of ids) n += purchaseSaved(id, null, { quiet: true, scan: true }).length;
     redirect(res, '/inventory/auditor', { type: n ? 'warn' : 'ok', text: `Checked ${ids.length} purchase${ids.length === 1 ? '' : 's'} — ${n ? `${n} new alert${n === 1 ? '' : 's'}` : 'nothing new found'}` });
   }, { perm: 'admin' });
-  on('POST', '/inventory/auditor/precheck', async (req, res) => {
+  onA('POST', '/inventory/auditor/precheck', async (req, res) => {
     let body = {};
     try { body = JSON.parse((await ctx.rawBody(req)).toString() || '{}'); } catch { return json(res, 400, { error: 'Bad request' }); }
     const ok = body.kind === 'purchase' ? can(req.user, 'purchases.purchases:edit') : can(req.user, 'inventory.products:edit');
     if (!ok) return json(res, 403, { error: 'Not allowed' });
     json(res, 200, { warnings: precheck(body) });
   });
-  on('POST', '/inventory/auditor/:id', async (req, res, params) => {
+  onA('POST', '/inventory/auditor/:id', async (req, res, params) => {
     const b = await formBody(req);
     const id = Number(params.id);
     const action = String(b.get('action') || '');

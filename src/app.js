@@ -19,7 +19,7 @@ import * as risk from './risk.js';
 import * as agentlink from './agentlink.js';
 import * as tasks from './tasks.js';
 import * as checker from './checker.js';
-import * as auditor from './auditor.js';
+import * as auditor from './auditor/index.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_TTL = 14 * 24 * 3600 * 1000;
