@@ -453,6 +453,17 @@ describe('main app', () => {
     assert.match(html, /Estimated net profit/);
     assert.match(html, /at 97% delivery success|at \d+(\.\d)?% delivery success/);
     assert.match(await admin.text('/reports/business'), /Est\. net/);
+    // 🧮 Calculation tab + one filter for every report
+    const calc = await admin.text(`/reports/calc?from=${day}&to=${day}`);
+    assert.match(calc, /Profit &amp; loss — step by step/);
+    assert.match(calc, /Estimated net profit/);
+    for (const pr of ['today', 'yesterday', 'week', '7d', 'month', 'lastmonth', '30d', '90d', '1y']) {
+      const h = await admin.text(`/reports/calc?preset=${pr}`);
+      assert.match(h, new RegExp(`class="btn ghost sm on" name="preset" value="${pr}"`), pr);
+    }
+    const y = await admin.text('/reports?preset=yesterday');
+    assert.match(y, /value="yesterday">Yesterday/);
+    assert.match(y, /href="\/reports\/pl\?from=\d{4}-\d{2}-\d{2}&to=/, 'tabs keep the chosen dates');
     assert.match(await admin.text(`/reports?from=${day}&to=${day}`), /Estimated gross profit/);
     app.repo.setStatus(id, 'cancelled');
   });
