@@ -414,7 +414,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
         evidence: [...lines, ...(o.phone ? [`Customer ${o.phone}`] : []), 'Limit 12%'],
         records: [{ type: 'agent_order', id, label: `Agent order #${id}`, href: '/inventory/agent#agent-orders', facts: [['Agent', who], ['Customer', o.phone || '—'], ['Inventory price', tk(list)], ['Billed', tk(o.subtotal)]] }],
         suggest: 'Check the reason with the agent' },
-      text: `${S().shop?.name || 'Shop'} higher discount: agent order #${id} ${p2}% below price (${tk(list)} -> ${tk(o.subtotal)}). Customer ${o.phone || '-'}. ${lines.join('; ')}. By ${who}.`.replace(/৳/g, 'Tk'),
+      text: [`${S().shop?.name || 'Shop'} higher discount`, `Invoice: Agent order #${id}`, `Customer: ${o.phone || '-'}`, `Original price: ${tk(list)}`, `Discount price: ${tk(o.subtotal)}`, `Staff: ${who}`].join('\n').replace(/৳/g, 'Tk'),
     });
   }
   on('POST', '/prices/orders', async (req, res) => {
