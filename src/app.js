@@ -77,7 +77,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     };
   };
   const repo = createRepo(db, { settings: S, tz });
-  for (const p of repo.listProducts()) repo.refreshCost(p.id); // cost price follows FIFO from the start
+  for (const p of repo.listProducts()) repo.refreshCost(p.id); // fills untracked_cost on older databases
 
   // Courier settings: values saved on the Courier page override .env
   const sfConfig = () => {

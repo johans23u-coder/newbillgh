@@ -212,8 +212,9 @@ describe('inventory auditor agent', () => {
     const led = db.prepare("SELECT id FROM inv_alerts WHERE product_id = ? AND category = 'wrong_stock'").get(K).id;
     await admin.post(`/inventory/auditor/${led}`, { action: 'fix' });
     assert.equal(app.repo.getProduct(K).stock, 14);
-    // running again adds nothing new
-    assert.equal(app.ctx.auditor.checkData({ days: 0 }).alerts.filter((a) => [K, U, N2].includes(a.product_id)).length, 0);
+    // running again: cost price is a weighted average now (not re-read from the lots), so the wrong cost ৳14
+    // is still there and is the only new alert
+    assert.deepEqual(app.ctx.auditor.checkData({ days: 0 }).alerts.filter((a) => [K, U, N2].includes(a.product_id)).map((a) => a.category), ['extra_zero']);
     // the button with a period
     await admin.post('/inventory/auditor/scan', { days: 'all' });
     assert.match(admin.flash().text, /\(all time\)/);

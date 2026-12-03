@@ -187,9 +187,8 @@ describe('purchases', () => {
     const pid = Number(r.headers.get('location').split('/').pop());
     const a = app.repo.getProduct(A);
     assert.equal(a.stock, before.stock + 10);
-    // FIFO: the 20 older units (cost 300) sell first, so the cost price stays 300 until they're gone;
-    // the new lot's landed cost is 330 × 4000/3800 = 347
-    assert.equal(a.cost, 300);
+    // the new lot's landed cost is 330 × 4000/3800 = 347; cost price = average of 20 @300 and 10 @347
+    assert.equal(a.cost, Math.round((20 * 300 + 10 * 347) / 30));
     assert.equal(app.repo.lotsForProduct(A).at(-1).cost, 347);
     const P = app.ctx.purchases;
     const p = P.purchase(pid);
@@ -211,6 +210,7 @@ describe('purchases', () => {
     // delete reverses stock
     await admin.post(`/purchases/${pid}/delete`);
     assert.equal(app.repo.getProduct(A).stock, before.stock);
+    assert.ok(Math.abs(app.repo.getProduct(A).cost - 300) <= 1, 'deleting the purchase takes it back out of the average');
     assert.equal(P.purchase(pid), null);
   });
 

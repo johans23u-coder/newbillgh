@@ -143,7 +143,7 @@ describe('duplicate order alert', () => {
   });
 });
 
-describe('FIFO cost price', () => {
+describe('average cost price', () => {
   let mock; let app; let admin;
   before(async () => {
     mock = await startMock();
@@ -159,36 +159,35 @@ describe('FIFO cost price', () => {
     return admin.post('/purchases', f);
   };
 
-  test('cost follows the oldest stock; new purchase cost takes over when older stock is sold; orders are costed FIFO', async () => {
-    const sid = app.ctx.purchases.saveSupplier({ name: 'FIFO Supplier' });
-    const P = app.repo.saveProduct({ name: 'FIFO Jar', sku: 'FJ', price: 500, cost: 100, stock: 2, active: 1 }); // 2 older units @100
-    // empty-shelf rule: a brand-new product with no stock takes the purchase cost straight away
+  test('cost price is the weighted average of stock on hand and each purchase; orders are costed at it', async () => {
+    const sid = app.ctx.purchases.saveSupplier({ name: 'Avg Supplier' });
+    const P = app.repo.saveProduct({ name: 'Avg Jar', sku: 'FJ', price: 500, cost: 100, stock: 2, active: 1 }); // 2 units @100
+    // empty shelf: a brand-new product with no stock takes the purchase cost
     const Q = app.repo.saveProduct({ name: 'Fresh Jar', sku: 'FRJ', price: 500, cost: 0, stock: 0, active: 1 });
     await buy(sid, Q, 5, 180, '2026-11-02');
     assert.equal(app.repo.getProduct(Q).cost, 180);
 
     await buy(sid, P, 3, 150, '2026-11-01');
+    assert.equal(app.repo.getProduct(P).cost, Math.round((2 * 100 + 3 * 150) / 5)); // 130
     await buy(sid, P, 4, 200, '2026-11-03');
-    assert.equal(app.repo.getProduct(P).cost, 100, 'older stock still to sell first');
+    const avg = Math.round((5 * 130 + 4 * 200) / 9); // 161
+    assert.equal(app.repo.getProduct(P).cost, avg);
 
-    // order 1: 3 units = 2 @100 + 1 @150 → line cost 117; next to sell is the 150 lot
+    // selling doesn't change the average; the order line is costed at it
     const o1 = await makeOrder(admin, [[P, 3]], { status: 'confirmed' });
-    assert.equal(app.repo.getOrder(o1).items[0].cost, Math.round((2 * 100 + 150) / 3));
-    assert.equal(app.repo.getProduct(P).cost, 150);
-    // order 2: 3 units = 2 @150 + 1 @200 → 167; cost moves to 200
-    const o2 = await makeOrder(admin, [[P, 3]], { status: 'confirmed' });
-    assert.equal(app.repo.getOrder(o2).items[0].cost, Math.round((2 * 150 + 200) / 3));
-    assert.equal(app.repo.getProduct(P).cost, 200);
-    // cancel order 2 → its 150-lot units come back, so the cost goes back to 150
-    await admin.post(`/orders/${o2}/status`, { status: 'cancelled' });
-    assert.equal(app.repo.getProduct(P).cost, 150);
+    assert.equal(app.repo.getOrder(o1).items[0].cost, avg);
+    assert.equal(app.repo.getProduct(P).cost, avg);
+    await admin.post(`/orders/${o1}/status`, { status: 'cancelled' });
+    assert.equal(app.repo.getProduct(P).cost, avg);
+    // buying more averages with what is left: 9 @161 + 3 @120
+    await buy(sid, P, 3, 120, '2026-11-05');
+    assert.equal(app.repo.getProduct(P).cost, Math.round((9 * avg + 3 * 120) / 12));
     // sell everything, then a new purchase sets the cost
     await makeOrder(admin, [[P, app.repo.getProduct(P).stock]], { status: 'confirmed' });
     assert.equal(app.repo.getProduct(P).stock, 0);
     await buy(sid, P, 10, 240, '2026-11-10');
     assert.equal(app.repo.getProduct(P).cost, 240);
-    // profit report uses the FIFO line cost
-    assert.match(await admin.text('/purchases/new'), /first in, first out/);
+    assert.match(await admin.text('/purchases/new'), /weighted average/);
   });
 });
 
