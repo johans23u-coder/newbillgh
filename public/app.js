@@ -285,7 +285,22 @@ function pickBatch({ title, sub = '', options }) {
       if (!d.found) { info.className = 'customer-info'; info.textContent = 'New customer.'; blockedBox.hidden = true; return; }
       const s = d.stats;
       info.className = `customer-info risk-${d.blocked ? 'high' : s.risk}`;
-      info.textContent = `${d.blocked ? '⛔ BLOCKED · ' : ''}Returning customer — ${s.orders} orders, ${s.delivered} delivered, ${s.returned} returned (${s.returnRate}% returns)${d.note ? ` · Note: ${d.note}` : ''}`;
+      const tk = (n) => `৳${Number(n || 0).toLocaleString('en-IN')}`;
+      info.textContent = `${d.blocked ? '⛔ BLOCKED · ' : ''}${s.orders ? `Returning customer — ${s.orders} orders, ${s.delivered} delivered, ${s.returned} returned (${s.returnRate}% returns)` : 'Old customer'}${d.note ? ` · Note: ${d.note}` : ''}`;
+      if (d.old) { const o = document.createElement('div'); o.className = 'old-hist'; o.textContent = `Old history (imported): ${d.old.orders} orders · ${tk(d.old.amount)}`; info.append(o); }
+      if (d.history?.length) { // previous orders: red = still open, green = delivered, off-white = cancelled, grey = returned
+        const LBL = { pending: 'Pending', confirmed: 'Confirmed', packed: 'Packed', shipped: 'Shipped', in_transit: 'In transit', on_hold: 'On hold', pending_return: 'Pending return', delivered: 'Delivered', partial_delivered: 'Partial', returned: 'Returned', cancelled: 'Cancelled' };
+        const tone = (st) => (['delivered', 'partial_delivered'].includes(st) ? 'green' : st === 'cancelled' ? 'off' : st === 'returned' ? 'grey' : 'red');
+        const box = document.createElement('ul'); box.className = 'hist';
+        for (const h of d.history) {
+          const li = document.createElement('li');
+          const ar = document.createElement('span'); ar.className = `h-arrow h-${tone(h.status)}`; ar.textContent = '➜'; ar.setAttribute('aria-hidden', 'true');
+          const a = document.createElement('a'); a.href = `/orders/${h.id}`; a.target = '_blank'; a.textContent = h.invoice;
+          li.append(ar, a, ` · ${LBL[h.status] || h.status} · ${tk(h.total)} · ${h.date}`);
+          box.append(li);
+        }
+        info.append(box);
+      }
       blockedBox.hidden = !d.blocked;
       if (!form.elements.customer_name.value) form.elements.customer_name.value = d.name || '';
       if (d.address) { // previous address is offered, not filled in
@@ -298,6 +313,7 @@ function pickBatch({ title, sub = '', options }) {
     } catch { /* offline: ignore */ }
   }
   phone?.addEventListener('blur', lookup);
+  phone?.addEventListener('input', () => { if (phone.value.replace(/\D/g, '').length === 11) lookup(); });
   // Courier delivery-risk check (Steadfast history for this number)
   const riskBox = document.getElementById('risk-box');
   let lastRisk = '';
@@ -1373,3 +1389,11 @@ document.addEventListener('input', (e) => {
   el.value = el.value.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09E6));
   try { el.setSelectionRange(pos, pos); } catch { /* not a text input */ }
 }, true);
+// ---- customer import: read the chosen CSV file into the text box
+document.addEventListener('change', (e) => {
+  const f = e.target.closest?.('[data-csv-file]');
+  if (!f?.files?.[0]) return;
+  const r = new FileReader();
+  r.onload = () => { const ta = f.closest('form').querySelector('textarea[name="csv"]'); ta.value = String(r.result || ''); };
+  r.readAsText(f.files[0]);
+});

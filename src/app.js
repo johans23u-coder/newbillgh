@@ -616,6 +616,19 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     page(req, res, 'Customers', V.customersPage({ ...r, search, filter, page: pg, pageSize }), { active: 'customers' });
   }, { perm: 'customers:view' });
 
+  on('GET', '/customers/import', (req, res) => page(req, res, 'Import customers', V.customerImportPage({}), { active: 'customers' }), { perm: 'customers:edit' });
+
+  on('POST', '/customers/import', async (req, res) => {
+    const b = await formBody(req, 8_000_000);
+    try {
+      const r = repo.importCustomers(b.get('csv'));
+      redirect(res, '/customers', { type: r.skipped.length ? 'error' : 'ok', text: `Imported: ${r.added} new, ${r.updated} updated${r.skipped.length ? ` · ${r.skipped.length} row${r.skipped.length > 1 ? 's' : ''} skipped (no valid mobile number): line ${r.skipped.slice(0, 15).join(', ')}${r.skipped.length > 15 ? '…' : ''}` : ''}` });
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      page(req, res, 'Import customers', V.customerImportPage({ error: e.message, csv: b.get('csv') }), { status: 400, active: 'customers' });
+    }
+  }, { perm: 'customers:edit' });
+
   on('GET', '/customers/lookup', (req, res) => {
     const phone = normalizePhone(req.url_.searchParams.get('phone'));
     if (!phone) return json(res, 200, { found: false, valid: false });
@@ -623,7 +636,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!c) return json(res, 200, { found: false, valid: true });
     const st = repo.customerStats(phone);
     json(res, 200, { found: true, valid: true, id: c.id, name: c.name, address: c.address, blocked: !!c.blocked, note: c.note,
-      stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk } });
+      stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk, cancelled: st.cancelled },
+      old: c.old_orders || c.old_amount ? { orders: c.old_orders || 0, amount: c.old_amount || 0 } : null,
+      history: repo.customerHistory(phone).map((o) => ({ id: o.id, invoice: o.invoice_no, status: o.status === 'pending' && o.packed_at ? 'packed' : o.status, total: o.total, date: String(o.created_at).slice(0, 10) })) });
   }, { perm: 'orders.list:view' });
 
   on('GET', '/customers/:id', (req, res, { id }) => {

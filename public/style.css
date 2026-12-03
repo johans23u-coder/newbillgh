@@ -1137,3 +1137,14 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 /* ---------- order form colours ---------- */
 #order-form .psearch input { background: #eef6ff; }
 #order-form textarea[name="customer_address"] { background: #effaf1; }
+/* ---------- customer history on New order ---------- */
+.customer-info .old-hist { margin-top: 4px; font-weight: 600; }
+.customer-info ul.hist { list-style: none; margin: 6px 0 2px; padding: 0; display: grid; gap: 3px; color: var(--ink, #1d2a22); }
+.customer-info ul.hist li { display: flex; align-items: center; gap: 6px; font-size: .84rem; }
+.customer-info ul.hist a { font-weight: 700; }
+.h-arrow { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 11px; line-height: 1; flex: none; color: #fff; }
+.h-arrow.h-red { background: #d32f2f; }
+.h-arrow.h-green { background: #2e7d32; }
+.h-arrow.h-off { background: #f4f0e6; color: #8a8576; border: 1px solid #d9d3c4; }
+.h-arrow.h-grey { background: #8d8d8d; }
+.csv-eg { background: #f6f5f1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: .85rem; overflow-x: auto; }
