@@ -378,7 +378,8 @@ describe('main app', () => {
     let r = await quick(app.repo.getOrder(a).invoice_no);
     assert.equal(r.status, 200);
     assert.equal((await quick('987654321')).status, 200, 'parcel ID works too');
-    for (const id of [a, b]) { const o = app.repo.getOrder(id); assert.ok(o.packed_at); assert.equal(o.packed_method, 'quick'); assert.equal(o.status, 'pending'); }
+    for (const id of [a, b]) { const o = app.repo.getOrder(id); assert.ok(o.packed_at); assert.equal(o.packed_method, 'quick'); assert.equal(o.status, 'pending'); assert.equal(o.stock_held, 1); }
+    assert.equal(app.repo.getProduct(p.id).stock, 8, 'quick pack takes stock');
     assert.ok(app.repo.listOrders({ status: 'packed', limit: 500 }).rows.some((o) => o.id === a), 'in Packed tab');
     r = await quick(app.repo.getOrder(a).invoice_no);
     assert.equal(r.status, 422); assert.match((await r.json()).error, /already packed/);
@@ -416,6 +417,7 @@ describe('main app', () => {
     r = await (await admin.postJson('/packing/pack-others', { except: [b] })).json();
     assert.deepEqual({ packed: r.packed, kept: r.kept }, { packed: 2, kept: 1 });
     assert.equal(app.repo.getOrder(a).packed_method, 'bulk'); assert.ok(app.repo.getOrder(c).packed_at);
+    assert.equal(app.repo.getProduct(p.id).stock, 18, 'bulk pack takes stock for the 2 packed orders only');
     assert.equal(app.repo.getOrder(b).packed_at, null, 'scanned order stays pending');
     assert.match(await admin.text('/orders?status=packed'), /⚡ bulk packed/);
     assert.match(await admin.text(`/orders/${a}`), /Bulk packed with “Send others to Packed”/);
@@ -727,6 +729,8 @@ describe('main app', () => {
     const packIt = (id) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans: ['7703', '7703'] }) });
     assert.equal((await packIt(a)).status, 200);
     assert.equal((await packIt(b)).status, 200);
+    assert.equal(app.repo.getProduct(p.id).stock, 6, 'stock taken when packed (2 + 2)');
+    assert.equal(app.repo.getOrder(a).stock_held, 1);
     const ids = (st) => app.repo.listOrders({ status: st, limit: 500 }).rows.map((r) => r.id);
     assert.equal(app.repo.getOrder(a).status, 'pending');
     assert.ok(ids('packed').includes(a) && ids('packed').includes(b), 'in Packed');
@@ -740,7 +744,7 @@ describe('main app', () => {
     const f = new URLSearchParams({ action: 'ship' }); f.append('order_id', a);
     await admin.post('/orders/bulk', f);
     assert.equal(app.repo.getOrder(a).status, 'shipped');
-    assert.equal(app.repo.getProduct(p.id).stock, 8, 'stock taken when shipped');
+    assert.equal(app.repo.getProduct(p.id).stock, 6, 'already taken at packing — not taken twice');
     assert.ok(ids('with_courier').includes(a), 'in Shipped');
     // b: the courier moves it
     app.repo.setConsignment(b, { consignment_id: 'PK-1', tracking_code: 'T1', courier_status: 'in_review' });
@@ -762,10 +766,14 @@ describe('main app', () => {
     assert.equal(app.repo.getOrder(c).ship_unscanned, null);
     assert.equal(app.repo.getProduct(p.id).stock, s0 + 4, 'stock back for both');
     const d = await mk('01766666684');
+    const sd = app.repo.getProduct(p.id).stock;
     assert.equal((await packIt(d)).status, 200);
+    assert.equal(app.repo.getProduct(p.id).stock, sd - 2, 'packing takes stock');
     const u = new URLSearchParams({ action: 'unpack' }); u.append('order_id', d);
     await admin.post('/orders/bulk', u);
     assert.equal(app.repo.getOrder(d).packed_at, null);
+    assert.equal(app.repo.getProduct(p.id).stock, sd, 'unpack gives it back');
+    assert.equal(app.repo.getOrder(d).stock_held, 0);
     assert.ok(app.repo.listOrders({ status: 'pending', limit: 500 }).rows.some((r) => r.id === d), 'back in Pending');
     // pending orders can be edited even after upload; the row menu has the moves; no WhatsApp button
     app.repo.setConsignment(d, { consignment_id: 'ED-1', tracking_code: 'T', courier_status: 'in_review' });
@@ -783,9 +791,14 @@ describe('main app', () => {
     assert.ok(app.repo.getOrder(d).packed_at, 'packed');
     assert.match(await (await admin.get(`/orders/${d}/edit`)).text(), /Edited Name/);
     const editTo = (qty, name) => admin.post(`/orders/${d}/edit`, new URLSearchParams([['customer_name', name], ['customer_phone', od.customer_phone], ['customer_address', od.customer_address], ['delivery_charge', String(od.delivery_charge)], ['product_id', String(p.id)], ['qty', String(qty)]]));
+    const se = app.repo.getProduct(p.id).stock;
     await editTo(2, 'Edited Again');
     assert.ok(app.repo.getOrder(d).packed_at, 'same products: still packed');
+    assert.equal(app.repo.getProduct(p.id).stock, se, 'still holding the same stock');
+    assert.equal(app.repo.getOrder(d).stock_held, 1);
     await editTo(3, 'Edited Again');
+    assert.equal(app.repo.getProduct(p.id).stock, se + 2, 'products changed → unpacked → stock back');
+    assert.equal(app.repo.getOrder(d).stock_held, 0);
     assert.equal(app.repo.getOrder(d).packed_at, null, 'products changed: back to Pending to scan again');
     assert.equal(app.repo.getOrder(d).items[0].qty, 3);
     // shipped: no edit
