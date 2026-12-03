@@ -4,11 +4,16 @@ import { shortageText } from './db.js';
 // API docs: Steadfast merchant portal -> API. Base URL: https://portal.packzy.com/api/v1
 
 /** "Herb Pack ×2 (Lot B12, Exp 2027-03-01); Edible Flowers ×1" — sent as the parcel's item description. */
+export const ITEM_DESC_MAX = 250; // Steadfast item_description limit (characters)
 export function itemDescription(order) {
-  return (order.items || []).map((i) => {
+  const text = (order.items || []).map((i) => {
     const lots = (i.lots || []).map((l) => [l.lot_no ? `Lot ${l.lot_no}` : '', l.expiry ? `Exp ${l.expiry}` : ''].filter(Boolean).join(', ')).filter(Boolean);
     return `${i.name} ×${i.qty}${lots.length ? ` (${lots.join('; ')})` : ''}`;
-  }).join('; ').slice(0, 500);
+  }).join('; ');
+  if (text.length <= ITEM_DESC_MAX) return text;
+  const cut = text.slice(0, ITEM_DESC_MAX - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > ITEM_DESC_MAX * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s;,(]+$/, '')}…`; // never more than 250, cut at a word
 }
 
 export function steadfastClient({ baseUrl, apiKey, secretKey }, fetchImpl = globalThis.fetch) {
