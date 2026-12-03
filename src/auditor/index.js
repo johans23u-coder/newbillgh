@@ -792,9 +792,60 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
   ctx.hooks.start.push(() => { timer = setInterval(() => runDaily().catch((e) => log.error(e)), 60e3); timer.unref?.(); });
   ctx.hooks.stop.push(() => clearInterval(timer));
 
+  // ---------------- supplier price memory ----------------
+  /** Every verified purchase price by supplier: who is cheapest now for each product, and which prices went up.
+   *  Lines with an open or rejected alert are left out; admin-corrected lines count with the corrected cost. */
+  function supplierPrices({ from, to, search = '' } = {}) {
+    const rows = q(`SELECT i.id, i.product_id, i.qty, i.cost, p.date, p.id AS purchase_id, p.supplier_id, s.name AS supplier, x.name, x.sku, st.state, st.cost AS fcost
+      FROM purchase_items i JOIN purchases p ON p.id = i.purchase_id JOIN products x ON x.id = i.product_id
+      LEFT JOIN suppliers s ON s.id = p.supplier_id LEFT JOIN inv_line_state st ON st.line_id = i.id
+      WHERE x.deleted_at IS NULL ORDER BY p.date, p.id, i.id`).all()
+      .filter((r) => r.state !== 'suspect').map((r) => ({ ...r, cost: r.state === 'fixed' && r.fcost != null ? r.fcost : r.cost })).filter((r) => r.cost > 0);
+    const s0 = search.toLowerCase();
+    const byP = new Map();
+    for (const r of rows) {
+      if (s0 && !`${r.name} ${r.sku || ''} ${r.supplier || ''}`.toLowerCase().includes(s0)) continue;
+      if (!byP.has(r.product_id)) byP.set(r.product_id, []);
+      byP.get(r.product_id).push(r);
+    }
+    const increases = []; const cheapest = []; const sup = new Map();
+    const supRow = (r) => { if (!sup.has(r.supplier_id)) sup.set(r.supplier_id, { id: r.supplier_id, name: r.supplier || 'Unknown supplier', products: new Set(), lines: 0, cheapest: 0, dearest: 0, diffs: [] }); return sup.get(r.supplier_id); };
+    for (const lines of byP.values()) {
+      for (const r of lines) { const x = supRow(r); x.products.add(r.product_id); x.lines += 1; }
+      // latest price increase in the period (compared with the purchase before it)
+      for (let i = lines.length - 1; i > 0; i--) {
+        const r = lines[i]; const prev = lines[i - 1];
+        if ((from && r.date < from) || (to && r.date > to)) continue;
+        if (r.cost > prev.cost * 1.005) {
+          const prevSame = [...lines.slice(0, i)].reverse().find((x) => x.supplier_id === r.supplier_id);
+          const others = lines.slice(0, i + 1).filter((x) => x.supplier_id !== r.supplier_id);
+          const cheaperElse = others.length ? others.reduce((m, x) => (x.cost < m.cost ? x : m)) : null;
+          increases.push({ ...r, prev, prevSame, pct: Math.round(((r.cost - prev.cost) / prev.cost) * 1000) / 10, cheaperElse: cheaperElse && cheaperElse.cost < r.cost ? cheaperElse : null });
+          break;
+        }
+        if (r.cost < prev.cost) break; // price came down since — nothing to report
+      }
+      // each supplier's latest price for this product
+      const latest = new Map(); for (const r of lines) latest.set(r.supplier_id, r);
+      const offers = [...latest.values()].sort((a, b) => a.cost - b.cost || b.date.localeCompare(a.date));
+      const last = lines[lines.length - 1];
+      cheapest.push({ product_id: last.product_id, name: last.name, sku: last.sku, offers, best: offers[0], last, saving: offers.length > 1 ? last.cost - offers[0].cost : 0 });
+      if (offers.length > 1) {
+        const med = median(offers.map((o) => o.cost));
+        supRow(offers[0]).cheapest += 1; supRow(offers[offers.length - 1]).dearest += offers[offers.length - 1].cost > offers[0].cost ? 1 : 0;
+        for (const o of offers) supRow(o).diffs.push((o.cost - med) / med);
+      }
+    }
+    increases.sort((a, b) => b.pct - a.pct);
+    cheapest.sort((a, b) => b.saving - a.saving || b.offers.length - a.offers.length || a.name.localeCompare(b.name));
+    const suppliers = [...sup.values()].map((x) => ({ ...x, products: x.products.size, vsAvg: x.diffs.length ? Math.round((x.diffs.reduce((t, d) => t + d, 0) / x.diffs.length) * 1000) / 10 : null }))
+      .sort((a, b) => (a.vsAvg ?? 99) - (b.vsAvg ?? 99) || b.cheapest - a.cheapest);
+    return { increases, cheapest, suppliers };
+  }
+
   // ---------------- shared helpers for other modules ----------------
   const pendingCounts = () => q("SELECT COUNT(*) AS n, COALESCE(SUM(risk >= 80), 0) AS crit FROM inv_alerts WHERE status = 'pending'").get();
-  ctx.auditor = { purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
+  ctx.auditor = { supplierPrices, purchaseSaved, productSaved, stockAdjusted, agentNoteSaved, analyzeAgentNote, precheck, analyzePurchaseLines, analyzeProduct, analyzeStock, decide, runDaily, dayReport, reportText, history };
   ctx.auditorBanner = (user) => {
     if (!enabled() || !isAdmin(user)) return '';
     const c = pendingCounts(); if (!c.n) return '';
@@ -898,6 +949,27 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       main = `<section class="card flush"><div class="tablewrap"><table><thead><tr><th>Time</th><th>Entered by</th><th>Product</th><th>Entry</th><th>Field</th><th class="r">Old</th><th class="r">New</th><th>Transaction</th><th>Note</th></tr></thead><tbody>
       ${rows.slice(0, 100).map((r) => (TEXT_FIELDS.includes(r.field) ? { ...r, old_value: r.old_text, new_value: r.new_text } : r)).map((r) => `<tr><td class="nowrap">${fmt(r.at)}</td><td>${esc(r.user_name || '—')}</td><td>${r.product_id ? `<a href="/products?edit=${r.product_id}">${esc(r.name || `#${r.product_id}`)}</a>${r.sku ? ` <code>${esc(r.sku)}</code>` : ''}` : '—'}</td><td>${esc(typeName[r.entry_type] || r.entry_type)}</td><td>${esc(r.field)}</td><td class="r">${showV(r, r.old_value)}</td><td class="r"><b>${showV(r, r.new_value)}</b></td><td>${r.ref_type === 'purchase' ? `<a href="/purchases/${r.ref_id}">${po(r.ref_id)}</a>` : r.ref_type === 'alert' ? `<a href="${esc(keep({ view: 'alerts', status: 'all' }))}#a${r.ref_id}">Alert #${r.ref_id}</a>` : '—'}</td><td><small>${esc(r.note || '')}</small></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No entries in this period.</td></tr>'}
       </tbody></table></div>${rows.length > 100 || pg > 1 ? `<div class="pager">${pg > 1 ? `<a class="btn ghost sm" href="${esc(keep({ view: 'log', page: pg - 1 }))}">← Newer</a>` : ''}${rows.length > 100 ? `<a class="btn ghost sm" href="${esc(keep({ view: 'log', page: pg + 1 }))}">Older →</a>` : ''}</div>` : ''}</section>`;
+    } else if (f.view === 'suppliers') {
+      const sp2 = supplierPrices({ from: f.from, to: f.to, search: f.q });
+      const supA = (id, name) => (id ? `<a href="/purchases/suppliers/${id}">${esc(name)}</a>` : esc(name || '—'));
+      const pct = (v) => `${v > 0 ? '+' : ''}${v}%`;
+      main = `<section class="card"><h2>📈 Purchase prices that went up <small class="muted">${esc(f.from)} – ${esc(f.to)}</small></h2>
+      <p class="muted">The latest purchase price of each product compared with the purchase before it. Only checked prices count — entries with an open alert are left out.</p>
+      ${sp2.increases.length ? `<div class="tablewrap"><table><thead><tr><th>Product</th><th>Supplier</th><th class="r">Before</th><th class="r">Now</th><th class="r">Change</th><th>Cheaper elsewhere</th></tr></thead><tbody>
+      ${sp2.increases.map((r) => `<tr><td><a href="/products?edit=${r.product_id}">${esc(r.name)}</a>${r.sku ? ` <code>${esc(r.sku)}</code>` : ''}</td><td>${supA(r.supplier_id, r.supplier)}<br><small class="muted">${esc(r.date)} · <a href="/purchases/${r.purchase_id}">${po(r.purchase_id)}</a></small></td>
+        <td class="r">${money(r.prev.cost)}<br><small class="muted">${r.prev.supplier_id === r.supplier_id ? 'same supplier' : supA(r.prev.supplier_id, r.prev.supplier)} · ${esc(r.prev.date)}</small></td><td class="r"><b>${money(r.cost)}</b></td><td class="r"><span class="sp-up">${pct(r.pct)}</span></td>
+        <td>${r.cheaperElse ? `${supA(r.cheaperElse.supplier_id, r.cheaperElse.supplier)} ${money(r.cheaperElse.cost)} <small class="muted">(${esc(r.cheaperElse.date)})</small>` : '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">No purchase price went up in this period.</p>'}</section>
+      <section class="card"><h2>🏷 Lowest price by supplier</h2><p class="muted">Each supplier's latest price for every product. The lowest is marked; “Save” is how much less you'd pay than the last purchase.</p>
+      ${sp2.cheapest.length ? `<div class="tablewrap"><table><thead><tr><th>Product</th><th>Lowest</th><th class="r">Last bought</th><th class="r">Save / unit</th><th>All suppliers (latest price)</th></tr></thead><tbody>
+      ${sp2.cheapest.map((c) => `<tr><td><a href="/products?edit=${c.product_id}">${esc(c.name)}</a>${c.sku ? ` <code>${esc(c.sku)}</code>` : ''}</td><td><b>${supA(c.best.supplier_id, c.best.supplier)}</b> ${money(c.best.cost)}</td>
+        <td class="r">${money(c.last.cost)}<br><small class="muted">${esc(c.last.supplier || '')} · ${esc(c.last.date)}</small></td><td class="r">${c.saving > 0 ? `<b class="sp-save">${money(c.saving)}</b>` : '<span class="muted">—</span>'}</td>
+        <td class="sp-offers">${c.offers.map((o, i) => `<span class="${i === 0 && c.offers.length > 1 ? 'best' : ''}">${esc(o.supplier || '—')} ${money(o.cost)} <small>${esc(o.date)}</small></span>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">No purchases yet.</p>'}</section>
+      <section class="card"><h2>🤝 Suppliers compared</h2><p class="muted">“vs average” compares each supplier's latest prices with the average of all suppliers for the same products (products bought from 2+ suppliers).</p>
+      ${sp2.suppliers.length ? `<div class="tablewrap"><table><thead><tr><th>Supplier</th><th class="r">Products</th><th class="r">Purchase lines</th><th class="r">Lowest for</th><th class="r">Highest for</th><th class="r">vs average</th></tr></thead><tbody>
+      ${sp2.suppliers.map((x) => `<tr><td>${supA(x.id, x.name)}</td><td class="r">${x.products}</td><td class="r">${x.lines}</td><td class="r">${x.cheapest}</td><td class="r">${x.dearest}</td><td class="r">${x.vsAvg == null ? '<span class="muted">—</span>' : `<span class="${x.vsAvg > 0 ? 'sp-up' : x.vsAvg < 0 ? 'sp-save' : ''}">${pct(x.vsAvg)}</span>`}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">No suppliers yet.</p>'}</section>`;
     } else if (f.view === 'report') {
       const day = /^\d{4}-\d\d-\d\d$/.test(sp.get('day') || '') ? sp.get('day') : daysAgo(0);
       const r = dayReport(day);
@@ -930,11 +1002,11 @@ ${tile('SKU, photo & notes', cnt((a) => ['sku', 'image', 'agent_note'].includes(
 ${tile('Resolved', cnt((a) => a.status !== 'pending'), { status: 'resolved' }, 'good')}
 ${tile('Pending', cnt((a) => a.status === 'pending'), { status: 'open' }, cnt((a) => a.status === 'pending') ? 'hot' : '')}
 </div>
-<nav class="tabs sub">${[['alerts', 'Alerts'], ['staff', 'Staff'], ['log', 'Audit log'], ['report', 'Daily report']].map(([k, t]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
+<nav class="tabs sub">${[['alerts', 'Alerts'], ['staff', 'Staff'], ['suppliers', 'Supplier prices'], ['log', 'Audit log'], ['report', 'Daily report']].map(([k, t]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
 ${f.view === 'report' ? '' : `<form method="get" class="filters aud-filters"><input type="hidden" name="view" value="${esc(f.view)}">
 <label>From <input type="date" name="from" value="${esc(f.from)}" data-autosubmit></label><label>To <input type="date" name="to" value="${esc(f.to)}" data-autosubmit></label>
-${sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}
-<input type="search" name="q" value="${esc(f.q)}" placeholder="Product or SKU">
+${f.view === 'suppliers' ? '' : sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}
+<input type="search" name="q" value="${esc(f.q)}" placeholder="${f.view === 'suppliers' ? 'Product, SKU or supplier' : 'Product or SKU'}">
 ${f.view === 'alerts' ? `${sel('cat', f.cat, Object.entries(CATEGORIES), 'All categories')}${sel('risk', f.risk, [['critical', 'Critical (80–100)'], ['high', 'High (60–79)'], ['medium', 'Medium (30–59)'], ['low', 'Low (0–29)']], 'Any risk')}
 <select name="status" data-autosubmit>${[['open', 'Unresolved'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
 <button class="btn ghost sm">Filter</button></form>`}
