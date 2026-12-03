@@ -199,8 +199,9 @@ const MIGRATIONS = [
   ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
   ['customers', 'old_amount', 'INTEGER'],
   ['customers', 'imported_at', 'TEXT'],
-  ['orders', 'ship_unscanned', 'INTEGER'],
-  ['orders', 'packed_method', 'TEXT'], // 'scan' = every product scanned at Packing · 'quick' = only the invoice / parcel ID scanned // marked shipped by hand without the packing scan
+  ['orders', 'ship_unscanned', 'INTEGER'], // marked shipped by hand without the packing scan
+  ['orders', 'packed_method', 'TEXT'], // 'scan' = every product scanned at Packing · 'quick' = only the invoice / parcel ID scanned
+  ['products', 'favorite', 'INTEGER'], // ★ shown first in the "Click to add products" list
   ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
   ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
   ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
@@ -1394,6 +1395,11 @@ export function createRepo(db, opts) {
     soldQtyByProduct() {
       return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
         WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL GROUP BY i.product_id`).all().map((r) => [r.id, r.n]));
+    },
+    /** Units sold per product in the last N days (best sellers for the quick pick box). */
+    soldRecent(days = 30) {
+      return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
+        WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL AND o.created_at >= datetime('now', ?) GROUP BY i.product_id`).all(`-${Number(days) || 30} days`).map((r) => [r.id, r.n]));
     },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
     planLots, fifoCost, refreshCost, listPrice,

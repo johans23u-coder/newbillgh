@@ -540,7 +540,16 @@ describe('best-seller suggestions, purchase search box, risk check on the price 
     assert.match(ph, /id="pp-search-input"/);
     assert.ok(!ph.includes('id="p-add"') && !ph.includes('<select name="product_id"'));
     const pcat = JSON.parse(ph.match(/id="p-catalog">([^]*?)<\/script>/)[1]);
-    assert.deepEqual({ ...pcat.find((p) => p.id === A), img: undefined, cat: undefined }, { id: A, name: 'Top Seller', sku: 'TS1', cost: 40, stock: 45, img: undefined, cat: undefined, sold: 5, low: 0 });
+    assert.deepEqual({ ...pcat.find((p) => p.id === A), img: undefined, cat: undefined }, { id: A, name: 'Top Seller', sku: 'TS1', cost: 40, stock: 45, img: undefined, cat: undefined, sold: 5, s30: 5, fav: 0, low: 0 });
+    assert.match(ph, /data-qpick="purchase"/, 'quick pick box');
+    assert.match(await admin.text('/orders/new'), /data-qpick="order"/);
+    assert.equal(cat.find((p) => p.id === A).s30, 5, 'sold in the last 30 days');
+    // ★ favourites (shared) — toggled from the "Click to add products" list
+    const fr = await fetch(`${app.base}/products/${A}/favorite`, { method: 'POST', headers: { Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') } });
+    assert.deepEqual(await fr.json(), { fav: 1 });
+    const cat2 = JSON.parse((await admin.text('/orders/new')).match(/id="catalog">([^]*?)<\/script>/)[1]);
+    assert.equal(cat2.find((p) => p.id === A).fav, 1);
+    assert.match(await admin.text('/orders/new'), /Click to add products/);
     // the form still saves the same fields
     const sid = app.ctx.purchases.saveSupplier({ name: 'Search Sup' });
     const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });

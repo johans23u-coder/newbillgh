@@ -322,7 +322,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -613,6 +613,14 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       json(res, 422, { error: e.message });
     }
   }, { perm: 'orders.packing:edit' });
+  // ★ favourite product (shared by everyone; shown first in "Click to add products")
+  on('POST', '/products/:id/favorite', async (req, res, { id }) => {
+    const p = repo.getProduct(id);
+    if (!p) return json(res, 404, { error: 'Product not found' });
+    const fav = p.favorite ? 0 : 1;
+    db.prepare('UPDATE products SET favorite = ? WHERE id = ?').run(fav || null, id);
+    json(res, 200, { fav });
+  });
 
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
