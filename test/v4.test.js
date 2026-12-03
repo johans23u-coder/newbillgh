@@ -188,6 +188,10 @@ describe('lots / batches, expiry and FIFO', () => {
     assert.match(inv, /Lot LOT-B · Exp 2027-06-30 ×2/);
     // courier item description
     assert.equal(itemDescription(app.repo.getOrder(o2)), 'Saffron Jar ×3 (Lot LOT-A, Exp 2027-01-31; Lot LOT-B, Exp 2027-06-30)');
+    // never more than 250 characters for Steadfast, cut at a word
+    const long = itemDescription({ items: Array.from({ length: 20 }, (_, k) => ({ name: `Premium Korean Skin Care Product Number ${k + 1}`, qty: 1, lots: [] })) });
+    assert.ok(long.length <= 250, `length ${long.length}`);
+    assert.ok(long.endsWith('…') && !/ …$/.test(long));
     await admin.post(`/orders/${o2}/send`);
     assert.equal(mock.sent.at(-1).item_description, 'Saffron Jar ×3 (Lot LOT-A, Exp 2027-01-31; Lot LOT-B, Exp 2027-06-30)');
 
