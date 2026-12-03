@@ -105,10 +105,11 @@ export function install(ctx) {
         const at = `${date} ${new Date().toISOString().slice(11, 19)}`;
         for (const { p, qty, cost, lot_no, expiry } of lines) {
           const itemId = Number(q('INSERT INTO purchase_items (purchase_id, product_id, name, qty, cost, lot_no, expiry) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, qty, cost, lot_no || null, expiry || null).lastInsertRowid);
-          const landed = Math.round(cost * factor); // product cost follows FIFO (see repo.fifoCost), not an average
-          repo.refreshCost(p.id); // freeze the cost of older stock without a lot before this purchase arrives
+          const landed = Math.round(cost * factor);
+          const stockBefore = repo.getProduct(p.id)?.stock ?? 0; // re-read: the same product can be on two lines
           repo.moveStock(p.id, qty, 'Purchase received', { refType: 'purchase', refId: id, note: lot_no ? `${ref} · Lot ${lot_no}` : ref, user });
           repo.addLot({ product_id: p.id, lot_no, expiry, supplier_id: supplierId, purchase_id: id, purchase_item_id: itemId, qty, cost: landed, received_at: at });
+          repo.averageIn(p.id, stockBefore, qty, landed); // cost price = weighted average of stock on hand and this purchase
         }
         if (paid) P.addPayment({ supplier_id: supplierId, purchase_id: id, amount: paid, method: d.method, date, note: `Paid with ${ref}` }, user);
         return id;
@@ -126,7 +127,9 @@ export function install(ctx) {
         const used = q('SELECT COUNT(*) AS n FROM lot_allocations a JOIN lots l ON l.id = a.lot_id WHERE l.purchase_id = ?').get(id).n;
         if (used) throw new UserError(`Can't delete: units from this purchase's lots are already in customer orders`);
         q('DELETE FROM lots WHERE purchase_id = ?').run(id);
+        const factor = p.subtotal ? p.total / p.subtotal : 1;
         for (const it of q('SELECT * FROM purchase_items WHERE purchase_id = ?').all(id)) {
+          if (it.product_id) repo.averageOut(it.product_id, it.qty, Math.round(it.cost * factor));
           if (it.product_id) repo.moveStock(it.product_id, -it.qty, 'Purchase deleted', { refType: 'purchase', refId: id, note: ref, user });
         }
         q('DELETE FROM supplier_payments WHERE purchase_id = ?').run(id);
@@ -297,7 +300,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
       <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00">0 (month)</option>${Array.from({ length: 31 }, (_, k) => `<option value="${String(k + 1).padStart(2, '0')}">${k + 1}</option>`).join('')}</select></div></td>
     <td><input type="number" name="qty" min="1" value="1" class="in-qty" aria-label="Quantity"></td>
     <td><span class="money"><input type="number" name="cost" min="0" value="0" class="in-cost" aria-label="Unit cost (৳)"></span></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
-  <p class="muted">Stock goes up as soon as you save. Cost price follows first in, first out: products are costed from the oldest stock first, and the new purchase cost (including shipping and discount) takes over when the older stock is sold. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
+  <p class="muted">Stock goes up as soon as you save. Cost price is the weighted average: (stock on hand × old cost + new qty × new cost) ÷ (stock on hand + new qty), with shipping and discount spread over the new cost. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>
 </section></div>
 <div><section class="card sticky"><h2>Payment</h2>
   <div class="grid2"><label>Discount <input type="number" name="discount" min="0" value="${esc(v.discount ?? 0)}"></label><label>Shipping / carriage <input type="number" name="shipping" min="0" value="${esc(v.shipping ?? 0)}"></label></div>

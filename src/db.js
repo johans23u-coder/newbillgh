@@ -540,24 +540,19 @@ export function createRepo(db, opts) {
     if (parts.reduce((t, x) => t + x.n, 0) !== units) throw new UserError(`${it.name}: choose a batch for every unit`);
     q('UPDATE products SET stock = stock + ? WHERE id = ?').run(units, it.product_id); // as if back on the shelf
     releaseLots(it.id, units);
-    const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(it.product_id);
-    let total = 0;
     for (const { key, n } of parts) {
       const plan = planLots(it.product_id, n, key, { strict: true });
       if (plan.short > 0) throw new UserError(`${it.name}: ${batchLabel(key)} has only ${n - plan.short} left, not ${n}`);
-      const fromLots = plan.reduce((a, x) => a + x.n, 0);
-      total += (n - fromLots) * untrackedCost(p || {});
       for (const { lot, n: m } of plan) {
         q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(m, lot.id);
         q('INSERT INTO lot_allocations (lot_id, order_id, order_item_id, qty) VALUES (?,?,?,?)').run(lot.id, it.order_id, it.id, m);
-        total += m * lot.cost;
       }
       q('UPDATE products SET stock = stock - ? WHERE id = ?').run(n, it.product_id);
     }
-    q('UPDATE order_items SET cost = ?, lot_key = ? WHERE id = ?').run(Math.round(total / units), parts.length === 1 ? parts[0].key : it.lot_key, it.id);
-    refreshCost(it.product_id);
+    // the line keeps its average cost; only the batches change
+    q('UPDATE order_items SET lot_key = ? WHERE id = ?').run(parts.length === 1 ? parts[0].key : it.lot_key, it.id);
   }
-  // ---------------- FIFO cost ----------------
+  // ---------------- cost price (weighted average) ----------------
   // Cost of stock without a lot (older stock): frozen the first time lots change the product's cost.
   const untrackedCost = (p) => (p.untracked_cost ?? p.cost ?? 0);
   /** FIFO cost price = cost of the units that will be sold next: older stock without a lot first, then the oldest lot.
@@ -571,26 +566,38 @@ export function createRepo(db, opts) {
     const latest = q('SELECT cost FROM lots WHERE product_id = ? ORDER BY received_at DESC, id DESC LIMIT 1').get(productId);
     return latest ? latest.cost : p.cost;
   }
-  /** Keep products.cost on the FIFO cost. */
+  /** Cost price is a weighted average (see averageIn), so nothing to recalculate here; kept so older callers still work. */
   function refreshCost(productId) {
     const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(productId);
     if (!p) return;
     if (p.untracked_cost === null || p.untracked_cost === undefined) q('UPDATE products SET untracked_cost = cost WHERE id = ?').run(productId);
-    const c = fifoCost(productId);
-    if (c !== p.cost) q('UPDATE products SET cost = ? WHERE id = ?').run(c, productId);
   }
-  /** Take units for an order line from lots, first in first out, and cost the line from the same lots. Call before the stock leaves. */
+  /** Weighted average cost: (stock on hand × old cost + new qty × new cost) ÷ (stock on hand + new qty).
+   *  stockBefore = stock just before these units came in. With no stock on hand the new cost is the cost. */
+  function averageIn(productId, stockBefore, qty, unitCost) {
+    const p = q('SELECT cost FROM products WHERE id = ?').get(productId);
+    if (!p || !(qty > 0)) return;
+    const old = Math.max(0, toInt(stockBefore));
+    const c = Math.max(0, Math.round((old * (p.cost || 0) + qty * (unitCost || 0)) / (old + qty)));
+    q('UPDATE products SET cost = ?, untracked_cost = ? WHERE id = ?').run(c, c, productId);
+  }
+  /** Take the average back out when units that came in are removed again (purchase deleted). */
+  function averageOut(productId, qty, unitCost) {
+    const p = q('SELECT cost, stock FROM products WHERE id = ?').get(productId);
+    if (!p || !(qty > 0)) return;
+    const left = Math.max(0, p.stock) - qty;
+    if (left <= 0) return; // shelf empty afterwards: keep the last cost
+    const c = Math.max(0, Math.round((Math.max(0, p.stock) * (p.cost || 0) - qty * (unitCost || 0)) / left));
+    q('UPDATE products SET cost = ?, untracked_cost = ? WHERE id = ?').run(c, c, productId);
+  }
+  /** Take units for an order line from lots, first in first out, and cost the line at the average cost price. Call before the stock leaves. */
   function allocateLots(orderId, itemId, productId, qty, key = null) {
-    const p = q('SELECT cost, untracked_cost FROM products WHERE id = ?').get(productId);
-    const plan = planLots(productId, qty, key);
-    const fromLots = plan.reduce((a, x) => a + x.n, 0);
-    let total = (qty - fromLots) * untrackedCost(p || {}); // older stock without a lot is sold first
-    for (const { lot, n } of plan) {
+    const p = q('SELECT cost FROM products WHERE id = ?').get(productId);
+    for (const { lot, n } of planLots(productId, qty, key)) { // batches still go oldest first (expiry / lot no.)
       q('UPDATE lots SET qty_left = qty_left - ? WHERE id = ?').run(n, lot.id);
       q('INSERT INTO lot_allocations (lot_id, order_id, order_item_id, qty) VALUES (?,?,?,?)').run(lot.id, orderId, itemId, n);
-      total += n * lot.cost;
     }
-    if (qty > 0) q('UPDATE order_items SET cost = ? WHERE id = ?').run(Math.round(total / qty), itemId);
+    if (qty > 0) q('UPDATE order_items SET cost = ? WHERE id = ?').run(p?.cost || 0, itemId); // costed at the average cost price
   }
   /** Units of an order line coming back (cancel, edit, return): put them back into the lots they came from, newest lot first. */
   function releaseLots(itemId, qty) {
@@ -1461,7 +1468,7 @@ export function createRepo(db, opts) {
         WHERE o.status != 'cancelled' AND i.product_id IS NOT NULL AND o.created_at >= datetime('now', ?) GROUP BY i.product_id`).all(`-${Number(days) || 30} days`).map((r) => [r.id, r.n]));
     },
     duplicateCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE ${DUP_SQL}`).get().n; },
-    planLots, fifoCost, refreshCost, listPrice,
+    planLots, fifoCost, refreshCost, averageIn, averageOut, listPrice,
     /** Add a lot for stock that just came in (purchase line). */
     addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
       refreshCost(product_id); // freezes the cost of older stock before this lot counts
