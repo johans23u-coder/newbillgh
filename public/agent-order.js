@@ -44,7 +44,7 @@
   }
 
   function renderCart() {
-    cartEl.innerHTML = st.items.map((i) => { const p = byId.get(i.id); return `<li data-id="${p.id}"><div class="nm">${esc(p.n)}${p.h ? ` <span class="ag-hl">${esc(p.h)}</span>` : ''}<small>${tk(p.p)} each${p.p < p.r ? ` · was ${tk(p.r)}` : ''}</small></div>
+    cartEl.innerHTML = st.items.map((i) => { const p = byId.get(i.id); return `<li data-id="${p.id}"><div class="nm">${p.nh || esc(p.n)}${p.h ? ` <span class="ag-hl">${esc(p.h)}</span>` : ''}<small>${tk(p.p)} each${p.p < p.r ? ` · was ${tk(p.r)}` : ''}</small></div>
       <div class="ob-q"><button type="button" data-d="-1" aria-label="One less">−</button><input type="number" inputmode="numeric" min="0" value="${i.qty}" aria-label="Quantity of ${esc(p.n)}"><button type="button" data-d="1" aria-label="One more">+</button></div>
       <div class="lt">${tk(p.p * i.qty)}</div></li>`; }).join('');
     $('ob-cart-empty').hidden = st.items.length > 0;
@@ -64,7 +64,7 @@
     const qs = norm(q.value); const words = qs.split(' ').filter(Boolean);
     if (!words.length) { res.innerHTML = ''; return; }
     const hits = data.cat.filter((p) => { const s = norm(`${p.n} ${p.s}`); return words.every((w) => s.includes(w)); }).slice(0, 20);
-    res.innerHTML = hits.map((p) => `<li><button type="button" data-add="${p.id}" ${p.o ? 'disabled' : ''}>${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`).join('') || '<li class="ob-hint">No product matches.</li>';
+    res.innerHTML = hits.map((p) => `<li><button type="button" data-add="${p.id}" ${p.o ? 'disabled' : ''}>${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${p.nh || esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`).join('') || '<li class="ob-hint">No product matches.</li>';
   }
   const add = (id) => { const it = st.items.find((i) => i.id === id); if (it) it.qty += 1; else st.items.push({ id, qty: 1 }); renderCart(); };
 

@@ -166,5 +166,11 @@ describe('highlight box for agents and product sizes on the Products page', () =
     assert.match(h, /Rose Toner <b class="sz sz-red">30 ML<\/b>/, 'smaller size red');
     assert.match(h, /Rose Toner <b class="sz sz-blue">100ml<\/b>/, 'bigger size blue');
     assert.match(h, /Clay Mask <b class="sz">50g<\/b>/, 'only one size: bold, no colour');
+    // same colours on the agent price list, the Agent prices page and in Create order
+    const a = await admin.text('/prices');
+    assert.match(a, /<b>Rose Toner <b class="sz sz-red">30 ML<\/b><\/b>/); assert.match(a, /Rose Toner <b class="sz sz-blue">100ml<\/b>/);
+    const d = JSON.parse(a.match(/<script type="application\/json" id="ob-data">([^<]*)<\/script>/)[1]);
+    assert.equal(d.cat.find((p) => p.n === 'Rose Toner 100ml').nh, 'Rose Toner <b class="sz sz-blue">100ml</b>');
+    assert.match(await admin.text('/inventory/agent?q=Rose'), /<b class="pname">Rose Toner <b class="sz sz-red">30 ML<\/b><\/b>/);
   });
 });
