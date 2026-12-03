@@ -598,6 +598,15 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     json(res, 200, { order: { ...packingJson(o), tasks: ctx.orderTasks ? ctx.orderTasks(o.id) : [] } });
   }, { perm: 'orders.packing:view' });
 
+  // ★ favourite product (shared by everyone; shown first in "Click to add products")
+  on('POST', '/products/:id/favorite', async (req, res, { id }) => {
+    const p = repo.getProduct(id);
+    if (!p) return json(res, 404, { error: 'Product not found' });
+    const fav = p.favorite ? 0 : 1;
+    db.prepare('UPDATE products SET favorite = ? WHERE id = ?').run(fav || null, id);
+    json(res, 200, { fav });
+  });
+
   on('POST', '/packing/:id', async (req, res, { id }) => {
     let body;
     try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }

@@ -199,7 +199,8 @@ const MIGRATIONS = [
   ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
   ['customers', 'old_amount', 'INTEGER'],
   ['customers', 'imported_at', 'TEXT'],
-  ['orders', 'ship_unscanned', 'INTEGER'], // marked shipped by hand without the packing scan
+  ['orders', 'ship_unscanned', 'INTEGER'],
+  ['products', 'favorite', 'INTEGER'], // ★ shown first in the "Click to add products" list // marked shipped by hand without the packing scan
   ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
   ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
   ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
