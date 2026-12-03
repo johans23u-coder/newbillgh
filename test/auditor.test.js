@@ -171,6 +171,28 @@ describe('inventory auditor agent', () => {
     assert.equal(app.repo.getProduct(S1).sku, '8809874650012');
   });
 
+  test('SKU must be numbers only: letters flagged on save, before saving, and by the scan', async () => {
+    const T = prod('Tea Tree Gel', '88012345', 500, 200);
+    await admin.post('/products', { id: T, name: 'Tea Tree Gel', sku: 'TT-88012346', price: 500, cost: 200 });
+    let a = lastAlert();
+    assert.equal(a.category, 'wrong_sku'); assert.match(a.reason, /SKU TT-88012346 has letters in it\. SKUs must be numbers only/);
+    assert.match(a.suggestion, /SKU 88012346/);
+    await admin.post(`/inventory/auditor/${a.id}`, { action: 'fix' });
+    assert.equal(app.repo.getProduct(T).sku, '88012346');
+    const pre = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'product', id: T, name: 'Tea Tree Gel', cost: 200, price: 500, sku: 'AB 12' })).json();
+    assert.match(pre.warnings.join(' '), /numbers only/);
+    const ok = await (await admin.postJson('/inventory/auditor/precheck', { kind: 'product', id: T, name: 'Tea Tree Gel', cost: 200, price: 500, sku: '88012346' })).json();
+    assert.ok(!ok.warnings.join(' ').includes('numbers only'));
+    // older products with letters are found by the scan, once
+    const old = prod('Old Lip Balm', 'LIPBALM', 150, 60);
+    await admin.post('/inventory/auditor/scan', {});
+    assert.match(admin.flash().text, /SKUs? with letters/);
+    const n = db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE category = 'wrong_sku' AND product_id = ?").get(old).n;
+    assert.equal(n, 1);
+    await admin.post('/inventory/auditor/scan', {});
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE category = 'wrong_sku' AND product_id = ?").get(old).n, 1);
+  });
+
   test('picture: same photo as another product, and a removed photo', async () => {
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     const P1 = prod('Pink Clay Mask', 'PCM', 700, 300); const P2 = prod('Green Clay Mask', 'GCM', 700, 300);
