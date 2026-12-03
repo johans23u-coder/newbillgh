@@ -772,14 +772,31 @@ ${e.id && can(user, 'admin') ? `<section class="lot-edit" id="batches"><h3>🏷 
 export function customersPage({ rows, total, search, filter, page, pageSize }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const tabs = [['', 'All'], ['repeat', 'Repeat buyers'], ['returners', 'Have returns'], ['blocked', 'Blocked']];
-  return `<h1>Customers <small class="muted">${total}</small></h1>
+  return `<div class="row"><h1>Customers <small class="muted">${total}</small></h1><div class="actions"><a class="btn ghost" href="/customers/import">⇪ Import old customers</a></div></div>
 <nav class="tabs">${tabs.map(([k, t]) => `<a href="/customers${qs({ q: search, filter: k })}" class="${(filter || '') === k ? 'on' : ''}">${t}</a>`).join('')}</nav>
 <form class="filters" method="get">${filter ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}<input name="q" class="grow" placeholder="Search name, phone, address" value="${esc(search)}"><button class="btn ghost">Search</button></form>
 <div class="card flush">${rows.length ? `<table><thead><tr><th>Customer</th><th>Address</th><th class="r">Orders</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th>Last order</th></tr></thead><tbody>
 ${rows.map((c) => `<tr><td><a href="/customers/${c.id}"><b>${esc(c.name)}</b></a>${c.blocked ? ' <span class="badge s-cancelled">blocked</span>' : ''}<br><small class="muted">${esc(c.phone)}</small></td>
-<td><small>${esc(c.address || '')}</small></td><td class="r">${c.orders}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : ''}">${c.returned}</td><td class="r">${tk(c.spent)}</td><td><small>${ago(c.last_order_at)}</small></td></tr>`).join('')}
+<td><small>${esc(c.address || '')}</small></td><td class="r">${c.orders}${c.old_orders ? `<br><small class="muted" title="Imported from the old system">+${c.old_orders} old</small>` : ''}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : ''}">${c.returned}</td><td class="r">${tk(c.spent)}${c.old_amount ? `<br><small class="muted" title="Imported from the old system">+${tk(c.old_amount)} old</small>` : ''}</td><td><small>${ago(c.last_order_at)}</small></td></tr>`).join('')}
 </tbody></table>` : '<p class="muted empty">No customers found.</p>'}</div>
 ${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="/customers${qs({ q: search, filter, page: page - 1 })}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="/customers${qs({ q: search, filter, page: page + 1 })}">Next →</a>` : ''}</p>` : ''}`;
+}
+
+export function customerImportPage({ error = '', csv = '' }) {
+  return `<div class="row"><h1>Import old customers</h1><a href="/customers">← Customers</a></div>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+<section class="card">
+  <p>Upload a CSV file (from Excel: <i>Save as → CSV</i>) or paste the rows. Columns in this order: <b>Name, number, order count, total amount</b>. A header row is fine.</p>
+  <pre class="csv-eg">Name,number,order count,total amount
+Rahim Uddin,01712345678,5,6500
+Nusrat Jahan,01812345679,2,1800</pre>
+  <form method="post" action="/customers/import" data-csv-import>
+    <label>CSV file <input type="file" accept=".csv,text/csv,.txt" data-csv-file></label>
+    <label>…or paste rows <textarea name="csv" rows="10" required placeholder="Name,number,order count,total amount">${esc(csv)}</textarea></label>
+    <p class="muted">Numbers can be 01XXXXXXXXX, +8801…, or in Bangla digits. Importing the same number again replaces its old history (not added twice). Existing customers keep their name.</p>
+    <button class="btn">Import</button>
+  </form>
+</section>`;
 }
 
 export function customerPage({ c, stats, orders }) {
@@ -790,6 +807,7 @@ export function customerPage({ c, stats, orders }) {
   <div class="tile"><span>Delivered</span><strong>${stats.delivered}</strong></div>
   <div class="tile"><span>Returned</span><strong class="${stats.returned ? 'error-text' : ''}">${stats.returned}</strong><small>${stats.returnRate}% return rate</small></div>
   <div class="tile"><span>Total spent</span><strong>${tk(stats.spent)}</strong></div>
+  ${c.old_orders || c.old_amount ? `<div class="tile"><span>Old history (imported)</span><strong>${c.old_orders || 0} orders</strong><small>${tk(c.old_amount || 0)}</small></div>` : ''}
 </div>
 <div class="grid2 wide-left">
   <section class="card flush"><h2 class="pad">Orders</h2>${ordersTable(orders)}</section>

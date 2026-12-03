@@ -334,6 +334,30 @@ describe('main app', () => {
     assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
   });
 
+  test('customer import (Name, number, order count, total amount) and order history on New order', async () => {
+    const csv = 'Name,number,order count,total amount\nOld Rahim,01755550001,5,"6,500"\n"Nila, Jr",০১৭৫৫৫৫০০০২,2,৳1800\nBad Row,12345,1,100\n';
+    await admin.post('/customers/import', { csv });
+    assert.match(admin.flash().text, /Imported: 2 new, 0 updated · 1 row skipped .*line 4/);
+    const c = app.repo.getCustomerByPhone('01755550001');
+    assert.equal(c.name, 'Old Rahim'); assert.equal(c.old_orders, 5); assert.equal(c.old_amount, 6500);
+    assert.equal(app.repo.getCustomerByPhone('01755550002').name, 'Nila, Jr');
+    // re-import (tab separated, no header) replaces the old history, not added twice
+    await admin.post('/customers/import', { csv: 'Old Rahim\t01755550001\t6\t7000' });
+    assert.match(admin.flash().text, /0 new, 1 updated/);
+    assert.equal(app.repo.getCustomerByPhone('01755550001').old_orders, 6);
+    assert.match(await (await admin.get('/customers?q=01755550001')).text(), /\+6 old/);
+    assert.match(await (await admin.get('/customers/import')).text(), /Name, number, order count, total amount/);
+    // lookup shows old history + previous orders with their status
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Hist Spice', sku: '7706', price: 300, cost: 200, stock: 10, active: 1 }));
+    const mk = async () => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Old Rahim', customer_phone: '01755550001', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    const a = await mk(); const b = await mk();
+    app.repo.setStatus(b, 'cancelled');
+    const d = await (await admin.get('/customers/lookup?phone=01755550001')).json();
+    assert.deepEqual(d.old, { orders: 6, amount: 7000 });
+    assert.deepEqual(d.history.map((h) => [h.id, h.status]), [[b, 'cancelled'], [a, 'pending']]);
+    app.repo.setStatus(a, 'cancelled');
+  });
+
   test('Bangla digits in the mobile number become English digits', async () => {
     assert.equal(enDigits('০১৭১২৩৪৫৬৭৮'), '01712345678');
     assert.equal(normalizePhone('০১৭১২-৩৪৫৬৭৮'), '01712345678');

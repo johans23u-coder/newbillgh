@@ -196,6 +196,9 @@ const MIGRATIONS = [
   ['products', 'checked_at', 'TEXT'], // NULL = newly added, not checked yet (Inventory → Products → New added) // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],
+  ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
+  ['customers', 'old_amount', 'INTEGER'],
+  ['customers', 'imported_at', 'TEXT'],
   ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
   ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
   ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
@@ -318,6 +321,26 @@ export function tx(db, fn) {
 }
 
 /** Bangladeshi mobile numbers: returns 11-digit 01XXXXXXXXX or null. */
+/** Small CSV parser: commas or tabs, "quoted, values" and "" inside quotes. */
+export function parseCsv(text) {
+  const t = text.replace(/^\uFEFF/, '');
+  const first = t.split('\n')[0];
+  const sep = (first.match(/\t/g) || []).length > (first.match(/,/g) || []).length ? '\t' : ',';
+  const rows = []; let row = []; let cell = ''; let quoted = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (quoted) {
+      if (ch === '"' && t[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') quoted = false; else cell += ch;
+    } else if (ch === '"' && cell === '') quoted = true;
+    else if (ch === sep) { row.push(cell); cell = ''; } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && t[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
 // Bangla digits ০-৯ → 0-9
 export const enDigits = (v) => String(v ?? '').replace(/[\u09E6-\u09EF]/g, (d) => String(d.charCodeAt(0) - 0x09E6));
 export function normalizePhone(raw) {
@@ -766,6 +789,49 @@ export function createRepo(db, opts) {
         .run(name, String(address ?? c.address ?? '').trim() || null, String(note ?? '').trim() || null, blocked ? 1 : 0, id);
     },
     customerOrders(phone) { return q('SELECT * FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT 100').all(phone); },
+    /** Last orders of a number for the New order page (newest first). */
+    customerHistory(phone, limit = 10) {
+      return q('SELECT id, invoice_no, status, packed_at, total, created_at FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit);
+    },
+    /**
+     * Import old customers from CSV text: Name, number, order count, total amount (a header row is optional;
+     * with a header the columns can be in any order). The same number again updates the old history (not added twice).
+     */
+    importCustomers(text) {
+      const rows = parseCsv(String(text || ''));
+      if (!rows.length) throw new UserError('The file is empty');
+      let col = { name: 0, phone: 1, orders: 2, amount: 3 };
+      let start = 0;
+      const head = rows[0].map((h) => h.trim().toLowerCase());
+      if (!normalizePhone(rows[0][1]) && head.some((h) => /name|number|phone|mobile/.test(h))) {
+        const find = (re, d) => { const i = head.findIndex((h) => re.test(h)); return i < 0 ? d : i; };
+        col = { name: find(/name/, 0), phone: find(/number|phone|mobile/, 1), orders: find(/order|count|qty/, 2), amount: find(/amount|total|spent|taka|tk/, 3) };
+        if (col.orders === col.phone) col.orders = 2;
+        start = 1;
+      }
+      const num = (v) => { const n = Number(enDigits(v).replace(/[^\d.]/g, '')); return Number.isFinite(n) ? Math.round(n) : 0; };
+      let added = 0; let updated = 0;
+      const skipped = [];
+      tx(db, () => {
+        for (let i = start; i < rows.length; i++) {
+          const r = rows[i];
+          if (!r.some((x) => x.trim())) continue;
+          const phone = normalizePhone(r[col.phone]);
+          if (!phone) { skipped.push(i + 1); continue; }
+          const name = String(r[col.name] || '').trim().slice(0, 120) || phone;
+          const orders = num(r[col.orders]); const amount = num(r[col.amount]);
+          const c = q('SELECT id, name FROM customers WHERE phone = ?').get(phone);
+          if (c) {
+            q("UPDATE customers SET old_orders = ?, old_amount = ?, imported_at = datetime('now'), name = CASE WHEN name = '' OR name = phone THEN ? ELSE name END WHERE id = ?").run(orders, amount, name, c.id);
+            updated++;
+          } else {
+            q("INSERT INTO customers (phone, name, old_orders, old_amount, imported_at) VALUES (?,?,?,?,datetime('now'))").run(phone, name, orders, amount);
+            added++;
+          }
+        }
+      });
+      return { added, updated, skipped };
+    },
 
     // ================= orders =================
     createOrder(d, user = null) {
