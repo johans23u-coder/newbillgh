@@ -404,6 +404,11 @@ describe('main app', () => {
     assert.match(html, />Confirmed<\/a>/);
     assert.doesNotMatch(html, />To pack</);
     assert.match(await (await admin.get('/orders?status=prebook')).text(), /comes to Pending on/);
+    // 50 / 100 / 200 per page
+    const pp = await (await admin.get('/orders?status=all&per=100')).text();
+    assert.match(pp, /<a href="\/orders\?per=100" class="on">100<\/a>|class="on">100<\/a>/);
+    assert.match(pp, /name="per" value="100"/, 'kept when filtering');
+    assert.equal(app.repo.listOrders({ limit: 200 }).rows.length <= 200, true);
     // customer confirmed → normal pending row, out of Pre book
     await admin.post(`/orders/${tomorrow}/prebook-confirm`);
     assert.ok(app.repo.getOrder(tomorrow).prebook_confirmed_at);

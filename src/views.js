@@ -287,6 +287,7 @@ function orderRow(o, ctx) {
 export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
+  const perNav = `<nav class="per-page" aria-label="Orders per page">Show ${['50', '100', '200'].map((n) => `<a href="/orders${qs({ ...f, per: n === '50' ? '' : n, page: '' })}" class="${(f.per || '50') === n ? 'on' : ''}">${n}</a>`).join('')} per page</nav>`;
   const statusTabs = [['pending', 'Pending'], ['packed', 'Packed'], ['with_courier', 'Shipped'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   const sortTh = (label, key, cls = '') => {
@@ -309,6 +310,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
   ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
+  ${f.per ? `<input type="hidden" name="per" value="${esc(f.per)}">` : ''}
   <input name="q" placeholder="Filter orders: name, phone, invoice, parcel ID…" value="${esc(f.q)}" class="grow">
   <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
   <select name="up" aria-label="Upload / print"><option value="">Upload &amp; print: all</option>${[['uploaded', 'Uploaded'], ['not_uploaded', 'Not uploaded'], ['printed', 'Printed'], ['not_printed', 'Not printed']].map(([k, t]) => `<option value="${k}" ${f.up === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
@@ -330,6 +332,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'orders.status:edit') ? '<option value="cancel">Cancel orders</option>' : ''}
   </select>
   <button class="btn sm">Apply</button>
+  ${perNav}
 </form>
 ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed yet. <a href="/orders/needed" target="_blank">🛒 Print the products-needed list</a> to see what to buy.</p>' : ''}
 <datalist id="all-tags">${allTags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
@@ -337,7 +340,8 @@ ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed
   <th class="w1"><input type="checkbox" data-check-all="order_id" aria-label="Select all"></th>
   ${sortTh('Date', 'date')}${sortTh('Invoice', 'inv')}<th>Customer</th><th>Note</th><th>Products</th><th>Tags</th><th>Status tags</th>${sortTh('Print', 'print')}<th class="r">COD</th>${sortTh('Upload', 'up')}<th>User</th><th>Source</th>
 </tr></thead><tbody>${rows.map((o) => orderRow(o, ctx)).join('')}</tbody></table>` : '<p class="muted empty">No orders found.</p>'}</div>
-${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${link(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${link(page + 1)}">Next →</a>` : ''}</p>` : ''}`;
+<div class="pager-row">${pages > 1 ? `<p class="pager">${page > 1 ? `<a href="${link(page - 1)}">← Prev</a>` : ''} Page ${page} of ${pages} ${page < pages ? `<a href="${link(page + 1)}">Next →</a>` : ''}</p>` : '<span></span>'}
+  ${perNav}</div>`;
 }
 
 // ---------------------------------------------------------------- order form
