@@ -482,7 +482,7 @@ export function orderPage(o, { steadfastOn, stats, customer, user, shop, shortag
     const why = !steadfastOn ? 'Connect Steadfast on the Courier page' : short && o.status !== 'pending' ? shortTitle : '';
     btns.push(`<form method="post" action="/orders/${o.id}/send" class="inline"><button class="btn" ${why ? `disabled title="${why}"` : ''}>Send to Steadfast</button></form>`);
   }
-  if (open) btns.push(`<a class="btn ghost" href="/orders/${o.id}/edit">Edit</a>`);
+  if (open || o.status === 'pending') btns.push(`<a class="btn ghost" href="/orders/${o.id}/edit">Edit</a>`);
   if (o.consignment_id && ['shipped', 'in_transit', 'on_hold'].includes(o.status)) btns.push(`<form method="post" action="/orders/${o.id}/refresh" class="inline"><button class="btn ghost">↻ Refresh courier status</button></form>`);
   if (['confirmed', 'shipped'].includes(o.status)) btns.push(`<a class="btn ${o.packed_at ? 'ghost' : ''}" href="/packing${qs({ invoice: o.invoice_no })}">📦 ${o.packed_at ? 'Re-pack' : 'Pack'}</a>`);
   btns.push(`<a class="btn ghost" href="/orders/print${qs({ ids: o.id, type: 'invoice' })}" target="_blank">Print invoice</a>`);
@@ -505,7 +505,7 @@ ${o.status === 'pending_return' ? `<div class="return-alert"><b>↩ Parcel is co
 ${o.return_received_at ? `<p class="muted">↩ Return received ${fmtDate(o.return_received_at)}</p>` : ''}
 ${short ? `<div class="stock-alert"><b>Can’t confirm yet — not enough stock.</b>
   <ul>${shortages.map((x) => `<li>${esc(x.name)}: need <b>${x.need}</b>, only <b>${x.have}</b> in stock</li>`).join('')}</ul>
-  ${can(user, 'purchases.purchases:edit') ? '<a href="/purchases/new">Buy stock (new purchase)</a> · ' : ''}${open && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
+  ${can(user, 'purchases.purchases:edit') ? '<a href="/purchases/new">Buy stock (new purchase)</a> · ' : ''}${(open || o.status === 'pending') && can(user, 'orders.edit:edit') ? `<a href="/orders/${o.id}/edit">Edit the order</a>` : ''}</div>` : ''}
 ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}${o.prebook_date ? `<p class="note">📅 Pre book: ${o.prebook_kind === 'receive' ? 'receive' : 'dispatch'} on ${dayText(o.prebook_date)}${o.prebook_confirmed_at ? ` · ✓ customer confirmed${o.prebook_confirmed_by ? ` (${esc(o.prebook_confirmed_by)})` : ''}` : ''}</p>` : ''}
 <div class="grid3">
   <section class="card"><h2>Customer</h2>

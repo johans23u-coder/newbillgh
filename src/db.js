@@ -889,6 +889,8 @@ export function createRepo(db, opts) {
         const { lines, subtotal } = resolveItems(d.items, { check: held, credit, prices: Boolean(d.prices_from_form) });
         const m = money(d, subtotal);
         if (held) restock(id, +1, 'Order edited (old items back)', user);
+        const itemSig = () => q('SELECT product_id, qty FROM order_items WHERE order_id = ? ORDER BY product_id, qty').all(id).map((r) => `${r.product_id}x${r.qty}`).join(',');
+        const before = itemSig();
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         q('DELETE FROM lot_allocations WHERE order_id = ?').run(id); // all released above
         for (const { p, qty, key, price } of lines) {
@@ -907,9 +909,9 @@ export function createRepo(db, opts) {
           q('UPDATE orders SET prebook_date = ?, prebook_kind = ?, prebook_confirmed_at = NULL, prebook_confirmed_by = NULL WHERE id = ?').run(pb.date, pb.kind, id);
           addEvent(id, 'prebook', pb.date ? `Pre book: ${pb.kind} on ${pb.date}` : 'Pre book removed', user?.name);
         }
-        if (o.packed_at) {
+        if (o.packed_at && itemSig() !== before) { // products or quantities changed → the packed parcel is different, scan it again
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
-          addEvent(id, 'packing', 'Packing reset — the order was edited, scan it again', user?.name);
+          addEvent(id, 'packing', 'Packing reset — products changed, scan it again', user?.name);
         }
         return id;
       });
