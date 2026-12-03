@@ -852,7 +852,7 @@ export function createRepo(db, opts) {
       return null;
     },
 
-    listOrders({ status, search, source, from, to, cod, tag, limit = 50, offset = 0 } = {}) {
+    listOrders({ status, search, source, from, to, cod, tag, up, sort, limit = 50, offset = 0 } = {}) {
       const where = [];
       const args = [];
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
@@ -862,6 +862,10 @@ export function createRepo(db, opts) {
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
       if (cod === 'due') where.push(`o.status IN ('delivered','partial_delivered') AND o.cod_received = 0 AND o.total > o.paid`);
       if (cod === 'duplicate') where.push(DUP_SQL);
+      if (up === 'uploaded') where.push(`COALESCE(o.consignment_id,'') != ''`);
+      if (up === 'not_uploaded') where.push(`COALESCE(o.consignment_id,'') = '' AND o.status IN ('pending','confirmed')`);
+      if (up === 'printed') where.push('o.printed_at IS NOT NULL');
+      if (up === 'not_printed') where.push('o.printed_at IS NULL');
       if (tag) { where.push("(',' || COALESCE(o.tags,'') || ',' || COALESCE(o.status_tags,'') || ',') LIKE ?"); args.push(`%,${tag},%`); }
       if (search) {
         where.push('(o.customer_name LIKE ? OR o.customer_phone LIKE ? OR o.invoice_no LIKE ? OR o.consignment_id LIKE ? OR o.tracking_code LIKE ?)');
@@ -873,11 +877,14 @@ export function createRepo(db, opts) {
       const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
           ${SHORT_SQL} AS short_stock,
           cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned,
-          CASE WHEN o.status IN ${DUP_IN} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count
+          CASE WHEN o.status IN ${DUP_IN} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count,
+          (SELECT MIN(created_at) FROM order_events WHERE order_id = o.id AND kind = 'courier' AND message LIKE 'Sent to Steadfast%') AS uploaded_at,
+          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
+          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label
         FROM orders o
         LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(status IN ${DUP_IN}) AS a
           FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
-        ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+        ${w} ORDER BY ${ORDER_SORTS[sort] || 'o.id DESC'} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const itemQ = q(`SELECT i.name, i.qty, i.price, p.sku, p.image_url FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id`);
       for (const r of rows) {
         r.items = itemQ.all(r.id);
@@ -1228,6 +1235,7 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    notUploadedCount() { return q(`SELECT COUNT(*) AS n FROM orders WHERE COALESCE(consignment_id,'') = '' AND status IN ('pending','confirmed')`).get().n; },
     /** Units sold per product (all orders except cancelled; returned units not counted) — for "best sellers" suggestions. */
     soldQtyByProduct() {
       return new Map(q(`SELECT i.product_id AS id, SUM(i.qty - i.returned_qty) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
@@ -1467,6 +1475,14 @@ const DUP_SQL = `(o.status IN ${DUP_IN} AND (SELECT COUNT(*) FROM orders x WHERE
 
 const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
   WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;
+
+/** Orders list sorting (column ▲▼ buttons). */
+export const ORDER_SORTS = {
+  date_asc: 'o.created_at ASC, o.id ASC', date_desc: 'o.created_at DESC, o.id DESC',
+  inv_asc: 'o.invoice_no ASC', inv_desc: 'o.invoice_no DESC',
+  up_asc: "COALESCE(o.consignment_id,'') = '' ASC, uploaded_at ASC, o.id ASC", up_desc: "COALESCE(o.consignment_id,'') = '' ASC, uploaded_at DESC, o.id DESC",
+  print_asc: 'o.printed_at IS NULL ASC, o.printed_at ASC, o.id ASC', print_desc: 'o.printed_at IS NULL ASC, o.printed_at DESC, o.id DESC',
+};
 
 export function shortageText(short) {
   return `not enough stock for ${short.map((x) => `${x.name} (have ${x.have}, need ${x.need})`).join(', ')}`;

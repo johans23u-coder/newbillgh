@@ -94,6 +94,7 @@ export function applyCourierStatus(repo, orderId, courierStatus, message, charge
   if (o?.return_received_at || o?.force_cancelled_at) return; // admin force-cancelled: courier can't reopen it
   const mapped = mapCourierStatus(courierStatus);
   // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
+  if (mapped === 'in_transit' && o.status === 'pending') return; // uploaded pending orders stay pending until delivered / returned / on hold
   if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });
 }
 
@@ -111,7 +112,7 @@ export async function sendOrder(repo, client, orderId, user = null) {
   if (short.length) throw new Error(`${o.invoice_no}: ${shortageText(short)}. Add stock before sending.`);
   const c = await client.createOrder(o);
   repo.setConsignment(orderId, { consignment_id: c.consignment_id, tracking_code: c.tracking_code, courier_status: c.status }, user);
-  repo.setStatus(orderId, 'shipped', { source: 'steadfast', user, force: pending });
+  if (!pending) repo.setStatus(orderId, 'shipped', { source: 'steadfast', user }); // a pending order stays pending after upload
   return c;
 }
 

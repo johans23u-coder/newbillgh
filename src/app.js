@@ -304,17 +304,17 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // ================================================================ orders
   on('GET', '/orders', (req, res) => {
     const sp = req.url_.searchParams;
-    const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '' };
+    const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '', up: ['uploaded', 'not_uploaded', 'printed', 'not_printed'].includes(sp.get('up')) ? sp.get('up') : '', sort: /^(date|inv|up|print)_(asc|desc)$/.test(sp.get('sort') || '') ? sp.get('sort') : '' };
     if (f.status === 'all') f.status = ''; // every status (no tab for it; used by links and searches)
     else if (f.status && f.status !== 'with_courier' && !STATUSES.includes(f.status)) {
       return redirect(res, `/orders${V.qs({ ...f, status: '' })}`, { type: 'error', text: `Unknown status filter "${f.status.slice(0, 40)}" — showing pending orders` });
     }
     // No "All" tab: the list opens on Pending. A search, tag, source, date or special filter still looks through every status.
-    else if (!f.status && !f.q && !f.cod && !f.tag && !f.source && !f.from && !f.to) f.status = 'pending';
+    else if (!f.status && !f.q && !f.cod && !f.tag && !f.source && !f.from && !f.to && !f.up) f.status = 'pending';
     const pageSize = 50;
     const pg = Math.max(1, Number(sp.get('page')) || 1);
     const r = repo.listOrders({ ...f, search: f.q, limit: pageSize, offset: (pg - 1) * pageSize });
-    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(),
+    page(req, res, 'Orders', V.ordersPage({ ...r, f, page: pg, pageSize, sources: repo.orderSources(), user: req.user, steadfastOn: courier.configured, dupCount: repo.duplicateCount(), notUploaded: repo.notUploadedCount(),
       statusTags: S().statusTags, allTags: repo.allTags(), panelUrl: S().panelUrl, smsReady: smsReady() }), { active: 'orders', wide: true });
   }, { perm: 'orders.list:view' });
 
