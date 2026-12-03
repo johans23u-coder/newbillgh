@@ -1259,6 +1259,8 @@ export function createRepo(db, opts) {
     packingProblem(o) {
       if (o.status === 'cancelled') return `${o.invoice_no} was cancelled — don't pack it`;
       if (!PACKABLE_STATUSES.includes(o.status)) return `${o.invoice_no} is already ${o.status.replace(/_/g, ' ')} — it has left the warehouse`;
+      const short = repo.packShortage(o);
+      if (short) return short;
       const noSku = repo.packingList(o).filter((l) => !l.sku);
       if (noSku.length) return `Can't scan-pack: ${noSku.map((l) => l.name).join(', ')} ${noSku.length > 1 ? 'have' : 'has'} no SKU. Add one on the Products page.`;
       return null;
@@ -1364,12 +1366,20 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    /** A pending order that would take stock on packing can't be packed while a product is out of stock. */
+    packShortage(o) {
+      if (o.status !== 'pending' || o.stock_held || o.packed_at) return null;
+      const short = shortages(o.id);
+      return short.length ? `${o.invoice_no} can’t be packed — out of stock: ${shortageText(short)}` : null;
+    },
     /** Quick pack: scan only the invoice or parcel ID → a pending order goes to Packed (products are not scanned). */
     quickPack(code, user = null) {
       const o = repo.findOrderByScan(code);
       if (!o) throw new UserError(`No order found for “${String(code || '').trim().slice(0, 40)}”`);
       if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status.replace(/_/g, ' ')} — only pending orders can be quick-packed`);
       if (o.packed_at) throw new UserError(`${o.invoice_no} is already packed${o.packed_by ? ` (by ${o.packed_by})` : ''}`);
+      const short = repo.packShortage(o);
+      if (short) throw new UserError(short);
       tx(db, () => {
         q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'quick', updated_at = datetime('now') WHERE id = ?").run(user?.name || null, o.id);
         takeOnPack(o.id, user);
@@ -1387,7 +1397,7 @@ export function createRepo(db, opts) {
       let packed = 0; const skipped = [];
       for (const o of repo.packablePending()) {
         if (except.has(o.id)) continue;
-        const why = skip(o.id);
+        const why = skip(o.id) || (repo.packShortage(q('SELECT * FROM orders WHERE id = ?').get(o.id)) ? 'out of stock' : null);
         if (why) { skipped.push(`${o.invoice_no}: ${why}`); continue; }
         tx(db, () => {
           q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'bulk', updated_at = datetime('now') WHERE id = ? AND packed_at IS NULL AND status = 'pending'").run(user?.name || null, o.id);
@@ -1501,7 +1511,7 @@ export function createRepo(db, opts) {
     },
     /** Pending orders packed before "packing takes stock" existed: take their stock now (runs at start, does nothing when none). */
     takeStockForPacked() {
-      const list = q("SELECT id FROM orders WHERE status = 'pending' AND packed_at IS NOT NULL AND stock_held = 0").all();
+      const list = q("SELECT id FROM orders WHERE status = 'pending' AND packed_at IS NOT NULL AND stock_held = 0").all().filter((o) => !shortages(o.id).length); // out of stock ones are left as they are
       for (const o of list) tx(db, () => takeOnPack(o.id, { name: 'system' }));
       return list.length;
     },

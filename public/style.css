@@ -1302,3 +1302,10 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .keep-list li button { margin-left: auto; }
 .tab-count { display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 99px; font-size: .72rem; font-weight: 800; line-height: 18px; text-align: center; color: #fff; background: var(--danger, #c62828); vertical-align: 1px; animation: tc-pop .4s cubic-bezier(.3,1.6,.5,1) both; }
 @keyframes tc-pop { from { transform: scale(.4); opacity: 0; } }
+
+/* products list: click-to-edit price / cost / stock (admin) */
+button.ie { background: none; border: 1px dashed transparent; border-radius: 6px; padding: 2px 6px; font: inherit; color: inherit; cursor: text; }
+button.ie:hover, button.ie:focus-visible { border-color: var(--brand); background: var(--brand-soft); }
+button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: background .3s; }
+.ie-in { width: 90px; padding: 4px 6px; border: 1.5px solid var(--brand); border-radius: 6px; font: inherit; text-align: right; }
+.ie-in.saving { opacity: .6; } .ie-in.saved { border-color: #2e7d32; background: #eef8ef; } .ie-in.bad { border-color: #c62828; background: #fdecea; }

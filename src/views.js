@@ -711,14 +711,17 @@ export function productsPage({ products, edit, error, categories, search, sort =
     <form method="post" action="/products/${p.id}/delete"><button class="mi danger" data-confirm="Delete “${esc(p.name)}”? It disappears from products and new orders. Its orders, stock history, lots and purchases are kept, and you can restore it later.">🗑 Delete product</button></form>` : ''}
     ${editable && p.deleted_at ? `<hr><form method="post" action="/products/${p.id}/restore"><button class="mi">↺ Restore product</button></form>` : ''}
   </div></details>`;
+  // admin: click price / cost / stock, type, and it saves by itself
+  const inlineOk = can(user, 'admin');
+  const ie = (p, field, html) => (inlineOk && !p.deleted_at ? `<button type="button" class="ie" data-ie="${field}" data-id="${p.id}" data-v="${p[field] ?? 0}" title="Click to change ${field}">${html}</button>` : html);
   const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${!p.active && !p.deleted_at ? 'row-inactive' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
     <div class="pinfo"><b class="pname">${editable && !p.deleted_at ? `<a href="${link({ edit: p.id, page: page > 1 ? page : '' })}">${markSizes(p.name, esc, sizeColor.get(p.id))}</a>` : markSizes(p.name, esc, sizeColor.get(p.id))}</b>
     <span class="pmeta">${p.sku ? `<code>${esc(p.sku)}</code>` : '<span class="muted">no SKU</span>'}${p.category ? ` · ${esc(p.category)}` : ''}
     ${!p.checked_at && !p.deleted_at ? ' · <span class="pill new">New</span>' : ''}${p.deleted_at ? ` · <span class="pill del">Deleted ${esc(String(p.deleted_at).slice(0, 10))}${p.deleted_by ? ` by ${esc(p.deleted_by)}` : ''}</span>` : p.active ? '' : ' · <span class="pill inactive">Inactive</span>'}</span></div></div></td>
-  <td class="r"><b>${tk(p.price)}</b></td>
-  ${showCost ? `<td class="r">${p.cost ? tk(p.cost) : '<span class="muted">—</span>'}</td><td class="r">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
-  <td class="r"><span class="stock-pill ${stockCls(p)}">${p.stock}</span></td>
+  <td class="r">${ie(p, 'price', `<b>${tk(p.price)}</b>`)}</td>
+  ${showCost ? `<td class="r">${ie(p, 'cost', p.cost ? tk(p.cost) : '<span class="muted">—</span>')}</td><td class="r c-margin">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
+  <td class="r">${ie(p, 'stock', `<span class="stock-pill ${stockCls(p)}">${p.stock}</span>`)}</td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
   <td class="r nowrap">${editable && !p.deleted_at && !p.checked_at ? `<form method="post" action="/products/${p.id}/checked" class="inline"><button class="chk-btn" title="Price and details checked — remove from New added">✓ Checked</button></form> ` : ''}${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);

@@ -510,6 +510,35 @@ describe('main app', () => {
     assert.equal(app.repo.receiveReturn(id2, { [it.id]: 1 }), 'returned', 'all back → Returned');
   });
 
+  test('out of stock can’t be packed; admin edits price / cost / stock inline', async () => {
+    const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Short Gel', sku: '7712', price: 500, cost: 300, stock: 1, active: 1 }));
+    const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Short Pack', customer_phone: '01766666611', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 2]])));
+    const inv = app.repo.getOrder(id).invoice_no;
+    let r = await admin.postJson('/packing/quick', { code: inv });
+    assert.equal(r.status, 422); assert.match((await r.json()).error, /can’t be packed — out of stock/);
+    r = await admin.postJson(`/packing/${id}`, { scans: ['7712', '7712'] });
+    assert.equal(r.status, 422);
+    assert.equal((await (await admin.get(`/packing/lookup?code=${inv}`)).json()).error?.includes('out of stock') ?? true, true);
+    assert.equal(app.repo.getOrder(id).packed_at, null);
+    // inline: staff refused, admin saves
+    await admin.post('/users', { name: 'Inv Staff', username: 'invstaff', password: 'invstaffpass1', role: 'staff' });
+    const st = browser(app.base); await st.login('invstaff', 'invstaffpass1');
+    assert.equal((await st.postJson(`/products/${p.id}/inline`, { field: 'price', value: 450 })).status, 403);
+    let d = await (await admin.postJson(`/products/${p.id}/inline`, { field: 'price', value: 450 })).json();
+    assert.equal(d.price, 450);
+    d = await (await admin.postJson(`/products/${p.id}/inline`, { field: 'cost', value: 350 })).json();
+    assert.equal(d.cost, 350); assert.equal(d.margin, 22);
+    d = await (await admin.postJson(`/products/${p.id}/inline`, { field: 'stock', value: 5 })).json();
+    assert.equal(d.stock, 5);
+    assert.ok(app.ctx.db.prepare("SELECT 1 FROM stock_moves WHERE product_id = ? AND delta = 4 AND reason = 'Stock count corrected'").get(p.id), 'stock change goes through the ledger');
+    assert.equal((await admin.postJson(`/products/${p.id}/inline`, { field: 'stock', value: -1 })).status, 422);
+    assert.match(await admin.text('/products?q=Short+Gel'), /class="ie" data-ie="price"/);
+    // now in stock → can be packed
+    r = await admin.postJson('/packing/quick', { code: inv });
+    assert.equal(r.status, 200);
+    app.repo.forceCancel(id, { reason: 'test cleanup' });
+  });
+
   test('orders search finds orders by product; Pending is one page', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Zebra Snail Mucin', sku: 'ZSM-77', price: 300, cost: 200, stock: 10, active: 1 }));
     const id = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Prod Search', customer_phone: '01766666661', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
