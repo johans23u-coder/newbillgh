@@ -1052,3 +1052,4 @@ main { transition: opacity .2s ease; } body.leaving main { opacity: .55; }
 .ip-log { margin-top: 4px; font-size: .82rem; } .ip-log summary { cursor: pointer; color: var(--muted); } .ip-log ul { margin: 6px 0 0; padding-left: 16px; } .ip-log li { margin: 2px 0; }
 .ip-red { background: #fbd5d0; color: #8c241a; } .ip-bad { color: #a61f1f; font-weight: 600; }
 .ao-table td { vertical-align: top; } tr.tot td { border-top: 2px solid var(--line); }
+tr.ao-rep td { opacity: .55; } .ao-rep-note { color: #8a5a00; white-space: nowrap; }
