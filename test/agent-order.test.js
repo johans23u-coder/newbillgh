@@ -62,6 +62,10 @@ describe('agent orders saved from the price list, advance verification, totals, 
     assert.match(admin.flash().text, /Advance ৳200 from 01811111111 .* marked verified/);
     h = await admin.text('/inventory/agent?av=1');
     assert.match(h, /No advance payments waiting/);
+    // verified advances leave the manager page and go to their own page
+    assert.ok(!(await admin.text('/inventory/agent')).includes('✓ Verified</span>'));
+    const v = await admin.text('/inventory/agent/advances');
+    assert.match(v, /Verified advances/); assert.match(v, /<b>৳200<\/b><\/td><td><code>01811111111<\/code>/);
     // a verified advance can't be changed from the phone
     await send({ key: 'obtestkey001', items: [{ id: P, qty: 3 }], cust: 'x', zone: 'inside', dc: 60, advance: 999, advance_no: 'other' });
     assert.equal(app.ctx.db.prepare('SELECT advance FROM agent_orders').get().advance, 200);
@@ -75,6 +79,9 @@ describe('agent orders saved from the price list, advance verification, totals, 
     // 4 orders made; Karim twice → only his last (৳1,460) counts: ৳2,160 + ৳760 + ৳1,460 = ৳4,380
     assert.match(h, /<b>Rumi<\/b><\/a><\/td><td class="r">3<\/td><td class="r"><b>৳4,380<\/b><\/td><td class="r">৳200<\/td><td class="r">1<\/td>/);
     assert.match(h, /not counted · replaced by #\d+/);
+    // more than 48 hours apart = two separate customers' orders, both count
+    app.ctx.db.prepare("UPDATE agent_orders SET created_at = datetime(created_at, '-3 days') WHERE client_key = 'obtestkey003'").run();
+    assert.match(await admin.text('/inventory/agent?ap=week'), /<b>Rumi<\/b><\/a><\/td><td class="r">4<\/td>/);
   });
 
   test('agent logins from more than one IP are shown in red', async () => {

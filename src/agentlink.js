@@ -272,12 +272,12 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const pName = { day: 'Today', week: 'Last 7 days', month: 'This month' };
     const ordersCard = !isAdmin ? '' : `<section class="card" id="agent-orders">
   <div class="row"><h2>🧾 Orders made by agents <small class="muted">admin only · ${esc(AO.from)}${AO.from !== AO.to ? ` – ${esc(AO.to)}` : ''}</small></h2>
-  <nav class="fchips">${['day', 'week', 'month'].map((k) => `<a href="${aLink({ ap: k === 'day' ? '' : k, av: '' })}" class="fchip ${period === k && !verifyOnly ? 'on' : ''}">${pName[k]}</a>`).join('')}<a href="${aLink({ av: '1' })}" class="fchip ${verifyOnly ? 'on' : ''}">💵 Advance to verify <span>${AO.pending.n}</span></a></nav></div>
+  <nav class="fchips">${['day', 'week', 'month'].map((k) => `<a href="${aLink({ ap: k === 'day' ? '' : k, av: '' })}" class="fchip ${period === k && !verifyOnly ? 'on' : ''}">${pName[k]}</a>`).join('')}<a href="${aLink({ av: '1' })}" class="fchip ${verifyOnly ? 'on' : ''}">💵 Advance to verify <span>${AO.pending.n}</span></a><a href="/inventory/agent/advances" class="fchip">✓ Verified advances <span>${AO.verifiedN}</span></a></nav></div>
   ${AO.pending.n ? `<p class="warn">💵 <b>${AO.pending.n}</b> advance payment${AO.pending.n === 1 ? '' : 's'} (${tk(AO.pending.amt)}) waiting to be verified.</p>` : ''}
   ${!verifyOnly ? (AO.people.length ? `<div class="scroll10"><table><thead><tr><th>Agent</th><th class="r">Orders</th><th class="r">Total amount</th><th class="r">Advance</th><th class="r" title="Same customer number made again — only the last order counts">Repeat numbers</th><th class="r">To verify</th></tr></thead><tbody>
   ${AO.people.map((r) => `<tr class="${r.who === aWho ? 'on' : ''}"><td><a href="${aLink({ aw: r.who === aWho ? '' : r.who })}"><b>${esc(r.who)}</b></a></td><td class="r">${r.n}</td><td class="r"><b>${tk(r.total)}</b></td><td class="r">${tk(r.advance)}</td><td class="r">${r.repeats || '·'}</td><td class="r">${r.to_verify || '·'}</td></tr>`).join('')}
   <tr class="tot"><td><b>All agents</b></td><td class="r">${AO.people.reduce((t, r) => t + r.n, 0)}</td><td class="r"><b>${tk(AO.people.reduce((t, r) => t + r.total, 0))}</b></td><td class="r">${tk(AO.people.reduce((t, r) => t + r.advance, 0))}</td><td class="r">${AO.people.reduce((t, r) => t + r.repeats, 0) || '·'}</td><td class="r">${AO.people.reduce((t, r) => t + r.to_verify, 0) || '·'}</td></tr></tbody></table></div>
-  <p class="muted small">If the same customer number was made more than once in this period, only the last order is counted.</p>`
+  <p class="muted small">If the same customer number is made again within 48 hours, only the last order is counted. Verified advances move to <a href="/inventory/agent/advances">Verified advances</a>.</p>`
     : `<p class="muted">No orders made on the price list ${pName[period].toLowerCase()}.</p>`) : ''}
   ${AO.list.length ? `<h3 class="mt">${verifyOnly ? 'Advance payments to verify' : aWho ? `Orders by ${esc(aWho)}` : 'Orders'}</h3><div class="table-wrap scroll10"><table class="ao-table"><thead><tr><th>#</th><th>Time</th><th>Agent</th><th>Customer</th><th>Products</th><th class="r">Total</th><th>Advance</th></tr></thead><tbody>
   ${AO.list.map((o) => { const its = JSON.parse(o.items || '[]'); return `<tr class="${o.replaced_by ? 'ao-rep' : ''}"><td>${o.id}${o.replaced_by ? `<br><small class="ao-rep-note" title="Same customer number made again">not counted · replaced by #${o.replaced_by}</small>` : ''}</td><td><small>${esc(when(o.created_at))}</small></td><td>${esc(o.who)}</td><td>${o.phone ? `<code>${esc(o.phone)}</code><br>` : ''}<small class="muted">${esc(String(o.customer || '').replace(/(?:\+?88)?0\s*1[3-9](?:[\s-]*\d){8}/, '').replace(/\s+/g, ' ').trim().slice(0, 90))}</small></td>
@@ -427,6 +427,34 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     q('UPDATE agent_orders SET advance_verified_at = ?, advance_verified_by = ? WHERE id = ?').run(undo ? null : new Date().toISOString().replace('T', ' ').slice(0, 19), undo ? null : req.user.name, id);
     redirect(res, to, { type: 'ok', text: undo ? `Advance of order #${id} marked not verified` : `Advance ${tk(o.advance)} from ${o.advance_no || '—'} (order #${id}, ${o.who}) marked verified` });
   }, { perm: 'admin' });
+  // ✓ Verified advances: their own page (they leave the manager page once verified)
+  on('GET', '/inventory/agent/advances', (req, res) => {
+    const sp = req.url_.searchParams;
+    const offH = Number(String(ctx.tz).match(/-?\d+/)?.[0] || 0);
+    const local = `${offH >= 0 ? '+' : ''}${offH} hours`;
+    const today = new Date(Date.now() + offH * 3600e3).toISOString().slice(0, 10);
+    const ok = (d) => /^\d{4}-\d\d-\d\d$/.test(d || '');
+    const from = ok(sp.get('from')) ? sp.get('from') : `${today.slice(0, 8)}01`; const to = ok(sp.get('to')) ? sp.get('to') : today;
+    const who = (sp.get('who') || '').slice(0, 80); const qs = (sp.get('q') || '').trim().slice(0, 60);
+    const rows = q(`SELECT * FROM agent_orders WHERE advance > 0 AND advance_verified_at IS NOT NULL AND date(advance_verified_at, '${local}') BETWEEN ? AND ? ${who ? 'AND who = ?' : ''} ${qs ? 'AND (phone LIKE ? OR advance_no LIKE ? OR customer LIKE ?)' : ''} ORDER BY advance_verified_at DESC, id DESC LIMIT 500`)
+      .all(from, to, ...(who ? [who] : []), ...(qs ? [`%${qs}%`, `%${qs}%`, `%${qs}%`] : []));
+    const people = [...new Set(q('SELECT DISTINCT who FROM agent_orders WHERE advance_verified_at IS NOT NULL ORDER BY who').all().map((r) => r.who))];
+    const when = (t) => (t ? new Date(Date.parse(`${String(t).replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '');
+    const byWho = new Map(); for (const r of rows) byWho.set(r.who, (byWho.get(r.who) || 0) + r.advance);
+    const body = `${inventoryTabs('agent')}
+<div class="row"><h2>✓ Verified advances <small class="muted">${rows.length} · ${tk(rows.reduce((t, r) => t + r.advance, 0))}</small></h2><a href="/inventory/agent#agent-orders" class="btn ghost sm">← Agent prices</a></div>
+<form method="get" class="filters"><label>From <input type="date" name="from" value="${esc(from)}"></label><label>To <input type="date" name="to" value="${esc(to)}"></label>
+<select name="who" data-autosubmit><option value="">All agents</option>${people.map((p2) => `<option ${p2 === who ? 'selected' : ''}>${esc(p2)}</option>`).join('')}</select>
+<input type="search" name="q" value="${esc(qs)}" placeholder="Customer number, advance number…"><button class="btn ghost sm">Filter</button></form>
+${byWho.size > 1 ? `<p class="muted">${[...byWho].map(([k, v]) => `${esc(k)} ${tk(v)}`).join(' · ')}</p>` : ''}
+<section class="card flush">${rows.length ? `<div class="table-wrap"><table class="ao-table"><thead><tr><th>#</th><th>Verified</th><th>Agent</th><th>Customer</th><th class="r">Order total</th><th class="r">Advance</th><th>Advance number</th><th></th></tr></thead><tbody>
+${rows.map((o) => `<tr><td>${o.id}<br><small class="muted">${esc(when(o.created_at))}</small></td><td><small>${esc(when(o.advance_verified_at))}</small><br><small class="muted">by ${esc(o.advance_verified_by || '')}</small></td><td>${esc(o.who)}</td>
+  <td>${o.phone ? `<code>${esc(o.phone)}</code>` : '—'}</td><td class="r">${tk(o.total)}</td><td class="r"><b>${tk(o.advance)}</b></td><td><code>${esc(o.advance_no || '—')}</code></td>
+  <td><form method="post" action="/inventory/agent/orders/${o.id}/verify" class="inline"><input type="hidden" name="undo" value="1"><button class="link small" data-confirm="Move this advance back to Advance to verify?">Undo</button></form></td></tr>`).join('')}</tbody></table></div>`
+  : '<p class="muted pad">No verified advances in this period.</p>'}</section>`;
+    page(req, res, 'Verified advances', body, { active: 'products' });
+  }, { perm: 'admin' });
+
   /** Totals per agent for a period, and the orders themselves (admin). */
   const agentOrders = (period, who, onlyUnverified) => {
     const offH = Number(String(ctx.tz).match(/-?\d+/)?.[0] || 0);
@@ -434,14 +462,15 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     const today = new Date(Date.now() + offH * 3600e3).toISOString().slice(0, 10);
     const from = period === 'week' ? new Date(Date.parse(`${today}T00:00:00Z`) - 6 * 864e5).toISOString().slice(0, 10) : period === 'month' ? `${today.slice(0, 8)}01` : today;
     const w = `date(created_at, '${local}') BETWEEN ? AND ?`;
-    // the same customer number made more than once in the period: only the last order counts
-    const later = `SELECT b.id FROM agent_orders b WHERE b.phone = a.phone AND b.id > a.id AND date(b.created_at, '${local}') BETWEEN ? AND ? ORDER BY b.id DESC LIMIT 1`;
+    // the same customer number made again within 48 hours: only the last order counts
+    const later = `SELECT b.id FROM agent_orders b WHERE b.phone = a.phone AND b.id > a.id AND b.created_at <= datetime(a.created_at, '+48 hours') ORDER BY b.id DESC LIMIT 1`;
     const people = q(`SELECT a.who, SUM(CASE WHEN r IS NULL THEN 1 ELSE 0 END) AS n, SUM(CASE WHEN r IS NULL THEN a.total ELSE 0 END) AS total, SUM(CASE WHEN r IS NULL THEN a.advance ELSE 0 END) AS advance,
       SUM(CASE WHEN r IS NOT NULL THEN 1 ELSE 0 END) AS repeats, SUM(CASE WHEN a.advance > 0 AND a.advance_verified_at IS NULL THEN 1 ELSE 0 END) AS to_verify
-      FROM (SELECT a.*, CASE WHEN a.phone IS NULL THEN NULL ELSE (${later}) END AS r FROM agent_orders a WHERE ${w.replace('created_at', 'a.created_at')}) a GROUP BY a.who ORDER BY total DESC`).all(from, today, from, today);
-    const list = q(`SELECT a.*, CASE WHEN a.phone IS NULL THEN NULL ELSE (${later}) END AS replaced_by FROM agent_orders a WHERE ${onlyUnverified ? 'a.advance > 0 AND a.advance_verified_at IS NULL' : w.replace('created_at', 'a.created_at')} ${who ? 'AND a.who = ?' : ''} ORDER BY a.id DESC LIMIT 200`).all(from, today, ...(onlyUnverified ? [] : [from, today]), ...(who ? [who] : []));
+      FROM (SELECT a.*, CASE WHEN a.phone IS NULL THEN NULL ELSE (${later}) END AS r FROM agent_orders a WHERE ${w.replace('created_at', 'a.created_at')}) a GROUP BY a.who ORDER BY total DESC`).all(from, today);
+    const list = q(`SELECT a.*, CASE WHEN a.phone IS NULL THEN NULL ELSE (${later}) END AS replaced_by FROM agent_orders a WHERE a.advance_verified_at IS NULL AND ${onlyUnverified ? 'a.advance > 0' : w.replace('created_at', 'a.created_at')} ${who ? 'AND a.who = ?' : ''} ORDER BY a.id DESC LIMIT 200`).all(...(onlyUnverified ? [] : [from, today]), ...(who ? [who] : []));
+    const verifiedN = q('SELECT COUNT(*) AS n FROM agent_orders WHERE advance > 0 AND advance_verified_at IS NOT NULL').get().n;
     const pending = q('SELECT COUNT(*) AS n, COALESCE(SUM(advance), 0) AS amt FROM agent_orders WHERE advance > 0 AND advance_verified_at IS NULL').get();
-    return { from, to: today, people, list, pending };
+    return { from, to: today, people, list, pending, verifiedN };
   };
 
   on('POST', '/prices/news/:id/seen', (req, res, { id }) => {
