@@ -199,20 +199,26 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
   const post = (action, label, extra = '', cls = '', confirm = '') =>
     `<form method="post" action="/orders/${o.id}/${action}">${extra}<button class="mi ${cls}" ${confirm ? `data-confirm="${esc(confirm)}"` : ''}>${label}</button></form>`;
   const st = (status, label, cls = '', confirm = '') => post('status', label, `<input type="hidden" name="status" value="${status}">`, cls, confirm);
+  // status moves go through the bulk endpoint: when this order is ticked with others, the move applies to all ticked orders
+  const mv = (action, label, cls = '', confirm = '') => `<form method="post" action="/orders/bulk" data-multi><input type="hidden" name="action" value="${action}"><input type="hidden" value="${o.id}" name="order_id"><button class="mi ${cls}" ${confirm ? `data-confirm="${esc(confirm)}"` : ''}>${label}</button></form>`;
+  const canMove = can(user, 'orders.status:edit');
   const items = [
     `<a class="mi" href="/orders/${o.id}">📄 Order details</a>`,
-    open ? `<a class="mi" href="/orders/${o.id}/edit">✎ Edit</a>` : '',
+    open || o.status === 'pending' ? `<a class="mi" href="/orders/${o.id}/edit">✎ Edit</a>` : '',
     `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=invoice" target="_blank">🖨 Print invoice</a>`,
     `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=label" target="_blank">🏷 Print label</a>`,
     ['confirmed', 'shipped'].includes(o.status) ? `<a class="mi" href="/packing?invoice=${encodeURIComponent(o.invoice_no)}">📦 Pack</a>` : '',
     '<hr>',
-    o.status === 'pending' ? (o.short_stock ? '<span class="mi disabled" title="Not enough stock">✓ Confirm (no stock)</span>' : st('confirmed', '✓ Confirm')) : '',
+    o.status === 'pending' && canMove ? (o.short_stock ? '<span class="mi disabled" title="Not enough stock">✓ Confirm (no stock)</span>' : mv('confirm', '✓ Confirm')) : '',
+    ['pending', 'confirmed'].includes(o.status) && canMove ? mv('ship', o.packed_at ? '🚚 Mark shipped' : '🚚 Mark shipped <small>(not scanned)</small>') : '',
+    o.status === 'pending' && o.packed_at && canMove ? mv('unpack', '↩ Packed → Pending') : '',
+    ['shipped', 'in_transit', 'on_hold'].includes(o.status) && canMove ? mv('to_pending', '↩ Shipped → Pending', '', 'Move back to pending? Stock goes back.') : '',
     open && o.status === 'confirmed' && steadfastOn && can(user, 'courier') ? post('send', '🚚 Send to Steadfast') : '',
-    o.status === 'confirmed' && !o.consignment_id ? st('pending', '↩ Send to pending') : '',
+    o.status === 'confirmed' && canMove ? mv('to_pending', '↩ Send to pending') : '',
     o.status === 'pending_return' ? `<a class="mi" href="/orders/${o.id}/return">↩ Receive return</a>` : '',
     smsReady ? post('sms', '💬 Send order SMS') : '',
     `<a class="mi" href="/orders/new?copy=${o.id}">⧉ Duplicate</a>`,
-    open ? '<hr>' + st('cancelled', '✕ Cancel', 'danger', 'Cancel this order? Stock goes back.') : '',
+    open && canMove ? '<hr>' + mv('cancel', '✕ Cancel', 'danger', 'Cancel? Stock goes back.') : '',
     can(user, 'admin') && o.status !== 'cancelled' ? `${open ? '' : '<hr>'}<a class="mi danger" href="/orders/${o.id}#force-cancel">⛔ Force cancel (admin)</a>` : '',
   ].filter(Boolean).join('');
   return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><div class="menu">${items}</div></details>`;
@@ -263,11 +269,11 @@ function orderRow(o, ctx) {
     <div class="cl"><span class="ic">📞</span><a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a>
       <span class="rate ${rateCls}" title="${rate === null ? 'No finished orders yet' : `${o.cust_delivered} delivered, ${o.cust_returned} returned`}">${rate === null ? 'new' : `${rate}%`}</span>
       <button type="button" class="copy-btn" data-copy-text="${esc(o.customer_phone)}" title="Copy phone" aria-label="Copy phone">⧉</button>
-      <a class="wa" href="https://wa.me/88${esc(o.customer_phone)}" target="_blank" rel="noopener" title="WhatsApp" aria-label="WhatsApp">🟢</a></div>
+</div>
     <div class="cl addr"><span class="ic">📍</span><span title="${esc(o.customer_address)}">${esc(o.customer_address)}</span></div>
   </td>
   <td class="c-note">${o.internal_note ? `<div class="nt" title="Internal note">${esc(o.internal_note)}</div>` : ''}${o.note ? `<div class="nt courier" title="Note for courier">🚚 ${esc(o.note)}</div>` : ''}${!o.internal_note && !o.note ? '<span class="muted">—</span>' : ''}</td>
-  <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? ' <span class="badge packed">📦 packed</span>' : ''}</div>
+  <td class="c-prod"><div class="st-dot s-${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}${o.short_stock && o.status === 'pending' ? ' <span class="badge stock-short">⚠ stock</span>' : ''}${o.packed_at ? ' <span class="badge packed">📦 packed</span>' : ''}${o.ship_unscanned && o.status !== 'pending' ? ' <span class="badge unscanned" title="Marked shipped without the packing scan">⚠ not scanned</span>' : ''}</div>
     ${prebookBox(o)}
     ${o.items.map((i) => `<div class="pi">${i.image_url ? `<img src="${esc(i.image_url)}" alt="" loading="lazy">` : `<span class="ph">${initials(i.name)}</span>`}<div><div class="pn" title="${esc(i.name)}">${esc(i.name)}</div><small class="muted">${i.sku ? `${esc(i.sku)} · ` : ''}Qty: ${i.qty}</small></div></div>`).join('')}</td>
   <td class="c-tags">${tagCell(o, ctx)}</td>
@@ -306,7 +312,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   <a href="/orders${qs({ cod: 'duplicate' })}" class="tab-dup ${f.cod === 'duplicate' ? 'on' : ''}">Duplicates${dupCount ? ` <span class="dup-count">${dupCount}</span>` : ''}</a>
   ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}
   <a href="/orders${qs({ ...f, status: 'prebook', cod: '', page: '' })}" class="${f.status === 'prebook' && !f.cod ? 'on' : ''}">Pre book${prebookCount ? ` <span class="pb-count">${prebookCount}</span>` : ''}</a></nav>
-<form class="filters" method="get">
+<form class="filters" method="get" data-auto>
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
   ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
@@ -323,7 +329,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   <span class="muted" data-selected-count>0 selected</span>
   <select name="action" required>
     <option value="">Bulk action…</option>
-    ${can(user, 'orders.status:edit') ? `<option value="confirm">Mark confirmed</option><option value="ship" ${f.status === 'packed' ? 'selected' : ''}>Mark shipped (packed orders)</option>` : ''}
+    ${can(user, 'orders.status:edit') ? `<option value="confirm">Mark confirmed</option><option value="ship" ${f.status === 'packed' ? 'selected' : ''}>Mark shipped</option><option value="to_pending">Back to pending</option>` : ''}
     ${steadfastOn && can(user, 'courier.page:edit') ? '<option value="send">Send to Steadfast</option>' : ''}
     ${can(user, 'orders.print:view') ? `<option value="print_invoices">Print invoices</option>
     <option value="print_labels">Print shipping labels</option>

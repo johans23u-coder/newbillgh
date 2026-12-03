@@ -690,11 +690,38 @@ describe('main app', () => {
     applyCourierStatus(app.repo, b, 'in_review');
     assert.equal(app.repo.getOrder(b).status, 'in_transit');
     assert.ok(ids('with_courier').includes(b));
-    // an unpacked pending order can't be bulk-shipped
+    // an order not scanned at packing can be shipped by hand → ⚠ not scanned
     const c = await mk('01766666683');
     const g = new URLSearchParams({ action: 'ship' }); g.append('order_id', c);
     await admin.post('/orders/bulk', g);
-    assert.equal(app.repo.getOrder(c).status, 'pending');
+    assert.equal(app.repo.getOrder(c).status, 'shipped');
+    assert.equal(app.repo.getOrder(c).ship_unscanned, 1);
+    assert.match(await (await admin.get('/orders?status=with_courier')).text(), /⚠ not scanned/);
+    // reverse: shipped → pending (stock back), packed → pending
+    const s0 = app.repo.getProduct(p.id).stock;
+    const h = new URLSearchParams({ action: 'to_pending' }); h.append('order_id', c); h.append('order_id', a);
+    await admin.post('/orders/bulk', h);
+    assert.equal(app.repo.getOrder(c).status, 'pending'); assert.equal(app.repo.getOrder(a).status, 'pending');
+    assert.equal(app.repo.getOrder(c).ship_unscanned, null);
+    assert.equal(app.repo.getProduct(p.id).stock, s0 + 4, 'stock back for both');
+    const d = await mk('01766666684');
+    assert.equal((await packIt(d)).status, 200);
+    const u = new URLSearchParams({ action: 'unpack' }); u.append('order_id', d);
+    await admin.post('/orders/bulk', u);
+    assert.equal(app.repo.getOrder(d).packed_at, null);
+    assert.ok(app.repo.listOrders({ status: 'pending', limit: 500 }).rows.some((r) => r.id === d), 'back in Pending');
+    // pending orders can be edited even after upload; the row menu has the moves; no WhatsApp button
+    app.repo.setConsignment(d, { consignment_id: 'ED-1', tracking_code: 'T', courier_status: 'in_review' });
+    const list = await (await admin.get('/orders?status=pending')).text();
+    assert.match(list, new RegExp(`href="/orders/${d}/edit"`));
+    assert.match(list, /Mark shipped <small>\(not scanned\)<\/small>/);
+    assert.doesNotMatch(list, /class="wa"/);
+    assert.match(list, /<form class="filters" method="get" data-auto>/);
+    const od = app.repo.getOrder(d);
+    await admin.post(`/orders/${d}/edit`, new URLSearchParams([['customer_name', 'Edited Name'], ['customer_phone', od.customer_phone], ['customer_address', od.customer_address], ['delivery_charge', String(od.delivery_charge)], ['product_id', String(p.id)], ['qty', '2']]));
+    assert.equal(app.repo.getOrder(d).customer_name, 'Edited Name');
+    assert.match(admin.flash().text, /already uploaded to Steadfast/);
+    app.repo.forceCancel(d, { reason: 'test cleanup' });
     for (const id of [a, b, c]) app.repo.forceCancel(id, { reason: 'test cleanup' });
   });
 

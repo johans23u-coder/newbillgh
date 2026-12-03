@@ -373,24 +373,78 @@ function pickBatch({ title, sub = '', options }) {
   if (phone?.value) { lookup(); riskCheck(); }
 })();
 
-// ---------- bulk selection bar ----------
+// ---------- bulk selection bar (selection is remembered while you filter, search, change tab or clear filters) ----------
 (() => {
   const bar = document.querySelector('[data-bulk]');
   if (!bar) return;
+  const KEY = 'orderSel';
+  const boxes = () => $$('input[type="checkbox"][name="order_id"]');
+  let sel;
+  try { sel = new Set(JSON.parse(sessionStorage.getItem(KEY) || '[]')); } catch { sel = new Set(); }
+  const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify([...sel])); } catch { /* storage unavailable */ } };
+  boxes().forEach((c) => { if (sel.has(c.value)) c.checked = true; });
   const count = $('[data-selected-count]', bar);
+  let clearBtn = null;
   const update = () => {
-    const n = $$('input[name="order_id"]:checked').length;
-    count.textContent = `${n} selected`;
+    boxes().forEach((c) => (c.checked ? sel.add(c.value) : sel.delete(c.value)));
+    save();
+    const n = sel.size;
+    const here = boxes().filter((c) => c.checked).length;
+    count.textContent = `${n} selected${n > here ? ` (${n - here} not shown here)` : ''}`;
     bar.classList.toggle('active', n > 0);
+    if (!clearBtn) {
+      clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'linkbtn sel-clear'; clearBtn.textContent = 'Clear selection';
+      clearBtn.addEventListener('click', () => { sel.clear(); boxes().forEach((c) => (c.checked = false)); const all = $('[data-check-all="order_id"]'); if (all) all.checked = false; save(); update(); });
+      count.after(clearBtn);
+    }
+    clearBtn.hidden = n === 0;
   };
   document.addEventListener('change', (e) => { if (e.target.name === 'order_id' || e.target.dataset.checkAll) update(); });
+  // also send ticked orders that aren't on this page
+  const addHidden = (form) => {
+    const here = new Set(boxes().filter((c) => c.checked).map((c) => c.value));
+    form.querySelectorAll('input[data-extra-sel]').forEach((i) => i.remove());
+    for (const id of sel) if (!here.has(id)) { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'order_id'; i.value = id; i.dataset.extraSel = '1'; form.append(i); }
+  };
   bar.addEventListener('submit', (e) => {
     const action = bar.elements.action.value;
-    if (action === 'cancel' && !confirm('Cancel the selected orders? Their stock goes back.')) e.preventDefault();
-    if (action === 'send' && !confirm('Send the selected orders to Steadfast now?')) e.preventDefault();
+    if (action === 'cancel' && !confirm('Cancel the selected orders? Their stock goes back.')) { e.preventDefault(); return; }
+    if (action === 'send' && !confirm('Send the selected orders to Steadfast now?')) { e.preventDefault(); return; }
+    if (action === 'to_pending' && !confirm('Move the selected orders back to pending?')) { e.preventDefault(); return; }
     if (action.startsWith('print')) bar.target = '_blank'; else bar.removeAttribute('target');
+    addHidden(bar);
+    if (!action.startsWith('print')) { sel.clear(); save(); }
   });
+  // ⋮ menu status moves: if this order is ticked together with others, apply the move to every ticked order
+  document.addEventListener('submit', (e) => {
+    const f = e.target.closest?.('form[data-multi]');
+    if (!f) return;
+    const id = f.querySelector('input[name="order_id"]').value;
+    const btn = f.querySelector('button');
+    const label = btn.textContent.trim();
+    if (sel.has(id) && sel.size > 1) {
+      if (!confirm(`${label} — all ${sel.size} selected orders?`)) { e.preventDefault(); return; }
+      f.querySelectorAll('input[data-extra-sel]').forEach((i) => i.remove());
+      for (const x of sel) if (x !== id) { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'order_id'; i.value = x; i.dataset.extraSel = '1'; f.append(i); }
+      sel.clear(); save();
+      btn.removeAttribute('data-confirm'); // already asked
+    }
+  }, true);
+  window.orderSelection = () => [...sel];
   update();
+})();
+
+// ---------- orders filters apply by themselves (no need to click Filter) ----------
+(() => {
+  const f = document.querySelector('form.filters[data-auto]');
+  if (!f) return;
+  const go = () => { try { sessionStorage.setItem('ordersFocus', document.activeElement?.name || ''); } catch { /* ignore */ } f.requestSubmit ? f.requestSubmit() : f.submit(); };
+  f.addEventListener('change', (e) => { if (e.target.matches('select, input[type="date"]')) go(); });
+  let t = null;
+  f.addEventListener('input', (e) => { if (e.target.name === 'q') { clearTimeout(t); t = setTimeout(go, 700); } });
+  let last = '';
+  try { last = sessionStorage.getItem('ordersFocus') || ''; sessionStorage.removeItem('ordersFocus'); } catch { /* ignore */ }
+  if (last === 'q') { const q = f.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
 })();
 
 // ---------- global helpers: copy, select-all, confirm, print, mobile nav ----------
@@ -411,7 +465,7 @@ document.addEventListener('click', (e) => {
   }
   const all = e.target.closest('[data-check-all]');
   if (all) {
-    $$(`input[name="${all.dataset.checkAll}"]`).forEach((c) => (c.checked = all.checked));
+    $$(`input[type="checkbox"][name="${all.dataset.checkAll}"]`).forEach((c) => (c.checked = all.checked));
     all.dispatchEvent(new Event('change', { bubbles: true }));
   }
   if (e.target.closest('[data-print]')) window.print();
@@ -983,7 +1037,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-picklist]');
   if (!b) return;
-  const ids = $$('input[name="order_id"]:checked').map((c) => c.value);
+  const ids = window.orderSelection ? window.orderSelection() : $$('input[type="checkbox"][name="order_id"]:checked').map((c) => c.value);
   if (!ids.length) {
     let msg = document.getElementById('picklist-msg');
     if (!msg) { msg = document.createElement('p'); msg.id = 'picklist-msg'; msg.className = 'warn'; document.querySelector('[data-bulk]')?.after(msg); }

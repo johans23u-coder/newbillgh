@@ -407,7 +407,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (action === 'print_invoices' || action === 'print_labels') {
       return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
     }
-    const perms = { send: 'courier.page:edit', cod_received: 'courier.cod:edit', confirm: 'orders.status:edit', ship: 'orders.status:edit', cancel: 'orders.status:edit' };
+    const perms = { send: 'courier.page:edit', cod_received: 'courier.cod:edit', confirm: 'orders.status:edit', ship: 'orders.status:edit', unpack: 'orders.status:edit', to_pending: 'orders.status:edit', cancel: 'orders.status:edit' };
     if (!perms[action]) return redirect(res, to, { type: 'error', text: 'Choose an action' });
     if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'You don’t have access to do that' });
     let ok = 0;
@@ -420,8 +420,11 @@ export function createApp({ config, db, fetchImpl, log = console }) {
           if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status}`);
           repo.setStatus(id, 'confirmed', { user: req.user });
         } else if (action === 'ship') {
-          if (!o.packed_at || !['pending', 'confirmed'].includes(o.status)) throw new UserError(`${o.invoice_no} isn't packed (${o.status})`);
-          repo.setStatus(id, 'shipped', { user: req.user });
+          repo.moveOrder(id, 'ship', req.user); // not scanned at packing → shipped with a ⚠ sign
+        } else if (action === 'unpack') {
+          repo.moveOrder(id, 'unpack', req.user);
+        } else if (action === 'to_pending') {
+          repo.moveOrder(id, 'pending', req.user);
         } else if (action === 'cancel') {
           if (!['pending', 'confirmed'].includes(o.status) || o.consignment_id) throw new UserError(`${o.invoice_no} can’t be cancelled (${o.status})`);
           repo.setStatus(id, 'cancelled', { user: req.user });
@@ -436,7 +439,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         failed.push(e.message);
       }
     }
-    const verb = { confirm: 'Confirmed', ship: 'Shipped', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
+    const verb = { confirm: 'Confirmed', ship: 'Shipped', unpack: 'Moved back to pending:', to_pending: 'Moved back to pending:', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
     redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}` });
   }, { perm: 'orders.list:view' });
 
@@ -462,7 +465,8 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     try {
       repo.updateOrder(id, values, req.user);
       runHooks('orderEdited', id, req.user);
-      redirect(res, `/orders/${id}`, { type: 'ok', text: 'Order updated' });
+      const up = repo.getOrder(id).consignment_id;
+      redirect(res, `/orders/${id}`, { type: 'ok', text: up ? 'Order updated — it’s already uploaded to Steadfast, so change the parcel there too if needed' : 'Order updated' });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       const o = repo.getOrder(id);
