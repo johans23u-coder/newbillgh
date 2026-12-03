@@ -266,6 +266,31 @@ describe('inventory auditor agent', () => {
     assert.notEqual((await staff.post(`/inventory/auditor/${alerts()[0].id}`, { action: 'fix' })).status, 303);
   });
 
+  test('supplier price memory: lowest supplier per product, price increases, admin only', async () => {
+    const s1 = app.ctx.purchases.saveSupplier({ name: 'Alpha Traders' }); const s2 = app.ctx.purchases.saveSupplier({ name: 'Beta Imports' });
+    const W = prod('Water Mist', 'WM', 500, 0);
+    const buyFrom = (sup, qty, cost, date) => { const keep = sid; sid = sup; const r = buy([[W, qty, cost]], date); sid = keep; return r; };
+    await buyFrom(s1, 10, 200, '2026-10-01');
+    await buyFrom(s2, 10, 180, '2026-10-15');
+    await buyFrom(s1, 10, 220, '2026-11-20'); // Alpha raised its price
+    const d = app.ctx.auditor.supplierPrices({ from: '2026-11-01', to: '2026-11-30' });
+    const inc = d.increases.find((r) => r.product_id === W);
+    assert.equal(inc.cost, 220); assert.equal(inc.prev.cost, 180); assert.equal(inc.prevSame.cost, 200);
+    assert.equal(inc.cheaperElse.supplier, 'Beta Imports');
+    const ch = d.cheapest.find((c) => c.product_id === W);
+    assert.equal(ch.best.supplier, 'Beta Imports'); assert.equal(ch.best.cost, 180); assert.equal(ch.saving, 40);
+    assert.deepEqual(ch.offers.map((o) => o.cost), [180, 220]);
+    const beta = d.suppliers.find((x) => x.name === 'Beta Imports');
+    assert.ok(beta.cheapest >= 1 && beta.vsAvg < 0);
+    const h = await admin.text('/inventory/auditor?view=suppliers&from=2026-11-01&to=2026-11-30&q=Water');
+    assert.match(h, /Purchase prices that went up/); assert.match(h, /Water Mist[^]*Alpha Traders[^]*\+22\.2%[^]*Beta Imports/);
+    assert.match(h, /Lowest price by supplier[^]*<b><a href="\/purchases\/suppliers\/\d+">Beta Imports<\/a><\/b> ৳180/);
+    assert.match(h, /class="sp-save">৳40</);
+    await admin.post('/users', { name: 'Staff S', username: 'staffs', password: 'staff-pass', role: 'staff' });
+    const staff = browser(app.base); await staff.login('staffs', 'staff-pass');
+    assert.notEqual((await staff.get('/inventory/auditor?view=suppliers')).status, 200);
+  });
+
   test('daily mistake report goes to owners once', async () => {
     await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
     await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0' });

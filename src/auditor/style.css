@@ -36,3 +36,5 @@
 .aud-dbtns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 @media (max-width: 640px) { .aud-noteform { margin-left: 0; width: 100%; } .aud-noteform input { flex: 1; } .aud-mrow b { min-width: 100%; } }
 .aud-img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); vertical-align: middle; } .aud-txt { font-family: inherit; } .aud-mrow input.wide { width: 260px; }
+.sp-up { color: var(--danger); font-weight: 700; } .sp-save { color: var(--ok); font-weight: 700; }
+.sp-offers { display: flex; flex-wrap: wrap; gap: 4px 6px; } .sp-offers span { background: var(--line-2); border-radius: 7px; padding: 2px 8px; font-size: .84rem; white-space: nowrap; } .sp-offers span.best { background: var(--ok-soft); color: var(--ok); font-weight: 600; } .sp-offers small { color: var(--muted); font-weight: 400; }
