@@ -1190,3 +1190,7 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 /* invoice: big customer order number between the header line and Bill to */
 .inv-seq { text-align: center; font-size: 2.1em; font-weight: 800; line-height: 1; margin: 0 0 1.5mm; }
 .inv-seq small { font-size: .42em; font-weight: 600; }
+
+/* orders list: COD bold, total bill light */
+.otable .c-total .cod-big { font-size: 1.05rem; font-weight: 800; }
+.otable .c-total .bill-lite { color: #9aa39d; font-weight: 400; }
