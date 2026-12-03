@@ -199,6 +199,7 @@ const MIGRATIONS = [
   ['customers', 'old_orders', 'INTEGER'], // imported history from the old system
   ['customers', 'old_amount', 'INTEGER'],
   ['customers', 'imported_at', 'TEXT'],
+  ['orders', 'ship_unscanned', 'INTEGER'], // marked shipped by hand without the packing scan
   ['orders', 'prebook_date', 'TEXT'], // pre book: customer's date (yyyy-mm-dd)
   ['orders', 'prebook_kind', 'TEXT'], // 'dispatch' or 'receive'
   ['orders', 'prebook_confirmed_at', 'TEXT'], // customer confirmed the pre book date (staff clicked "Customer confirmed")
@@ -874,7 +875,7 @@ export function createRepo(db, opts) {
     updateOrder(id, d, user = null) {
       const o = q('SELECT * FROM orders WHERE id = ?').get(id);
       if (!o) throw new UserError('Order not found');
-      if (o.consignment_id || !OPEN_STATUSES.includes(o.status)) throw new UserError('Only pending or confirmed orders that are not with the courier can be edited');
+      if (o.status !== 'pending' && (o.consignment_id || !OPEN_STATUSES.includes(o.status))) throw new UserError('Only pending orders, or confirmed orders not with the courier, can be edited');
       const { customer_name, customer_address, phone } = validateCustomer(d);
       const pb = prebookInput(d, o.prebook_date && o.prebook_date < daysAgo(0, tz) ? o.prebook_date : daysAgo(0, tz));
       return tx(db, () => {
@@ -1028,6 +1029,7 @@ export function createRepo(db, opts) {
         if (o.packed_at && ['pending', 'cancelled', 'returned'].includes(status)) {
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
         }
+        if (o.ship_unscanned && status === 'pending') q('UPDATE orders SET ship_unscanned = NULL WHERE id = ?').run(id);
         addEvent(id, 'status', `${o.status} → ${status}${source !== 'admin' ? ` (${source})` : ''}${message ? ` — ${message}` : ''}`, user?.name);
         return true;
       });
@@ -1288,7 +1290,7 @@ export function createRepo(db, opts) {
         }
       });
       if (batchNotes.length) addEvent(id, 'packing', `🏷 Batch picked at packing — ${batchNotes.join('; ')}`, user?.name);
-      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
+      q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, ship_unscanned = NULL, updated_at = datetime('now') WHERE id = ?").run(user?.name || null, id);
       addEvent(id, 'packing', `📦 Packed — ${count} item${count === 1 ? '' : 's'} scanned and verified${o.packed_at ? ' (re-packed)' : ''}`, user?.name);
       return repo.getOrder(id);
     },
@@ -1336,6 +1338,33 @@ export function createRepo(db, opts) {
 
     /** [] if the order can be confirmed (or already holds its stock), else [{name, have, need}] */
     stockShortages(id) { return shortages(id); },
+    /**
+     * Manual moves from the orders list: ship (packed or not — not scanned ones get a ⚠ sign), unpack (Packed → Pending),
+     * back to pending (Confirmed / Shipped / In transit / On hold → Pending, stock goes back).
+     */
+    moveOrder(id, to, user = null) {
+      const o = q('SELECT * FROM orders WHERE id = ?').get(id);
+      if (!o) throw new UserError('Order not found');
+      if (to === 'ship') {
+        if (!['pending', 'confirmed'].includes(o.status)) throw new UserError(`${o.invoice_no} is ${o.status.replace(/_/g, ' ')}`);
+        const scanned = Boolean(o.packed_at);
+        repo.setStatus(id, 'shipped', { user, force: true, message: scanned ? '' : 'not scanned at packing' });
+        if (!scanned) q('UPDATE orders SET ship_unscanned = 1 WHERE id = ?').run(id);
+        return true;
+      }
+      if (to === 'unpack') {
+        if (o.status !== 'pending' || !o.packed_at) throw new UserError(`${o.invoice_no} isn't packed`);
+        q("UPDATE orders SET packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
+        addEvent(id, 'status', 'Packed → pending (packing undone)', user?.name);
+        return true;
+      }
+      if (to === 'pending') {
+        if (o.status === 'pending' && o.packed_at) return repo.moveOrder(id, 'unpack', user);
+        if (!['confirmed', 'shipped', 'in_transit', 'on_hold'].includes(o.status)) throw new UserError(`${o.invoice_no} can’t go back to pending (${o.status.replace(/_/g, ' ')})`);
+        return repo.setStatus(id, 'pending', { user, message: 'moved back by hand' });
+      }
+      throw new UserError('Unknown move');
+    },
     prebookCount() { return q(`SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'pending' AND ${PREBOOK_OPEN}`).get().n; },
     /** Staff asked the customer and they confirmed the pre book date. */
     confirmPrebook(id, user = null) {
