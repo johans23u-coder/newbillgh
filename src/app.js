@@ -306,7 +306,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const f = { status: sp.get('status') || '', q: (sp.get('q') || '').trim(), source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', cod: sp.get('cod') || '', tag: sp.get('tag') || '', up: ['uploaded', 'not_uploaded', 'printed', 'not_printed'].includes(sp.get('up')) ? sp.get('up') : '', sort: /^(date|inv|up|print)_(asc|desc)$/.test(sp.get('sort') || '') ? sp.get('sort') : '' };
     if (f.status === 'all') f.status = ''; // every status (no tab for it; used by links and searches)
-    else if (f.status && f.status !== 'with_courier' && f.status !== 'prebook' && !STATUSES.includes(f.status)) {
+    else if (f.status && f.status !== 'with_courier' && f.status !== 'prebook' && f.status !== 'packed' && !STATUSES.includes(f.status)) {
       return redirect(res, `/orders${V.qs({ ...f, status: '' })}`, { type: 'error', text: `Unknown status filter "${f.status.slice(0, 40)}" — showing pending orders` });
     }
     // No "All" tab: the list opens on Pending. A search, tag, source, date or special filter still looks through every status.
@@ -406,7 +406,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (action === 'print_invoices' || action === 'print_labels') {
       return redirect(res, `/orders/print?ids=${ids.join(',')}&type=${action === 'print_labels' ? 'label' : 'invoice'}`);
     }
-    const perms = { send: 'courier.page:edit', cod_received: 'courier.cod:edit', confirm: 'orders.status:edit', cancel: 'orders.status:edit' };
+    const perms = { send: 'courier.page:edit', cod_received: 'courier.cod:edit', confirm: 'orders.status:edit', ship: 'orders.status:edit', cancel: 'orders.status:edit' };
     if (!perms[action]) return redirect(res, to, { type: 'error', text: 'Choose an action' });
     if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'You don’t have access to do that' });
     let ok = 0;
@@ -418,6 +418,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         if (action === 'confirm') {
           if (o.status !== 'pending') throw new UserError(`${o.invoice_no} is ${o.status}`);
           repo.setStatus(id, 'confirmed', { user: req.user });
+        } else if (action === 'ship') {
+          if (!o.packed_at || !['pending', 'confirmed'].includes(o.status)) throw new UserError(`${o.invoice_no} isn't packed (${o.status})`);
+          repo.setStatus(id, 'shipped', { user: req.user });
         } else if (action === 'cancel') {
           if (!['pending', 'confirmed'].includes(o.status) || o.consignment_id) throw new UserError(`${o.invoice_no} can’t be cancelled (${o.status})`);
           repo.setStatus(id, 'cancelled', { user: req.user });
@@ -432,7 +435,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         failed.push(e.message);
       }
     }
-    const verb = { confirm: 'Confirmed', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
+    const verb = { confirm: 'Confirmed', ship: 'Shipped', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
     redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}` });
   }, { perm: 'orders.list:view' });
 

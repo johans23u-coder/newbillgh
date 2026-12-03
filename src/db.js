@@ -203,7 +203,7 @@ const MIGRATIONS = [
 ];
 
 // Orders that can go through the packing station.
-export const PACKABLE_STATUSES = ['confirmed', 'shipped'];
+export const PACKABLE_STATUSES = ['pending', 'confirmed', 'shipped']; // a packed pending order shows in the Packed tab
 
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
@@ -842,8 +842,8 @@ export function createRepo(db, opts) {
       o.items = q('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(id);
       for (const it of o.items) it.lots = itemLots(it, o.stock_held);
       o.events = q('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').all(id);
-      o.duplicates = DUP_STATUSES.includes(o.status)
-        ? q(`SELECT id, invoice_no, status, total, created_at FROM orders WHERE customer_phone = ? AND id != ? AND status IN ${DUP_IN} ORDER BY id DESC`).all(o.customer_phone, id) : [];
+      o.duplicates = DUP_STATUSES.includes(o.status) && !/cancel/i.test(o.courier_status || '')
+        ? q(`SELECT id, invoice_no, status, total, created_at FROM orders WHERE customer_phone = ? AND id != ? AND ${dupOpen('orders')} ORDER BY id DESC`).all(o.customer_phone, id) : [];
       o.cod = o.total - o.paid;
       return o;
     },
@@ -870,9 +870,10 @@ export function createRepo(db, opts) {
       const today = daysAgo(0, tz);
       if (status === 'with_courier') where.push(`o.status IN ('shipped','in_transit','on_hold')`);
       else if (status === 'prebook') where.push(`o.status = 'pending' AND ${PREBOOK_OPEN}`);
+      else if (status === 'packed') where.push(`o.status = 'pending' AND o.packed_at IS NOT NULL`); // scanned at the packing station, not shipped yet
       else if (status && STATUSES.includes(status)) { where.push('o.status = ?'); args.push(status); }
       // pre book orders wait in the Pre book tab until 1 day (dispatch) / 3 days (receive) before their date
-      if (status === 'pending') { where.push(`NOT (${PREBOOK_OPEN} AND ${PREBOOK_DUE} > ?)`); args.push(today); }
+      if (status === 'pending') { where.push(`NOT (${PREBOOK_OPEN} AND ${PREBOOK_DUE} > ?) AND o.packed_at IS NULL`); args.push(today); }
       if (source) { where.push('o.source = ?'); args.push(source); }
       if (cod === 'to_pack') where.push(`o.status IN ('confirmed','shipped') AND o.packed_at IS NULL`);
       if (cod === 'short') where.push(`o.status = 'pending' AND ${SHORT_SQL}`);
@@ -893,13 +894,13 @@ export function createRepo(db, opts) {
       const rows = q(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM order_items WHERE order_id = o.id) AS items_text,
           ${SHORT_SQL} AS short_stock,
           cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned,
-          CASE WHEN o.status IN ${DUP_IN} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count,
+          CASE WHEN ${dupOpen('o')} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count,
           (SELECT MIN(created_at) FROM order_events WHERE order_id = o.id AND kind = 'courier' AND message LIKE 'Sent to Steadfast%') AS uploaded_at,
           EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
           EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label,
           CASE WHEN o.prebook_date IS NOT NULL THEN ${PREBOOK_DUE} END AS prebook_due
         FROM orders o
-        LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(status IN ${DUP_IN}) AS a
+        LEFT JOIN (SELECT customer_phone, COUNT(*) AS n, SUM(status IN ('delivered','partial_delivered')) AS d, SUM(status = 'returned') AS r, SUM(${dupOpen('orders')}) AS a
           FROM orders GROUP BY customer_phone) cs ON cs.customer_phone = o.customer_phone
         ${w} ORDER BY ${ORDER_SORTS[sort] || (status === 'prebook' ? 'prebook_due ASC, o.id ASC' : status === 'pending' ? `(${PREBOOK_OPEN} AND o.status = 'pending') DESC, o.id DESC` : 'o.id DESC')} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       const itemQ = q(`SELECT i.name, i.qty, i.price, p.sku, p.image_url FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id`);
@@ -1146,7 +1147,6 @@ export function createRepo(db, opts) {
 
     /** Why this order can't be packed now, or null. */
     packingProblem(o) {
-      if (o.status === 'pending') return `${o.invoice_no} is still pending — confirm it first (stock is taken on confirm)`;
       if (o.status === 'cancelled') return `${o.invoice_no} was cancelled — don't pack it`;
       if (!PACKABLE_STATUSES.includes(o.status)) return `${o.invoice_no} is already ${o.status.replace(/_/g, ' ')} — it has left the warehouse`;
       const noSku = repo.packingList(o).filter((l) => !l.sku);
@@ -1500,7 +1500,9 @@ export { daysAgo };
 // Open orders for the same phone: pending, confirmed or with the courier → possible duplicate
 export const DUP_STATUSES = ['pending', 'confirmed', 'shipped', 'in_transit', 'on_hold'];
 const DUP_IN = `(${DUP_STATUSES.map((s) => `'${s}'`).join(',')})`;
-const DUP_SQL = `(o.status IN ${DUP_IN} AND (SELECT COUNT(*) FROM orders x WHERE x.customer_phone = o.customer_phone AND x.status IN ${DUP_IN}) > 1)`;
+// cancelled orders never count — also parcels the courier cancelled (e.g. "cancelled_approval_pending")
+const dupOpen = (t) => `(${t}.status IN ${DUP_IN} AND COALESCE(${t}.courier_status,'') NOT LIKE '%cancel%')`;
+const DUP_SQL = `(${dupOpen('o')} AND (SELECT COUNT(*) FROM orders x WHERE x.customer_phone = o.customer_phone AND ${dupOpen('x')}) > 1)`;
 
 const SHORT_SQL = `(o.stock_held = 0 AND EXISTS (SELECT 1 FROM order_items i JOIN products p ON p.id = i.product_id
   WHERE i.order_id = o.id GROUP BY i.product_id HAVING SUM(i.qty) > MAX(p.stock)))`;

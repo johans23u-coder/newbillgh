@@ -287,7 +287,7 @@ function orderRow(o, ctx) {
 export function ordersPage({ rows, total, amount, f, page, pageSize, sources, user, steadfastOn, statusTags = [], allTags = [], panelUrl, smsReady, dupCount = 0, notUploaded = 0, prebookCount = 0 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const link = (p) => `/orders${qs({ ...f, page: p })}`;
-  const statusTabs = [['pending', 'Pending'], ['prebook', 'Pre book'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
+  const statusTabs = [['pending', 'Pending'], ['packed', 'Packed'], ['with_courier', 'Shipped'], ['pending_return', 'Pending return'], ['delivered', 'Delivered'], ['partial_delivered', 'Partial'], ['returned', 'Returned'], ['cancelled', 'Cancelled']];
   const ctx = { user, steadfastOn, statusTags, allTags, panelUrl, smsReady };
   const sortTh = (label, key, cls = '') => {
     const cur = f.sort === `${key}_asc` ? 'asc' : f.sort === `${key}_desc` ? 'desc' : '';
@@ -299,11 +299,12 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
     ${can(user, 'export') ? `<a class="btn ghost" href="/orders/export.csv${qs({ status: f.status, from: f.from, to: f.to })}">Export CSV</a>` : ''}<a class="btn" href="/orders/new">+ New order</a></div></div>
-<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}${k === 'prebook' && prebookCount ? ` <span class="pb-count">${prebookCount}</span>` : ''}</a>`).join('')}
+<nav class="tabs">${statusTabs.map(([k, t]) => `<a href="/orders${qs({ ...f, status: k, cod: '', page: '' })}" class="${(f.status || '') === k && !f.cod ? 'on' : ''}">${t}</a>`).join('')}
   <a href="/orders${qs({ status: 'confirmed' })}" class="${f.status === 'confirmed' && !f.cod ? 'on' : ''}">Confirmed</a>
   <a href="/orders${qs({ cod: 'short' })}" class="${f.cod === 'short' ? 'on' : ''}">Need stock</a>
   <a href="/orders${qs({ cod: 'duplicate' })}" class="tab-dup ${f.cod === 'duplicate' ? 'on' : ''}">Duplicates${dupCount ? ` <span class="dup-count">${dupCount}</span>` : ''}</a>
-  ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}</nav>
+  ${can(user, 'courier.cod:view') ? `<a href="/orders${qs({ cod: 'due' })}" class="${f.cod === 'due' ? 'on' : ''}">COD due</a>` : ''}
+  <a href="/orders${qs({ ...f, status: 'prebook', cod: '', page: '' })}" class="${f.status === 'prebook' && !f.cod ? 'on' : ''}">Pre book${prebookCount ? ` <span class="pb-count">${prebookCount}</span>` : ''}</a></nav>
 <form class="filters" method="get">
   ${f.status ? `<input type="hidden" name="status" value="${esc(f.status)}">` : ''}
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
@@ -320,7 +321,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   <span class="muted" data-selected-count>0 selected</span>
   <select name="action" required>
     <option value="">Bulk action…</option>
-    ${can(user, 'orders.status:edit') ? '<option value="confirm">Mark confirmed</option>' : ''}
+    ${can(user, 'orders.status:edit') ? `<option value="confirm">Mark confirmed</option><option value="ship" ${f.status === 'packed' ? 'selected' : ''}>Mark shipped (packed orders)</option>` : ''}
     ${steadfastOn && can(user, 'courier.page:edit') ? '<option value="send">Send to Steadfast</option>' : ''}
     ${can(user, 'orders.print:view') ? `<option value="print_invoices">Print invoices</option>
     <option value="print_labels">Print shipping labels</option>
@@ -613,8 +614,8 @@ function invoiceSheet(o, shop) {
 </div></div>`;
 }
 
-// Invoice paper: one A5 landscape per page, or two A5 landscape stacked on an A4 portrait sheet.
-const INVOICE_PAGE = { a5: '@page { size: 210mm 148mm; margin: 0; }', a4: '@page { size: 210mm 297mm; margin: 0; }' };
+// Invoice paper: A5 portrait invoices, two side by side on an A4 landscape sheet (default), or one A5 portrait per page.
+const INVOICE_PAGE = { a5: '@page { size: 148mm 210mm; margin: 0; }', a4: '@page { size: 297mm 210mm; margin: 0; }' };
 
 function labelCard(o, shop) {
   return `<div class="label">
@@ -628,21 +629,23 @@ function labelCard(o, shop) {
 </div>`;
 }
 
-export function printPage(orders, type, shop, layout = 'a5') {
+export function printPage(orders, type, shop, layout = 'a4') {
   if (type === 'label') {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Labels (${orders.length})</title>
 <link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print print-labels">
 <div class="noprint printbar"><b>${orders.length} label${orders.length === 1 ? '' : 's'}</b> <button class="btn" data-print>Print</button></div>
 <div class="labels">${orders.map((o) => labelCard(o, shop)).join('')}</div><script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
   }
-  const lay = layout === 'a4' ? 'a4' : 'a5';
+  const lay = layout === 'a5' ? 'a5' : 'a4';
+  const pairs = [];
+  for (let k = 0; k < orders.length; k += 2) pairs.push(orders.slice(k, k + 2));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invoices (${orders.length})</title>
 <link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"><style id="inv-page" data-a5="${INVOICE_PAGE.a5}" data-a4="${INVOICE_PAGE.a4}">${INVOICE_PAGE[lay]}</style></head><body class="print print-invoices lay-${lay}" data-inv-layout="${lay}">
 <div class="noprint printbar"><b>${orders.length} invoice${orders.length === 1 ? '' : 's'}</b>
-  <span class="lay-pick" role="group" aria-label="Paper"><button type="button" class="btn ghost" data-inv-lay="a5">A5 landscape</button><button type="button" class="btn ghost" data-inv-lay="a4">2 per A4 (cut line)</button></span>
+  <span class="lay-pick" role="group" aria-label="Paper"><button type="button" class="btn ghost" data-inv-lay="a4">2 per A4 landscape (cut line)</button><button type="button" class="btn ghost" data-inv-lay="a5">1 A5 portrait</button></span>
   <button class="btn" data-print>Print</button>
   <small class="muted">In the print dialog choose Margins: None / Default and Scale: 100%.</small></div>
-<div class="inv-pages">${orders.map((o) => invoiceSheet(o, shop)).join('')}</div>
+<div class="inv-pages">${pairs.map((two) => `<div class="pair">${two.map((o) => invoiceSheet(o, shop)).join('')}</div>`).join('')}</div>
 <script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 

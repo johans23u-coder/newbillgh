@@ -94,7 +94,7 @@ export function applyCourierStatus(repo, orderId, courierStatus, message, charge
   if (o?.return_received_at || o?.force_cancelled_at) return; // admin force-cancelled: courier can't reopen it
   const mapped = mapCourierStatus(courierStatus);
   // The parcel is physically with the courier, so its status is recorded even if stock records disagree.
-  if (mapped === 'in_transit' && o.status === 'pending') return; // uploaded pending orders stay pending until delivered / returned / on hold
+  if (mapped === 'in_transit' && o.status === 'pending' && !o.packed_at) return; // uploaded pending orders stay pending until delivered / returned / on hold; packed ones follow the courier
   if (mapped) repo.setStatus(orderId, mapped, { source: 'steadfast', force: true });
 }
 

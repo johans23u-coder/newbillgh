@@ -1341,7 +1341,7 @@ document.addEventListener('change', (e) => {
       const cs = getComputedStyle(sh);
       const room = () => sh.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
       const over = () => inner.offsetHeight > room() + 1 || inner.scrollWidth > inner.clientWidth + 1;
-      let fs = 10;
+      let fs = 9.5;
       sh.style.setProperty('--fs', `${fs}pt`);
       while (over() && fs > 6.5) { fs -= 0.25; sh.style.setProperty('--fs', `${fs}pt`); }
       if (over()) sh.classList.add('tall'); // too long even at the smallest size: let it continue on the next page, nothing is cut
@@ -1353,13 +1353,13 @@ document.addEventListener('change', (e) => {
     body.dataset.invLayout = lay;
     if (style) style.textContent = style.dataset[lay];
     document.querySelectorAll('[data-inv-lay]').forEach((b) => b.classList.toggle('on', b.dataset.invLay === lay));
-    if (save) try { localStorage.setItem('invLayout', lay); } catch { /* storage unavailable */ }
+    if (save) try { localStorage.setItem('invPaper', lay); } catch { /* storage unavailable */ }
     fit();
   };
   let saved = null;
-  try { saved = localStorage.getItem('invLayout'); } catch { /* storage unavailable */ }
+  try { saved = localStorage.getItem('invPaper'); } catch { /* storage unavailable */ }
   const fromUrl = new URLSearchParams(location.search).get('layout');
-  setLay(fromUrl === 'a4' || fromUrl === 'a5' ? fromUrl : saved === 'a4' ? 'a4' : body.dataset.invLayout || 'a5', false);
+  setLay(fromUrl === 'a4' || fromUrl === 'a5' ? fromUrl : saved === 'a5' ? 'a5' : body.dataset.invLayout || 'a4', false);
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-inv-lay]'); if (b) setLay(b.dataset.invLay, true); });
   window.addEventListener('beforeprint', fit);
   if (document.fonts?.ready) document.fonts.ready.then(fit);

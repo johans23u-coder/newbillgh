@@ -132,11 +132,12 @@ describe('pick list, needed stock, parcel barcode', () => {
     assert.ok(parcel && invoice, 'both barcodes present');
     assert.equal(Number(invoice[2]) * 2, Number(parcel[1]), 'invoice barcode is half the parcel barcode height');
     assert.match(inv, new RegExp(`Parcel ID: <b>${o.consignment_id}</b>`));
-    // A5 landscape by default, 2-per-A4 option
-    assert.match(inv, /@page \{ size: 210mm 148mm; margin: 0; \}<\/style>/);
-    assert.match(inv, /class="print print-invoices lay-a5"/);
-    assert.match(inv, /data-inv-lay="a4">2 per A4/);
-    assert.match(await admin.text(`/orders/print?ids=${id}&layout=a4`), /@page \{ size: 210mm 297mm; margin: 0; \}<\/style>/);
+    // A5 portrait, 2 side by side on A4 landscape by default; 1 A5 portrait option
+    assert.match(inv, /@page \{ size: 297mm 210mm; margin: 0; \}<\/style>/);
+    assert.match(inv, /class="print print-invoices lay-a4"/);
+    assert.match(inv, /<div class="pair"><div class="sheet">/);
+    assert.match(inv, /data-inv-lay="a5">1 A5 portrait/);
+    assert.match(await admin.text(`/orders/print?ids=${id}&layout=a5`), /@page \{ size: 148mm 210mm; margin: 0; \}<\/style>/);
     assert.ok(inv.indexOf('<h1>Garnish Hunt</h1>') < inv.indexOf('Parcel ID:'), 'parcel ID under the shop name');
     const label = await admin.text(`/orders/print?ids=${id}&type=label`);
     assert.match(label, new RegExp(`aria-label="Barcode ${o.consignment_id}"`));
