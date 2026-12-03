@@ -1352,6 +1352,24 @@ export function createRepo(db, opts) {
       addEvent(o.id, 'packing', 'Packed by quick scan — invoice / parcel ID only, products not scanned', user?.name);
       return repo.getOrder(o.id);
     },
+    /** Pending tab orders that can still be packed (not packed yet; pre book orders not due yet are left out). */
+    packablePending() {
+      return repo.listOrders({ status: 'pending', limit: 5000 }).rows.filter((o) => !o.packed_at).map((o) => ({ id: o.id, invoice_no: o.invoice_no, customer_name: o.customer_name, consignment_id: o.consignment_id }));
+    },
+    /** "Send others to Packed": every pending order except the scanned ones goes to Packed (products not scanned). */
+    packOthers(exceptIds = [], user = null, skip = () => null) {
+      const except = new Set(exceptIds.map(Number));
+      let packed = 0; const skipped = [];
+      for (const o of repo.packablePending()) {
+        if (except.has(o.id)) continue;
+        const why = skip(o.id);
+        if (why) { skipped.push(`${o.invoice_no}: ${why}`); continue; }
+        q("UPDATE orders SET packed_at = datetime('now'), packed_by = ?, packed_method = 'bulk', updated_at = datetime('now') WHERE id = ? AND packed_at IS NULL AND status = 'pending'").run(user?.name || null, o.id);
+        addEvent(o.id, 'packing', 'Packed with “Send others to Packed” — not scanned (the order was not in the not-packed scan list)', user?.name);
+        packed++;
+      }
+      return { packed, skipped, kept: except.size };
+    },
     /**
      * Manual moves from the orders list: ship (packed or not — not scanned ones get a ⚠ sign), unpack (Packed → Pending),
      * back to pending (Confirmed / Shipped / In transit / On hold → Pending, stock goes back).

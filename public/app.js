@@ -701,7 +701,7 @@ setTimeout(() => $$('.flash.ok').forEach((f) => f.classList.add('fade')), 4000);
   // Keep the cursor in the right box so a scanner never types into nowhere
   document.addEventListener('click', (e) => {
     if (e.target.closest('input, button, a, select, textarea, summary')) return;
-    if (root.hidden) { document.getElementById('quick-scan')?.focus(); return; } // ⚡ quick pack mode
+    if (root.hidden) { (document.getElementById('keep-pack')?.hidden === false ? document.getElementById('keep-scan') : document.getElementById('quick-scan'))?.focus(); return; } // other packing modes
     (order ? skuInput : invInput).focus();
   });
 
@@ -1576,13 +1576,15 @@ document.addEventListener('change', (e) => {
   const tabs = $$('[data-pack-mode]');
   const setMode = (m, save) => {
     tabs.forEach((t) => t.classList.toggle('on', t.dataset.packMode === m));
-    qp.hidden = m !== 'quick'; full.hidden = m === 'quick';
+    const kp = document.getElementById('keep-pack');
+    qp.hidden = m !== 'quick'; full.hidden = m !== 'full'; if (kp) kp.hidden = m !== 'keep';
     if (save) try { localStorage.setItem('packMode', m); } catch { /* storage unavailable */ }
-    (m === 'quick' ? input : document.getElementById('scan-invoice'))?.focus();
+    (m === 'quick' ? input : m === 'keep' ? document.getElementById('keep-scan') : document.getElementById('scan-invoice'))?.focus();
+    if (m === 'keep') window.__keepRefresh?.();
   };
   tabs.forEach((t) => t.addEventListener('click', () => setMode(t.dataset.packMode, true)));
   let saved = 'full'; try { saved = localStorage.getItem('packMode') || 'full'; } catch { /* ignore */ }
-  setMode(saved === 'quick' ? 'quick' : 'full', false);
+  setMode(['quick', 'keep'].includes(saved) ? saved : 'full', false);
   const beep = (ok) => { try { const a = new AudioContext(); const o = a.createOscillator(); o.frequency.value = ok ? 880 : 220; o.connect(a.destination); o.start(); o.stop(a.currentTime + (ok ? 0.08 : 0.25)); } catch { /* no sound */ } };
   input.addEventListener('keydown', async (e) => {
     if (e.key !== 'Enter') return;
@@ -1669,3 +1671,56 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   }));
   draw();
 });
+
+// ---------- packing: 🚫 scan the parcels NOT packed, then send every other pending order to Packed ----------
+(() => {
+  const box = document.getElementById('keep-pack');
+  if (!box) return;
+  const input = document.getElementById('keep-scan'); const msg = document.getElementById('keep-msg');
+  const sum = document.getElementById('keep-sum'); const list = document.getElementById('keep-list');
+  const go = document.getElementById('keep-go'); const clearBtn = document.getElementById('keep-clear');
+  const KEY = 'keepPackIds';
+  let keep = []; try { keep = JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { keep = []; }
+  let pending = [];
+  const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(keep)); } catch { /* ignore */ } };
+  const beep = (ok) => { try { const a = new AudioContext(); const o = a.createOscillator(); o.frequency.value = ok ? 880 : 220; o.connect(a.destination); o.start(); o.stop(a.currentTime + (ok ? 0.08 : 0.25)); } catch { /* no sound */ } };
+  const draw = () => {
+    const ids = new Set(pending.map((o) => o.id));
+    keep = keep.filter((k) => ids.has(k.id)); save();
+    const others = pending.length - keep.length;
+    sum.innerHTML = `<span>Pending to pack: <b>${pending.length}</b></span><span>Not packed (scanned): <b>${keep.length}</b></span><span class="keep-will">Will go to Packed: <b>${others}</b></span>`;
+    list.innerHTML = keep.map((k, i) => `<li><b></b> <span></span> <button type="button" class="link" data-unkeep="${i}" aria-label="Remove">✕</button></li>`).join('');
+    [...list.children].forEach((li, i) => { li.querySelector('b').textContent = `🚫 ${keep[i].invoice_no}`; li.querySelector('span').textContent = keep[i].customer_name; });
+    go.disabled = others <= 0; go.textContent = `📦 Send ${others} other order${others === 1 ? '' : 's'} to Packed`;
+  };
+  const refresh = async () => { try { const r = await fetch('/packing/pending'); pending = (await r.json()).orders || []; } catch { pending = []; } draw(); };
+  window.__keepRefresh = refresh;
+  input.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = input.value.trim(); input.value = '';
+    if (!code) return;
+    const r = await fetch('/packing/keep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const d = await r.json().catch(() => ({ error: 'Server error' }));
+    msg.hidden = false;
+    if (!r.ok) { msg.className = 'scan-msg err'; msg.textContent = `✕ ${d.error}`; beep(false); return; }
+    if (keep.some((k) => k.id === d.order.id)) { msg.className = 'scan-msg err'; msg.textContent = `${d.order.invoice_no} is already in the list`; beep(false); return; }
+    keep.unshift(d.order); save();
+    msg.className = 'scan-msg ok'; msg.textContent = `🚫 ${d.order.invoice_no} stays in Pending`; beep(true);
+    if (!pending.some((o) => o.id === d.order.id)) await refresh(); else draw();
+  });
+  list.addEventListener('click', (e) => { const b = e.target.closest('[data-unkeep]'); if (b) { keep.splice(Number(b.dataset.unkeep), 1); save(); draw(); } });
+  clearBtn.addEventListener('click', () => { if (keep.length && !confirm('Clear the not-packed list?')) return; keep = []; save(); draw(); input.focus(); });
+  go.addEventListener('click', async () => {
+    const others = pending.length - keep.length;
+    if (!confirm(`Send ${others} pending order${others === 1 ? '' : 's'} to Packed? ${keep.length} scanned order${keep.length === 1 ? '' : 's'} stay in Pending.`)) return;
+    go.disabled = true;
+    const r = await fetch('/packing/pack-others', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ except: keep.map((k) => k.id) }) });
+    const d = await r.json().catch(() => ({ error: 'Server error' }));
+    msg.hidden = false;
+    if (!r.ok) { msg.className = 'scan-msg err'; msg.textContent = `✕ ${d.error || 'Could not pack'}`; go.disabled = false; return; }
+    msg.className = 'scan-msg ok'; msg.textContent = `✓ ${d.packed} order${d.packed === 1 ? '' : 's'} sent to Packed${d.skipped.length ? ` · ${d.skipped.length} skipped (${d.skipped.slice(0, 3).join('; ')})` : ''}`;
+    keep = []; save(); await refresh(); input.focus();
+  });
+  if (!box.hidden) refresh();
+})();
