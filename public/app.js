@@ -1328,3 +1328,39 @@ document.addEventListener('change', (e) => {
     last = d.count;
   }, 60e3);
 })();
+
+// ---- invoice print: A5 landscape / 2 per A4, and shrink the text until each invoice fits its page
+(() => {
+  const body = document.body;
+  if (!body?.classList.contains('print-invoices')) return;
+  const style = document.getElementById('inv-page');
+  const fit = () => {
+    document.querySelectorAll('.inv-pages .sheet').forEach((sh) => {
+      sh.classList.remove('tall');
+      const inner = sh.querySelector('.sheet-in');
+      const cs = getComputedStyle(sh);
+      const room = () => sh.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const over = () => inner.offsetHeight > room() + 1 || inner.scrollWidth > inner.clientWidth + 1;
+      let fs = 10;
+      sh.style.setProperty('--fs', `${fs}pt`);
+      while (over() && fs > 6.5) { fs -= 0.25; sh.style.setProperty('--fs', `${fs}pt`); }
+      if (over()) sh.classList.add('tall'); // too long even at the smallest size: let it continue on the next page, nothing is cut
+    });
+  };
+  const setLay = (lay, save) => {
+    body.classList.remove('lay-a5', 'lay-a4');
+    body.classList.add(`lay-${lay}`);
+    body.dataset.invLayout = lay;
+    if (style) style.textContent = style.dataset[lay];
+    document.querySelectorAll('[data-inv-lay]').forEach((b) => b.classList.toggle('on', b.dataset.invLay === lay));
+    if (save) try { localStorage.setItem('invLayout', lay); } catch { /* storage unavailable */ }
+    fit();
+  };
+  let saved = null;
+  try { saved = localStorage.getItem('invLayout'); } catch { /* storage unavailable */ }
+  const fromUrl = new URLSearchParams(location.search).get('layout');
+  setLay(fromUrl === 'a4' || fromUrl === 'a5' ? fromUrl : saved === 'a4' ? 'a4' : body.dataset.invLayout || 'a5', false);
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-inv-lay]'); if (b) setLay(b.dataset.invLay, true); });
+  window.addEventListener('beforeprint', fit);
+  if (document.fonts?.ready) document.fonts.ready.then(fit);
+})();

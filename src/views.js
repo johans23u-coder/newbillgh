@@ -566,16 +566,18 @@ export const lotText = (l) => [l.lot_no ? `Lot ${l.lot_no}` : '', l.expiry ? `Ex
 const lotLine = (i) => (i.lots?.length ? `<br><small class="lot-line">${i.lots.map((l) => esc(lotText(l)) + (i.lots.length > 1 ? ` ×${l.qty}` : '')).join('<br>')}</small>` : '');
 
 function invoiceSheet(o, shop) {
-  return `<div class="sheet">
-  <div class="inv-head">
-    <div>${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="" class="logo">` : ''}<h1>${esc(shop.name)}</h1><p>${esc(shop.address)}<br>${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p></div>
-    <div class="r"><h2>INVOICE</h2>
-      ${o.consignment_id ? `<div class="parcel-bc">${barcodeSvg(o.consignment_id, { height: 48, module: 2, className: 'barcode bc-parcel' })}<div class="pid">Parcel ID <b>${esc(o.consignment_id)}</b></div></div>
-      <div class="inv-bc">${barcodeSvg(o.invoice_no, { height: 24, module: 1, className: 'barcode bc-inv' })}</div>`
-    : barcodeSvg(o.invoice_no, { height: 40 })}
-      <p><b>${esc(o.invoice_no)}</b><br>${fmtDate(o.created_at, false)}</p></div>
+  return `<div class="sheet"><div class="sheet-in">
+  <div class="inv-top">
+    ${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="" class="logo">` : ''}<h1>${esc(shop.name)}</h1>
+    <div class="inv-parcel">${o.consignment_id ? `Parcel ID: <b>${esc(o.consignment_id)}</b>` : '<span class="muted">Parcel ID: not uploaded yet</span>'}</div>
+    ${o.consignment_id ? `<div class="parcel-bc">${barcodeSvg(o.consignment_id, { height: 44, module: 2, className: 'barcode bc-parcel' })}</div>` : ''}
+    <p class="inv-shop">${esc(shop.address)}${shop.address && shop.phone ? ' · ' : ''}${esc(shop.phone)}${shop.email ? ` · ${esc(shop.email)}` : ''}</p>
   </div>
-  <div class="inv-to"><b>Bill to</b><br>${esc(o.customer_name)}<br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
+  <div class="inv-mid">
+    <div class="inv-to"><b>Bill to</b><br>${esc(o.customer_name)}<br>${esc(o.customer_phone)}<br>${esc(o.customer_address)}</div>
+    <div class="inv-no"><h2>INVOICE</h2><b>${esc(o.invoice_no)}</b> · ${fmtDate(o.created_at, false)}
+      <div class="inv-bc">${barcodeSvg(o.invoice_no, { height: 22, module: 1, className: 'barcode bc-inv' })}</div></div>
+  </div>
   <table><thead><tr><th>#</th><th>Item</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
   ${o.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.name)}${lotLine(i)}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`).join('')}
   </tbody><tfoot>
@@ -586,10 +588,12 @@ function invoiceSheet(o, shop) {
   ${o.paid ? `<tr><td colspan="4" class="r">Paid in advance</td><td class="r">−${tk(o.paid)}</td></tr>` : ''}
   <tr class="due"><td colspan="4" class="r"><b>Amount to collect (COD)</b></td><td class="r"><b>${tk(o.cod)}</b></td></tr>
   </tfoot></table>
-  ${o.consignment_id ? `<p class="muted">Steadfast consignment ${esc(o.consignment_id)} · Tracking ${esc(o.tracking_code || '-')}</p>` : ''}
-  <p class="thanks">${esc(shop.footer || `Thank you for shopping with ${shop.name}!`)}</p>
-</div>`;
+  <div class="inv-foot">${o.consignment_id ? `<span>Steadfast consignment ${esc(o.consignment_id)} · Tracking ${esc(o.tracking_code || '-')}</span>` : ''}<span class="thanks">${esc(shop.footer || `Thank you for shopping with ${shop.name}!`)}</span></div>
+</div></div>`;
 }
+
+// Invoice paper: one A5 landscape per page, or two A5 landscape stacked on an A4 portrait sheet.
+const INVOICE_PAGE = { a5: '@page { size: 210mm 148mm; margin: 0; }', a4: '@page { size: 210mm 297mm; margin: 0; }' };
 
 function labelCard(o, shop) {
   return `<div class="label">
@@ -603,14 +607,22 @@ function labelCard(o, shop) {
 </div>`;
 }
 
-export function printPage(orders, type, shop) {
-  const body = type === 'label'
-    ? `<div class="labels">${orders.map((o) => labelCard(o, shop)).join('')}</div>`
-    : orders.map((o) => invoiceSheet(o, shop)).join('');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${type === 'label' ? 'Labels' : 'Invoices'} (${orders.length})</title>
-<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print ${type === 'label' ? 'print-labels' : 'print-invoices'}">
-<div class="noprint printbar"><b>${orders.length} ${type === 'label' ? 'label' : 'invoice'}${orders.length === 1 ? '' : 's'}</b> <button class="btn" data-print>Print</button></div>
-${body}<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
+export function printPage(orders, type, shop, layout = 'a5') {
+  if (type === 'label') {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Labels (${orders.length})</title>
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"></head><body class="print print-labels">
+<div class="noprint printbar"><b>${orders.length} label${orders.length === 1 ? '' : 's'}</b> <button class="btn" data-print>Print</button></div>
+<div class="labels">${orders.map((o) => labelCard(o, shop)).join('')}</div><script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
+  }
+  const lay = layout === 'a4' ? 'a4' : 'a5';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invoices (${orders.length})</title>
+<link rel="stylesheet" href="/public/style.css?v=${ASSET_V}"><style id="inv-page" data-a5="${INVOICE_PAGE.a5}" data-a4="${INVOICE_PAGE.a4}">${INVOICE_PAGE[lay]}</style></head><body class="print print-invoices lay-${lay}" data-inv-layout="${lay}">
+<div class="noprint printbar"><b>${orders.length} invoice${orders.length === 1 ? '' : 's'}</b>
+  <span class="lay-pick" role="group" aria-label="Paper"><button type="button" class="btn ghost" data-inv-lay="a5">A5 landscape</button><button type="button" class="btn ghost" data-inv-lay="a4">2 per A4 (cut line)</button></span>
+  <button class="btn" data-print>Print</button>
+  <small class="muted">In the print dialog choose Margins: None / Default and Scale: 100%.</small></div>
+<div class="inv-pages">${orders.map((o) => invoiceSheet(o, shop)).join('')}</div>
+<script src="/public/app.js?v=${ASSET_V}" defer></script></body></html>`;
 }
 
 // ---------------------------------------------------------------- products

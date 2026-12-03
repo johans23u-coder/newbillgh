@@ -383,7 +383,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const orders = repo.getOrders(ids);
     if (!orders.length) return page(req, res, 'Not found', V.notFoundPage(), { status: 404 });
     repo.markPrinted(orders.map((o) => o.id), type, req.user);
-    send(res, 200, V.printPage(orders, type, S().shop));
+    send(res, 200, V.printPage(orders, type, S().shop, req.url_.searchParams.get('layout')));
   }, { perm: 'orders.print:view' });
 
   on('GET', '/orders/picklist', (req, res) => {
