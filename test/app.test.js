@@ -775,7 +775,7 @@ describe('main app', () => {
 
   test('orders list: EcomDrive-style columns, tags, status tags, print tracking', async () => {
     const html = await (await admin.get('/orders?status=all')).text();
-    for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'Total', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>(<a [^>]*>)?${col}(<i class="sort-ic">.</i></a>)?</th>`), col);
+    for (const col of ['Date', 'Invoice', 'Customer', 'Note', 'Products', 'Tags', 'Status tags', 'Print', 'COD', 'Upload', 'User', 'Source']) assert.match(html, new RegExp(`<th[^>]*>(<a [^>]*>)?${col}(<i class="sort-ic">.</i></a>)?</th>`), col);
     for (const k of ['date', 'inv', 'print', 'up']) assert.match(html, new RegExp(`sort=${k}_desc`), k);
     assert.doesNotMatch(html, />With courier</, 'With courier tab removed');
     assert.match(html, /\d+ not uploaded<\/a>/);

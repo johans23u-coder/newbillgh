@@ -1198,3 +1198,6 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 .per-page a:hover { text-decoration: none; border-color: var(--brand); }
 .pager-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .pager-row .pager { margin: 0; }
+/* orders list: COD bold, total bill light */
+.otable .c-total .cod-big { font-size: 1.05rem; font-weight: 800; }
+.otable .c-total .bill-lite { color: #9aa39d; font-weight: 400; }
