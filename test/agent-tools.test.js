@@ -265,7 +265,8 @@ describe('orders search in all statuses; light orders list', () => {
       assert.doesNotMatch(await admin.text('/orders?status=pending&q=Findme'), new RegExp(`>${inv}<`), 'only this tab without the tick');
       const html = await admin.text('/orders?status=pending&q=Findme&all=1');
       assert.match(html, new RegExp(`>${inv}<`), 'found in Delivered');
-      assert.match(html, /name="all" value="1" checked> All statuses/);
+      assert.match(html, /<form class="all-search" method="get" action="\/orders" role="search"><input type="hidden" name="all" value="1">/);
+      assert.doesNotMatch(html, /All statuses<\/label>/, 'no tick any more');
       assert.match(html, /<summary aria-label="Order actions" title="Actions">⋮<\/summary><template class="lazy"><div class="menu">/);
       assert.match(await (await admin.get('/public/app.js')).text(), /template\.lazy/);
     } finally { app.server.close(); mock.server.close(); }

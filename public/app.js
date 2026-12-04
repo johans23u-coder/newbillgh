@@ -497,13 +497,12 @@ function pickBatch({ title, sub = '', options }) {
   f.addEventListener('change', (e) => { if (e.target.matches('select, input[type="date"]')) go(); });
   let t = null;
   f.addEventListener('input', (e) => { if (e.target.name === 'q') { clearTimeout(t); t = setTimeout(go, 450); } });
-  // 🔎 "All statuses": remembered for next time
-  const all = f.elements.all;
-  if (all && !f.elements.q.value) { let v = null; try { v = localStorage.getItem('ordersSearchAll'); } catch { /* ignore */ } all.checked = (v ?? '1') === '1'; } // on unless switched off
-  if (all) all.addEventListener('change', () => { try { localStorage.setItem('ordersSearchAll', all.checked ? '1' : '0'); } catch { /* ignore */ } });
   let last = '';
   try { last = sessionStorage.getItem('ordersFocus') || ''; sessionStorage.removeItem('ordersFocus'); } catch { /* ignore */ }
   if (last === 'q') { const q = f.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  // 🔎 the separate "Search all statuses" box next to the title searches by itself too
+  const af = document.querySelector('form.all-search');
+  if (af) { let t2 = null; af.elements.q.addEventListener('input', () => { clearTimeout(t2); t2 = setTimeout(() => { try { sessionStorage.setItem('ordersFocus', 'allq'); } catch { /* ignore */ } af.requestSubmit(); }, 450); }); if (last === 'allq') { const q = af.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
 })();
 
 // ---------- global helpers: copy, select-all, confirm, print, mobile nav ----------
