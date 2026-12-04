@@ -223,7 +223,7 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
     ['pending', 'confirmed'].includes(o.status) && canMove ? '<hr>' + mv('cancel', '✕ Cancel order', 'danger', o.consignment_id ? 'Cancel this order? It is already uploaded to Steadfast — cancel the parcel in your Steadfast panel too.' : 'Cancel this order? Stock goes back.') : '',
     can(user, 'admin') && o.status !== 'cancelled' ? `${['pending', 'confirmed'].includes(o.status) ? '' : '<hr>'}<a class="mi danger" href="/orders/${o.id}#force-cancel">⛔ Force cancel (admin)</a>` : '',
   ].filter(Boolean).join('');
-  return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><div class="menu">${items}</div></details>`;
+  return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><template class="lazy"><div class="menu">${items}</div></template></details>`; // built when opened
 }
 
 function tagCell(o, { allTags }) {
@@ -234,16 +234,16 @@ function tagCell(o, { allTags }) {
     chips.push(`<form method="post" action="/orders/${o.id}/tags" class="tag"><a href="/orders${qs({ tag: t })}" title="Show orders with this tag">${esc(t)}</a><input type="hidden" name="tag" value="${esc(t)}"><input type="hidden" name="action" value="remove"><button aria-label="Remove tag ${esc(t)}" title="Remove">×</button></form>`);
   }
   return `<div class="tags">${chips.join('')}
-    <details class="tagadd"><summary title="Add tag" aria-label="Add tag">+</summary>
+    <details class="tagadd"><summary title="Add tag" aria-label="Add tag">+</summary><template class="lazy">
       <form method="post" action="/orders/${o.id}/tags" class="pop"><input name="tag" list="all-tags" placeholder="Tag name" maxlength="40" required autocomplete="off"><button class="btn sm">Add</button></form>
-    </details></div>`;
+    </template></details></div>`;
 }
 
 function statusTagCell(o, { statusTags }) {
   const chips = o.status_tag_list.map((t) => `<form method="post" action="/orders/${o.id}/tags" class="stag"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><input type="hidden" name="action" value="remove"><span>${esc(t)}</span><button aria-label="Remove" title="Remove">×</button></form>`);
   const avail = statusTags.filter((t) => !o.status_tag_list.includes(t));
-  return `<div class="tags">${chips.join('')}${avail.length ? `<details class="tagadd"><summary title="Add status tag" aria-label="Add status tag">+</summary><div class="pop list">
-    ${avail.map((t) => `<form method="post" action="/orders/${o.id}/tags"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><button class="mi">${esc(t)}</button></form>`).join('')}</div></details>` : ''}</div>`;
+  return `<div class="tags">${chips.join('')}${avail.length ? `<details class="tagadd"><summary title="Add status tag" aria-label="Add status tag">+</summary><template class="lazy"><div class="pop list">
+    ${avail.map((t) => `<form method="post" action="/orders/${o.id}/tags"><input type="hidden" name="kind" value="status_tags"><input type="hidden" name="tag" value="${esc(t)}"><button class="mi">${esc(t)}</button></form>`).join('')}</div></template></details>` : ''}</div>`;
 }
 
 const dayText = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
@@ -320,12 +320,13 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
   ${f.per ? `<input type="hidden" name="per" value="${esc(f.per)}">` : ''}
   <input name="q" placeholder="Search: name, phone, invoice, parcel ID or product…" value="${esc(f.q)}" class="grow">
+  <label class="chk search-all" title="Search every status, not only this tab"><input type="checkbox" name="all" value="1" ${f.all ? 'checked' : ''}> All statuses</label>
   <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
   <select name="up" aria-label="Upload / print"><option value="">Upload &amp; print: all</option>${[['uploaded', 'Uploaded'], ['not_uploaded', 'Not uploaded'], ['printed', 'Printed'], ['not_printed', 'Not printed']].map(([k, t]) => `<option value="${k}" ${f.up === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
   <select name="source" aria-label="Source"><option value="">All sources</option>${sources.map((x) => `<option ${x === f.source ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
   <input type="date" name="from" value="${esc(f.from)}" aria-label="From date">
   <input type="date" name="to" value="${esc(f.to)}" aria-label="To date">
-  <button class="btn ghost">Filter</button>${Object.values(f).some(Boolean) ? '<a href="/orders" class="clear">Clear</a>' : ''}
+  <button class="btn ghost">Filter</button>${Object.entries(f).some(([k, v]) => k !== 'all' && v) ? '<a href="/orders" class="clear">Clear</a>' : ''}
 </form>
 <form id="bulk" method="post" action="/orders/bulk" class="bulkbar" data-bulk>
   <span class="muted" data-selected-count>0 selected</span>

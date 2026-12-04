@@ -253,3 +253,21 @@ describe('staff cancel from the ⋮ menu', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('orders search in all statuses; light orders list', () => {
+  test('“All statuses” searches every status from any tab; menus are built when opened', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const A = app.repo.saveProduct({ name: 'Search Gel', sku: '7911', price: 500, cost: 200, stock: 10, active: 1 });
+      const id = app.repo.createOrder({ customer_name: 'Findme Rahman', customer_phone: '01755500071', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id);
+      const inv = app.repo.getOrder(id).invoice_no;
+      assert.doesNotMatch(await admin.text('/orders?status=pending&q=Findme'), new RegExp(`>${inv}<`), 'only this tab without the tick');
+      const html = await admin.text('/orders?status=pending&q=Findme&all=1');
+      assert.match(html, new RegExp(`>${inv}<`), 'found in Delivered');
+      assert.match(html, /name="all" value="1" checked> All statuses/);
+      assert.match(html, /<summary aria-label="Order actions" title="Actions">⋮<\/summary><template class="lazy"><div class="menu">/);
+      assert.match(await (await admin.get('/public/app.js')).text(), /template\.lazy/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

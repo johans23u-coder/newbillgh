@@ -3,6 +3,14 @@ const fmt = (n) => '৳' + Math.round(n).toLocaleString('en-IN');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+// Orders list: row ⋮ menus and tag pop-ups are sent as <template> and built only when opened (a long list stays light)
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.open) return;
+  const tpl = d.querySelector(':scope > template.lazy');
+  if (tpl) tpl.replaceWith(tpl.content.cloneNode(true));
+}, true);
+
 /**
  * Keep a page's product list fresh without reloading the tab: re-reads the page in the background
  * (at most every 15 s, while you search) and swaps in the newest catalogue, e.g. products just added.
@@ -488,7 +496,11 @@ function pickBatch({ title, sub = '', options }) {
   const go = () => { try { sessionStorage.setItem('ordersFocus', document.activeElement?.name || ''); } catch { /* ignore */ } f.requestSubmit ? f.requestSubmit() : f.submit(); };
   f.addEventListener('change', (e) => { if (e.target.matches('select, input[type="date"]')) go(); });
   let t = null;
-  f.addEventListener('input', (e) => { if (e.target.name === 'q') { clearTimeout(t); t = setTimeout(go, 700); } });
+  f.addEventListener('input', (e) => { if (e.target.name === 'q') { clearTimeout(t); t = setTimeout(go, 450); } });
+  // 🔎 "All statuses": remembered for next time
+  const all = f.elements.all;
+  if (all && !f.elements.q.value) { let v = null; try { v = localStorage.getItem('ordersSearchAll'); } catch { /* ignore */ } all.checked = (v ?? '1') === '1'; } // on unless switched off
+  if (all) all.addEventListener('change', () => { try { localStorage.setItem('ordersSearchAll', all.checked ? '1' : '0'); } catch { /* ignore */ } });
   let last = '';
   try { last = sessionStorage.getItem('ordersFocus') || ''; sessionStorage.removeItem('ordersFocus'); } catch { /* ignore */ }
   if (last === 'q') { const q = f.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
@@ -1684,26 +1696,35 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   let favOnly = false; let shown = [];
   const filtered = () => {
     const sku = norm(skuIn.value).trim(); const words = norm(nameIn.value).trim().split(/\s+/).filter(Boolean);
-    let l = cat.filter((p) => !p.off && (!favOnly || p.fav) && (!sku || norm(p.sku).includes(sku)) && words.every((w) => norm(p.name).includes(w)));
-    l.sort((a, b) => (b.fav || 0) - (a.fav || 0) || (sku && norm(a.sku) === sku ? -1 : sku && norm(b.sku) === sku ? 1 : 0)
-      || (words[0] ? (norm(a.name).startsWith(words[0]) ? 0 : 1) - (norm(b.name).startsWith(words[0]) ? 0 : 1) : 0)
+    for (const p of cat) if (p._n === undefined) { p._n = norm(p.name); p._k = norm(p.sku); } // lower-case once, not on every key
+    let l = cat.filter((p) => !p.off && (!favOnly || p.fav) && (!sku || p._k.includes(sku)) && words.every((w) => p._n.includes(w)));
+    l.sort((a, b) => (b.fav || 0) - (a.fav || 0) || (sku && a._k === sku ? -1 : sku && b._k === sku ? 1 : 0)
+      || (words[0] ? (a._n.startsWith(words[0]) ? 0 : 1) - (b._n.startsWith(words[0]) ? 0 : 1) : 0)
       || (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0) || a.name.localeCompare(b.name));
     return l;
   };
   // New purchase: products already added to this purchase are shown in red
   const rowsBox = kind === 'purchase' ? document.querySelector(box.dataset.tbody) : null;
   const added = () => new Set(rowsBox ? [...rowsBox.querySelectorAll('[name="product_id"]')].map((i) => i.value) : []);
-  const draw = () => {
-    const all = filtered(); shown = all.slice(0, 80);
-    const inBill = added();
-    list.innerHTML = shown.length ? shown.map((p) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}${inBill.has(String(p.id)) ? ' qp-added' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
+  // drawn in small pieces: the first rows at once, more while scrolling the list (smooth typing with many products)
+  const STEP = kind === 'purchase' ? 12 : 24;
+  let all = []; let drawn = 0;
+  const itemHtml = (p, inBill) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}${inBill.has(String(p.id)) ? ' qp-added' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
       <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
       <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
         <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
-      <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`).join('')
-      + (all.length > shown.length ? `<p class="muted qp-more">${all.length - shown.length} more — type to narrow</p>` : '')
-      : `<p class="muted qp-none">${favOnly ? 'No favourites yet — tap ☆ on a product.' : 'No product matches.'}</p>`;
+      <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`;
+  const more = () => {
+    if (drawn >= all.length) return;
+    const inBill = added(); const next = all.slice(drawn, drawn + STEP); drawn += next.length;
+    list.insertAdjacentHTML('beforeend', next.map((p) => itemHtml(p, inBill)).join(''));
   };
+  const draw = () => {
+    all = filtered(); shown = all; drawn = 0;
+    if (!all.length) { list.innerHTML = `<p class="muted qp-none">${favOnly ? 'No favourites yet — tap ☆ on a product.' : 'No product matches.'}</p>`; return; }
+    list.innerHTML = ''; list.scrollTop = 0; more();
+  };
+  list.addEventListener('scroll', () => { if (list.scrollTop + list.clientHeight > list.scrollHeight - 120) more(); }, { passive: true });
   const addIt = (id, el) => {
     const y = window.scrollY;
     window.__qpAdd?.[kind]?.(id);
@@ -1725,7 +1746,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   if (rowsBox) new MutationObserver(() => { const inBill = added(); list.querySelectorAll('[data-qp]').forEach((el) => el.classList.toggle('qp-added', inBill.has(el.dataset.qp))); }).observe(rowsBox, { childList: true });
   favBtn.addEventListener('click', () => { favOnly = !favOnly; favBtn.setAttribute('aria-pressed', String(favOnly)); favBtn.classList.toggle('on', favOnly); draw(); });
   let t = null;
-  const later = () => { clearTimeout(t); t = setTimeout(draw, 100); };
+  const later = () => { clearTimeout(t); t = setTimeout(draw, 90); };
   skuIn.addEventListener('input', later); nameIn.addEventListener('input', later);
   // Enter: an exact SKU (barcode scanner) or the first product in the list is added
   [skuIn, nameIn].forEach((inp) => inp.addEventListener('keydown', (e) => {
