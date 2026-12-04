@@ -1407,3 +1407,11 @@ tbody tr:nth-child(n+25) { animation: none; }
 /* no ▲▼ increase / decrease arrows on any number box (price, cost, qty, stock …) — just type */
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Orders: duplicates pop next to Apply (only when there are duplicates) */
+.dup-pop { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 6px 12px; border-radius: 999px; background: #fdecea; border: 1.5px solid #e57373; color: #b71c1c; font-weight: 700; font-size: .88rem; text-decoration: none; white-space: nowrap; animation: dup-pulse 2.4s ease-in-out 3; }
+.dup-pop b { background: #c62828; color: #fff; border-radius: 999px; padding: 0 7px; font-size: .8rem; }
+.dup-pop:hover, .dup-pop.on { background: #c62828; color: #fff; text-decoration: none; }
+.dup-pop:hover b, .dup-pop.on b { background: #fff; color: #c62828; }
+@keyframes dup-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(198,40,40,0); } 50% { box-shadow: 0 0 0 5px rgba(198,40,40,.18); } }
+@media (prefers-reduced-motion: reduce) { .dup-pop { animation: none; } }
