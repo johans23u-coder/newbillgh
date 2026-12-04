@@ -556,6 +556,12 @@ describe('best-seller suggestions, purchase search box, risk check on the price 
     assert.equal((await admin.post('/purchases', f)).status, 303);
     assert.equal(app.repo.getProduct(A).stock, 50);
     assert.deepEqual(app.repo.lotsForProduct(A).map((l) => l.lot_no), ['L1', 'L2'], 'same product twice = two lots');
+    // the last batch + expiry come with the product, for the list (bold) and the "Old batch" tick on each line
+    const ph2 = await admin.text('/purchases/new');
+    const pc2 = JSON.parse(ph2.match(/id="p-catalog">([^]*?)<\/script>/)[1]).find((p) => p.id === A);
+    assert.deepEqual([pc2.lot, pc2.exp], ['L2', '2030-12-31']);
+    assert.match(ph2, /<label class="same-lot" hidden><input type="checkbox" class="use-last"> <span>Old batch/);
+    assert.match(await (await admin.get('/public/app.js')).text(), /Last batch <b>/);
   });
 
   test('agents check delivery risk on the price list; admin sees who checked what and how many', async () => {

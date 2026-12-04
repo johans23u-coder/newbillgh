@@ -256,6 +256,8 @@ ${C.kpis([
     const prods = repo.listProducts({ includeInactive: false });
     // previous purchase price of each product (unit cost on its latest purchase line)
     const lastCost = new Map(q('SELECT pi.product_id, pi.cost FROM purchase_items pi WHERE pi.id IN (SELECT MAX(id) FROM purchase_items WHERE product_id IS NOT NULL GROUP BY product_id)').all().map((r) => [r.product_id, r.cost]));
+    // batch (lot no.) and expiry of each product's latest purchase line — shown in the search list and offered as "same as last batch"
+    const lastLot = new Map(q("SELECT pi.product_id, pi.lot_no, pi.expiry FROM purchase_items pi WHERE pi.id IN (SELECT MAX(id) FROM purchase_items WHERE product_id IS NOT NULL AND COALESCE(lot_no, '') != '' GROUP BY product_id)").all().map((r) => [r.product_id, { lot: r.lot_no, exp: r.expiry || '' }]));
     const sp = req.url_.searchParams;
     const preset = extra.values?.items || sp.getAll('pick').map((x) => { const [id, qty] = x.split(':'); const p = repo.getProduct(Number(id)); return p ? { product_id: p.id, qty: Number(qty) || 1, cost: lastCost.get(p.id) ?? p.cost } : null; }).filter(Boolean);
     const v = extra.values || {};
@@ -263,7 +265,7 @@ ${C.kpis([
     const sold = repo.soldQtyByProduct();
     const low = ctx.S().lowStock;
     const s30 = repo.soldRecent(30);
-    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: lastCost.get(p.id) ?? (p.cost || 0), stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, fav: p.favorite ? 1 : 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0 }));
+    const catalog = prods.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', cost: lastCost.get(p.id) ?? (p.cost || 0), stock: p.stock, img: p.image_url || '', cat: p.category || '', sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, fav: p.favorite ? 1 : 0, low: p.stock <= (p.reorder_level ?? low) ? 1 : 0, ...(lastLot.has(p.id) ? { lot: lastLot.get(p.id).lot, exp: lastLot.get(p.id).exp } : {}) }));
     page(req, res, 'New purchase', `${tabs('new')}
 ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
 <form method="post" action="/purchases" id="purchase-form" data-items='${esc(JSON.stringify(preset))}'>
@@ -294,7 +296,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no. <span class="req">*</span></th><th class="w-exp">Expiry <span class="req">*</span></th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
   <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
   <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
-    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" autocapitalize="characters" spellcheck="false" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"></td><td><div class="exp-pick"><input type="hidden" name="expiry">
+    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" autocapitalize="characters" spellcheck="false" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"><label class="same-lot" hidden><input type="checkbox" class="use-last"> <span>Old batch <b class="sl-txt"></b></span></label></td><td><div class="exp-pick"><input type="hidden" name="expiry">
       <select class="exp-y" required aria-label="Expiry year"><option value="">Year</option>${Array.from({ length: 13 }, (_, k) => new Date().getFullYear() - 2 + k).map((y) => `<option>${y}</option>`).join('')}</select>
       <select class="exp-m" required aria-label="Expiry month"><option value="">Month</option>${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, k) => `<option value="${String(k + 1).padStart(2, '0')}">${m} (${k + 1})</option>`).join('')}</select>
       <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00">0 (month)</option>${Array.from({ length: 31 }, (_, k) => `<option value="${String(k + 1).padStart(2, '0')}">${k + 1}</option>`).join('')}</select></div></td>

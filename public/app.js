@@ -913,6 +913,13 @@ document.addEventListener('click', (e) => {
     tr.querySelector('[name="cost"]').value = item.cost ?? p.cost ?? 0;
     tr.querySelector('[name="lot_no"]').value = item.lot_no || '';
     setExpPick(tr, item.expiry || '');
+    // ✓ "Old batch": fills the last purchase's batch and expiry (untick clears them)
+    const same = tr.querySelector('.same-lot');
+    if (same && p.lot) {
+      same.hidden = false;
+      same.querySelector('.sl-txt').textContent = `${p.lot}${p.exp ? ` · ${String(p.exp).replace(/-00$/, '')}` : ''}`;
+      same.querySelector('.use-last').checked = Boolean(item.lot_no) && item.lot_no === p.lot && (item.expiry || '') === (p.exp || '');
+    }
     tr.classList.add('row-in');
     recalc(); syncEmpty();
     return tr;
@@ -920,8 +927,18 @@ document.addEventListener('click', (e) => {
   let items = [];
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
   items.forEach(add); syncEmpty();
-  // lot / batch in capitals while typing
+  tbody.addEventListener('change', (e) => {
+    const cb = e.target.closest?.('.use-last');
+    if (!cb) return;
+    const tr = cb.closest('tr'); const p = pById.get(tr.querySelector('[name="product_id"]').value);
+    if (!p?.lot) return;
+    tr.querySelector('[name="lot_no"]').value = cb.checked ? p.lot : '';
+    setExpPick(tr, cb.checked ? (p.exp || '') : '');
+    if (!cb.checked) tr.querySelector('[name="lot_no"]').focus(); else tr.querySelector('[name="qty"]').focus();
+  });
+  // lot / batch in capitals while typing; typing a different batch unticks "Old batch"
   tbody.addEventListener('input', (e) => {
+    if (e.target.name === 'lot_no') { const tr = e.target.closest('tr'); const cb = tr.querySelector('.use-last'); const p = pById.get(tr.querySelector('[name="product_id"]').value); if (cb && p) cb.checked = e.target.value.trim().toUpperCase() === String(p.lot || '').toUpperCase(); }
     const el = e.target;
     if (el.name !== 'lot_no') return;
     const up = el.value.toUpperCase();
@@ -1677,7 +1694,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
     const all = filtered(); shown = all.slice(0, 80);
     list.innerHTML = shown.length ? shown.map((p) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
       <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
-      <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}</span>
+      <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
         <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
       <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`).join('')
       + (all.length > shown.length ? `<p class="muted qp-more">${all.length - shown.length} more — type to narrow</p>` : '')
