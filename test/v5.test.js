@@ -562,6 +562,7 @@ describe('best-seller suggestions, purchase search box, risk check on the price 
     assert.deepEqual([pc2.lot, pc2.exp], ['L2', '2030-12-31']);
     assert.match(ph2, /<label class="same-lot" hidden><input type="checkbox" class="use-last"> <span>Old batch/);
     assert.match(await (await admin.get('/public/app.js')).text(), /Last batch <b>/);
+    assert.match(await (await admin.get('/public/app.js')).text(), /qp-added/, 'added products are red');
   });
 
   test('agents check delivery risk on the price list; admin sees who checked what and how many', async () => {

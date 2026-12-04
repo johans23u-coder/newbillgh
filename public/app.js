@@ -1690,9 +1690,13 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
       || (b.s30 || 0) - (a.s30 || 0) || (b.sold || 0) - (a.sold || 0) || a.name.localeCompare(b.name));
     return l;
   };
+  // New purchase: products already added to this purchase are shown in red
+  const rowsBox = kind === 'purchase' ? document.querySelector(box.dataset.tbody) : null;
+  const added = () => new Set(rowsBox ? [...rowsBox.querySelectorAll('[name="product_id"]')].map((i) => i.value) : []);
   const draw = () => {
     const all = filtered(); shown = all.slice(0, 80);
-    list.innerHTML = shown.length ? shown.map((p) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
+    const inBill = added();
+    list.innerHTML = shown.length ? shown.map((p) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}${inBill.has(String(p.id)) ? ' qp-added' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
       <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
       <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
         <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
@@ -1718,6 +1722,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
     const it = e.target.closest('[data-qp]'); if (it) addIt(it.dataset.qp, it);
   });
   list.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const it = e.target.closest('[data-qp]'); if (it) { e.preventDefault(); addIt(it.dataset.qp, it); } } });
+  if (rowsBox) new MutationObserver(() => { const inBill = added(); list.querySelectorAll('[data-qp]').forEach((el) => el.classList.toggle('qp-added', inBill.has(el.dataset.qp))); }).observe(rowsBox, { childList: true });
   favBtn.addEventListener('click', () => { favOnly = !favOnly; favBtn.setAttribute('aria-pressed', String(favOnly)); favBtn.classList.toggle('on', favOnly); draw(); });
   let t = null;
   const later = () => { clearTimeout(t); t = setTimeout(draw, 100); };
