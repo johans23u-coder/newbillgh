@@ -1377,3 +1377,6 @@ tr.gift-row td { background: #fffaf0; }
 
 /* New purchase: expiry is a plain box, saved as typed */
 #p-items .exp-in { width: 100%; min-width: 100px; }
+/* New purchase: a product already added to this purchase is red in the list */
+.qp-item.qp-added { border-color: #e57373; background: #fdecea; }
+.qp-item.qp-added .qp-nm, .qp-item.qp-added .qp-sk, .qp-item.qp-added .qp-lot b { color: #c62828; }
