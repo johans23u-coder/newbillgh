@@ -272,3 +272,16 @@ describe('orders search in all statuses; light orders list', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('duplicates pop next to Apply', () => {
+  test('shown with the count when there are duplicates, hidden when none', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      assert.doesNotMatch(await admin.text('/orders'), /class="dup-pop/, 'no duplicates → hidden');
+      const A = app.repo.saveProduct({ name: 'Dup Pop Gel', sku: '7931', price: 500, cost: 200, stock: 10, active: 1 });
+      for (let i = 0; i < 2; i++) app.repo.createOrder({ customer_name: 'Twice', customer_phone: '01755500091', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      const html = await admin.text('/orders');
+      assert.match(html, /<button class="btn sm">Apply<\/button><a class="dup-pop" href="\/orders\?cod=duplicate"[^>]*>⚠ Duplicates <b>2<\/b><\/a>/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

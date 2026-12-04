@@ -340,7 +340,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'courier.cod:edit') ? '<option value="cod_received">Mark COD received</option>' : ''}
     ${can(user, 'orders.status:edit') ? '<option value="cancel">Cancel orders</option>' : ''}
   </select>
-  <button class="btn sm">Apply</button>
+  <button class="btn sm">Apply</button>${dupCount ? `<a class="dup-pop${f.cod === 'duplicate' ? ' on' : ''}" href="/orders${qs({ cod: 'duplicate' })}" title="Same phone with more than one open order — click to see them">⚠ Duplicates <b>${dupCount}</b></a>` : ''}
   ${perNav}
 </form>
 ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed yet. <a href="/orders/needed" target="_blank">🛒 Print the products-needed list</a> to see what to buy.</p>' : ''}
