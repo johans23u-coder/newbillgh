@@ -758,8 +758,8 @@ body.nw-open{overflow:hidden}.wrap{padding-bottom:90px}
 ${list ? `<script>
 (()=>{const f=document.getElementById('ag-risk');if(!f)return;const out=document.getElementById('ag-risk-out');const btn=f.querySelector('button');
 const e=(t)=>String(t??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-// keep only digits; +880 / 880 / 88 in front is dropped so the number starts with 0
-const clean=(v)=>{let d=String(v||'').replace(/\\D/g,'');if(d.startsWith('880'))d=d.slice(2);else if(d.startsWith('88')&&d.length>=13)d=d.slice(2);return d.slice(0,11);};
+// same as the New order number box: Bangla digits → English, keep only digits; +880 / 880 / 88 in front is dropped so the number starts with 0
+const clean=(v)=>{let d=String(v||'').replace(/[০-৯]/g,(c)=>String(c.charCodeAt(0)-0x09E6)).replace(/\\D/g,'');if(d.startsWith('880'))d=d.slice(2);else if(d.startsWith('88')&&d.length>=13)d=d.slice(2);return d.slice(0,11);};
 let last='';// checks by itself as soon as a full number (01XXXXXXXXX) is typed or pasted
 f.phone.addEventListener('input',()=>{const v=clean(f.phone.value);if(v!==f.phone.value){f.phone.value=v;f.phone.setSelectionRange(v.length,v.length);}if(/^01[3-9]\\d{8}$/.test(v)&&v!==last&&!btn.disabled)f.requestSubmit();});
 f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.phone.value);f.phone.value=phone;if(!phone)return;last=phone;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
