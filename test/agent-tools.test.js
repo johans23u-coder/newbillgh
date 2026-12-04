@@ -103,6 +103,8 @@ describe('agent tools in the app', () => {
     assert.deepEqual([t.delivered, t.cancelled, t.returned], [0, 0, 0]);
     assert.deepEqual(t.orders.map((o) => o.status), ['Rider assigned · 01987654321', 'Parcel is on the way', 'Sent to courier', 'Packed', 'Pending']);
     assert.equal(t.orders[0].rider, '01987654321');
+    { const o4 = app.repo.getOrder(ids[4]); assert.equal(t.orders[0].cod, o4.total - o4.paid, 'COD bill = total − advance'); }
+    assert.match(await admin.text('/prices'), /'Jan','Feb'[^]*COD ৳/);
     // through the price list risk check
     const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
     const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) })).json();
