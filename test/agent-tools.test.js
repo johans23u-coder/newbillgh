@@ -228,3 +228,28 @@ describe('rider from the Steadfast parcel page; old history for agents', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('staff cancel from the ⋮ menu', () => {
+  test('pending orders (also uploaded ones) can be cancelled by staff; courier updates don’t reopen them', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      await admin.post('/users', { name: 'Mitu', username: 'mitu', password: 'staffpass1', role: 'staff' });
+      const staff = browser(app.base); await staff.login('mitu', 'staffpass1');
+      const A = app.repo.saveProduct({ name: 'Cancel Gel', sku: '7901', price: 500, cost: 200, stock: 10, active: 1 });
+      const mk = (ph) => app.repo.createOrder({ customer_name: 'C', customer_phone: ph, customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      const a = mk('01755500061'); const b = mk('01755500062');
+      app.ctx.db.prepare("UPDATE orders SET consignment_id = '555001', courier_status = 'in_review' WHERE id = ?").run(b);
+      const html = await staff.text('/orders?status=pending');
+      const menuOf = (id) => html.match(new RegExp(`value="${id}" name="order_id"><button class="mi danger"[^>]*>✕ Cancel order`));
+      assert.ok(menuOf(a), 'not uploaded'); assert.ok(menuOf(b), 'uploaded too');
+      assert.match(html, /already uploaded to Steadfast — cancel the parcel in your Steadfast panel too/);
+      const f = new URLSearchParams({ action: 'cancel' }); f.append('order_id', a); f.append('order_id', b);
+      await staff.post('/orders/bulk', f);
+      assert.match(staff.flash().text, /Cancelled 2 orders — also cancel .* in your Steadfast panel/);
+      assert.equal(app.repo.getOrder(a).status, 'cancelled'); assert.equal(app.repo.getOrder(b).status, 'cancelled');
+      const { applyCourierStatus } = await import('../src/steadfast.js');
+      applyCourierStatus(app.repo, b, 'pending');
+      assert.equal(app.repo.getOrder(b).status, 'cancelled', 'a courier update doesn’t reopen it');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
