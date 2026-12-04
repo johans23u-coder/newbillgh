@@ -54,3 +54,7 @@
 /* ✋ staff: who the alert was sent to and whether they checked it */
 .aud-staff { margin: 4px 0; font-size: .9em; } .aud-staff.unseen { color: #a15c00; } .aud-staff.seen { color: #1a7f37; }
 #my-checks .aud-noteform, .aud-list .aud-noteform input { min-width: 0; }
+
+/* 🎁 Gifts tab */
+.aud-gifts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.aud-gifts li { padding: 8px 12px; border-radius: 10px; background: #fbf7ef; border-left: 4px solid #d9a400; }

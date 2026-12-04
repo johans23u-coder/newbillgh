@@ -869,6 +869,20 @@ export function createRepo(db, opts) {
         COALESCE(SUM(status = 'returned'), 0) AS returned FROM orders WHERE customer_phone = ?`).get(phone);
       return { count: old + here, old, delivered: h.delivered, cancelled: h.cancelled, returned: h.returned, orders };
     },
+    /** The open (not yet shipped) order of a number, if any — a second one can't be created. */
+    pendingOrderFor(phone, exceptId = null) {
+      return q("SELECT id, invoice_no FROM orders WHERE customer_phone = ? AND status IN ('pending','confirmed') AND id != ? ORDER BY id DESC LIMIT 1").get(phone, exceptId || 0) || null;
+    },
+    /** 🎁 Orders with free products (price ৳0) for the auditor's Gifts tab: order — customer's order count — gifted products. */
+    giftLog({ from, to, staff = '', q: search = '' } = {}) {
+      const w = ["o.status != 'cancelled'", 'date(o.created_at, ?) BETWEEN ? AND ?']; const args = [tz, from, to];
+      if (staff) { w.push('o.created_by = ?'); args.push(staff); }
+      if (search) { w.push('(o.invoice_no LIKE ? OR o.customer_phone LIKE ? OR i.name LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
+      return q(`SELECT o.id, o.invoice_no, o.customer_phone, o.created_by, date(o.created_at, ?) AS day, group_concat(i.name || ' ×' || i.qty, ', ') AS gifts
+        FROM orders o JOIN order_items i ON i.order_id = o.id AND i.price = 0 AND i.product_id IS NOT NULL
+        WHERE ${w.join(' AND ')} GROUP BY o.id ORDER BY o.id DESC LIMIT 500`).all(tz, ...args)
+        .map((r) => { const seq = repo.customerSeq(r.customer_phone, r.id); return { id: r.id, href: `/orders/${r.id}`, invoice: r.invoice_no, seq, seqText: ordinal(seq), gifts: r.gifts, date: r.day, by: r.created_by }; });
+    },
     /** Last orders of a number for the New order page (newest first). */
     customerHistory(phone, limit = 10) {
       return q('SELECT id, invoice_no, status, packed_at, total, created_at FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit);

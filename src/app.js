@@ -358,9 +358,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     return values;
   };
 
+  const SEQ_BIG = [3, 5, 7, 10, 13, 15, 18, 20]; // New order: "this is the Xth order" is shown big only on these, and they need a gift
+  /** New order rules: one pending order per number; on the 3rd, 5th, 7th… order a gift (a product at ৳0) is required. */
+  const newOrderRules = (values) => {
+    const phone = normalizePhone(values.customer_phone);
+    if (!phone) return;
+    const open = repo.pendingOrderFor(phone);
+    if (open) throw new UserError(`${phone} already has a pending order (${open.invoice_no}). Add the products to that order instead of creating another one.`);
+    const seq = repo.customerSeq(phone);
+    const gift = values.items.some((i) => Number(i.product_id) && i.price !== undefined && String(i.price).trim() !== '' && Number(i.price) === 0);
+    if (SEQ_BIG.includes(seq) && !gift) throw new UserError(`This is ${phone}'s ${ordinal(seq)} order — add a gift: a product with price ৳0.`);
+  };
+
   on('POST', '/orders', async (req, res) => {
     const values = orderInput(await formBody(req));
     try {
+      newOrderRules(values);
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
@@ -687,19 +700,20 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
   }, { perm: 'customers:edit' });
 
-  const SEQ_BIG = [3, 5, 7, 10, 13, 15, 18, 20]; // New order: "this is the Xth order" is shown big only on these
   on('GET', '/customers/lookup', (req, res) => {
     const phone = normalizePhone(req.url_.searchParams.get('phone'));
     if (!phone) return json(res, 200, { found: false, valid: false });
     const c = repo.getCustomerByPhone(phone);
     const editing = repo.getOrder(Number(req.url_.searchParams.get('order')) || 0);
     const seq = editing && editing.customer_phone === phone ? editing.cust_seq : repo.customerSeq(phone);
-    const seqBig = SEQ_BIG.includes(seq); // big badge only on these order numbers
-    if (!c) return json(res, 200, { found: false, valid: true, seq, seqText: seq ? ordinal(seq) : '', seqBig });
+    const seqBig = SEQ_BIG.includes(seq); // big badge only on these order numbers (and a gift is needed)
+    const open = repo.pendingOrderFor(phone, editing && editing.customer_phone === phone ? editing.id : null);
+    const pending = open ? { id: open.id, invoice: open.invoice_no } : null;
+    if (!c) return json(res, 200, { found: false, valid: true, seq, seqText: seq ? ordinal(seq) : '', seqBig, pending, pending });
     const st = repo.customerStats(phone);
     json(res, 200, { found: true, valid: true, id: c.id, name: c.name, address: c.address, blocked: !!c.blocked, note: c.note,
       stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk, cancelled: st.cancelled },
-      old: c.old_orders || c.old_amount ? { orders: c.old_orders || 0, amount: c.old_amount || 0 } : null, seq, seqText: seq ? ordinal(seq) : '', seqBig,
+      old: c.old_orders || c.old_amount ? { orders: c.old_orders || 0, amount: c.old_amount || 0 } : null, seq, seqText: seq ? ordinal(seq) : '', seqBig, pending,
       history: repo.customerHistory(phone).map((o) => ({ id: o.id, invoice: o.invoice_no, status: o.status === 'pending' && o.packed_at ? 'packed' : o.status, total: o.total, date: String(o.created_at).slice(0, 10) })) });
   }, { perm: 'orders.list:view' });
 
@@ -1226,6 +1240,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     return photoHashes.get(url);
   };
   ctx.notifications = []; // 🔔 bell providers (auditor, checker, …)
+  ctx.auditorGifts = (f) => repo.giftLog(f); // 🎁 Gifts tab in the auditor
   for (const m of [notifications, inventory, purchases, hrm, reports, notify, risk, agentlink, tasks, checker, auditor, assistant]) m.install(ctx);
   // 🔔 your open tasks are in the bell too
   ctx.notifications.push((user) => {

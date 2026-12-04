@@ -1349,3 +1349,10 @@ button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: backgr
 .agent-paste-out { font-size: .88rem; }
 .agent-paste-out.ok { color: #1f6b3d; font-weight: 600; }
 .agent-paste-out.bad { color: #a61f1f; font-weight: 600; }
+
+/* New order: pending order for this number, 🎁 gift needed / gift rows */
+.ci-pending { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: #fdecea; color: #a61f1f; font-weight: 600; }
+.ci-pending a { color: #a61f1f; text-decoration: underline; }
+.ci-gift { margin-top: 6px; font-size: .78rem; font-weight: 700; color: #8a5a00; background: #fff4d6; border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
+tr.gift-row td { background: #fffaf0; }
+.it-list.gift-text { color: #8a5a00; font-weight: 700; }

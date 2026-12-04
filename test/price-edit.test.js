@@ -15,6 +15,8 @@ describe('order prices and higher discount bills', () => {
   });
   after(() => { app.server.close(); mock.server.close(); });
   const order = (lines, extra = {}) => {
+    // one pending order per number: close the earlier ones (cancelled, so the order count stays low — no gift needed)
+    app.ctx.db.prepare("UPDATE orders SET status = 'cancelled' WHERE customer_phone = ? AND status IN ('pending','confirmed')").run(extra.customer_phone || '01799000111');
     const f = new URLSearchParams({ customer_name: 'Rina', customer_phone: '01799000111', customer_address: 'House 1, Road 2, Mirpur, Dhaka', delivery_zone: 'inside', ...extra });
     for (const [pid, qty, price] of lines) { f.append('product_id', pid); f.append('qty', qty); if (price !== undefined) f.append('price', price); }
     return admin.post('/orders', f);
