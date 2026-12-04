@@ -1356,3 +1356,21 @@ button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: backgr
 .ci-gift { margin-top: 6px; font-size: .78rem; font-weight: 700; color: #8a5a00; background: #fff4d6; border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
 tr.gift-row td { background: #fffaf0; }
 .it-list.gift-text { color: #8a5a00; font-weight: 700; }
+
+/* New purchase: last batch in the product list, "Old batch" tick on each line, a smaller list showing 3 products */
+.qp-lot { font-weight: 500; color: #3d4a43; }
+.qp-lot b { font-weight: 800; color: #1f3d2c; }
+.same-lot { display: flex; align-items: center; gap: 5px; margin: 4px 0 0; font-size: .74rem; font-weight: 400; color: #4b5a52; cursor: pointer; white-space: nowrap; }
+.same-lot input { width: auto; margin: 0; }
+.same-lot b { font-weight: 800; }
+.qpick[data-qpick="purchase"] { padding: 10px; }
+.qpick[data-qpick="purchase"] .qp-filters { margin-bottom: 8px; gap: 8px; }
+.qpick[data-qpick="purchase"] .qp-filters input { padding: 7px 9px; }
+.qpick[data-qpick="purchase"] .qp-favbtn { width: 34px; height: 34px; font-size: 1rem; }
+.qpick[data-qpick="purchase"] .qp-list { gap: 6px; max-height: calc(3 * 70px + 2 * 6px + 4px); }
+.qpick[data-qpick="purchase"] .qp-item { grid-template-columns: 52px 1fr auto; gap: 10px; padding: 6px 8px; min-height: 70px; box-sizing: border-box; }
+.qpick[data-qpick="purchase"] .qp-img { width: 52px; height: 52px; }
+.qpick[data-qpick="purchase"] .qp-info { gap: 0; }
+.qpick[data-qpick="purchase"] .qp-nm, .qpick[data-qpick="purchase"] .qp-sk { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qpick[data-qpick="purchase"] .qp-nm { font-size: .85rem; }
+.qpick[data-qpick="purchase"] .qp-sk, .qpick[data-qpick="purchase"] .qp-meta { font-size: .74rem; }
