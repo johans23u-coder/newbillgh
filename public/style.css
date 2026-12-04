@@ -38,13 +38,27 @@ pre { background: #1d2a24; color: #dcefe3; padding: 12px; border-radius: 8px; ov
 .top .who small { color: #8fb39d; }
 .top .link { color: #cfdcd4; }
 .menu-toggle { display: none; margin-left: auto; background: none; border: 1px solid rgba(255,255,255,.25); color: #fff; border-radius: 8px; padding: 4px 10px; font-size: 1.1rem; cursor: pointer; }
-@media (max-width: 900px) {
+/* half-width screens (tablet / half a monitor): every menu item stays visible, wrapped under the shop name */
+@media (max-width: 900px) and (min-width: 561px) {
+  .top { flex-wrap: wrap; row-gap: 6px; padding: 8px 14px; }
+  .top nav { flex-basis: 100%; order: 3; gap: 2px; }
+  .top nav a { padding: 5px 8px; font-size: .92rem; }
+  .top nav .new { margin-left: 0; }
+  .top .bell-wrap { margin-left: auto; }
+  #nav .nav-pill { display: none; } #nav.has-pill a.on { background: rgba(255,255,255,.14); } /* wrapped menu: plain highlight */
+}
+/* phones: the ☰ menu */
+@media (max-width: 560px) {
   .top { flex-wrap: wrap; }
   .menu-toggle { display: block; }
   .top nav { display: none; flex-basis: 100%; flex-direction: column; align-items: stretch; }
   .top nav.open { display: flex; }
   .top nav .new { margin: 6px 0; justify-content: center; }
 }
+/* the bar stays on top while scrolling and gets slimmer */
+.top { transition: padding .2s ease, box-shadow .2s ease; }
+.top.slim { padding-top: 5px; padding-bottom: 5px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.top.slim nav a { padding-top: 4px; padding-bottom: 4px; }
 
 /* ---------- cards & layout ---------- */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; margin-bottom: 16px; box-shadow: var(--shadow); overflow-x: auto; }
