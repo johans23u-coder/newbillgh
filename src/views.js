@@ -304,6 +304,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     return `<th class="sortable ${cur} ${cls}"><a href="/orders${qs({ ...f, sort: next, page: '' })}" title="Sort by ${label.toLowerCase()} ${cur === 'desc' ? '(ascending)' : '(descending)'}">${label}<i class="sort-ic">${cur === 'asc' ? '▲' : cur === 'desc' ? '▼' : '⇅'}</i></a></th>`;
   };
   return `<div class="row"><h1>Orders <small class="muted">${total}</small> <a class="not-up${f.up === 'not_uploaded' ? ' on' : ''}" href="/orders${qs({ up: 'not_uploaded' })}" title="Pending and confirmed orders not uploaded to the courier yet">${notUploaded} not uploaded</a></h1>
+  <form class="all-search" method="get" action="/orders" role="search"><input type="hidden" name="all" value="1"><span aria-hidden="true">⌕</span><input type="search" name="q" value="${f.all ? esc(f.q) : ''}" placeholder="Search all statuses…" autocomplete="off" aria-label="Search orders in all statuses"></form>
   <div class="actions">
     ${can(user, 'orders.print:view') ? `<button type="button" class="btn ghost" data-picklist title="Tick orders below, then click to print their picking list">📋 Pick list</button>` : ''}
     <a class="btn ghost" href="/orders/needed" target="_blank" title="Products needed to confirm pending orders">🛒 Products needed</a>
@@ -319,8 +320,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
   ${f.cod ? `<input type="hidden" name="cod" value="${esc(f.cod)}">` : ''}
   ${f.sort ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
   ${f.per ? `<input type="hidden" name="per" value="${esc(f.per)}">` : ''}
-  <input name="q" placeholder="Search: name, phone, invoice, parcel ID or product…" value="${esc(f.q)}" class="grow">
-  <label class="chk search-all" title="Search every status, not only this tab"><input type="checkbox" name="all" value="1" ${f.all ? 'checked' : ''}> All statuses</label>
+  <input name="q" placeholder="Search: name, phone, invoice, parcel ID or product…" value="${f.all ? '' : esc(f.q)}" class="grow">
   <select name="tag" aria-label="Tag"><option value="">All tags</option>${[...new Set([...statusTags, ...allTags])].map((t) => `<option ${t === f.tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
   <select name="up" aria-label="Upload / print"><option value="">Upload &amp; print: all</option>${[['uploaded', 'Uploaded'], ['not_uploaded', 'Not uploaded'], ['printed', 'Printed'], ['not_printed', 'Not printed']].map(([k, t]) => `<option value="${k}" ${f.up === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
   <select name="source" aria-label="Source"><option value="">All sources</option>${sources.map((x) => `<option ${x === f.source ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
