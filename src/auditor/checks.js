@@ -88,7 +88,7 @@ export function runChecks(env) {
   if (env.lotsOn && !only) run('lots', () => {
     const lots = q('SELECT l.*, p.name, p.sku, p.stock FROM lots l JOIN products p ON p.id = l.product_id WHERE p.deleted_at IS NULL').all();
     count('lots', lots.length);
-    const expEnd = (e) => (/-00$/.test(e) ? `${e.slice(0, 8)}28` : e);
+    const expEnd = (e) => (!/^\d{4}-\d{2}-\d{2}$/.test(e) ? '9999-12-31' : /-00$/.test(e) ? `${e.slice(0, 8)}28` : e); // expiry typed as on the box (not a date) is never "expired"
     const lRec = (l, facts = []) => ({ type: 'lot', id: l.id, label: `${l.name} · Lot ${l.lot_no || '—'}`, href: `/inventory/lots?product=${l.product_id}&lot=${l.id}`, facts: [['Expiry', l.expiry || '—'], ['Left', l.qty_left], ...facts] });
     const expired = lots.filter((l) => l.qty_left > 0 && l.expiry && expEnd(l.expiry) < today);
     for (const l of expired) add({ rule: 'expired_stock', feature: 'lots', risk: 60, product_id: l.product_id, key: `${l.id}:${l.qty_left}`, reason: `${l.qty_left} pcs of ${l.name} (lot ${l.lot_no || '—'}) expired on ${l.expiry} but are still in stock and can be sold.`, evidence: ['Expired stock should be removed or written off'], records: [lRec(l)], suggest: 'Remove the expired units (Damaged / lost)' });

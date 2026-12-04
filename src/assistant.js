@@ -117,7 +117,7 @@ export function install(ctx) {
     list_suppliers: ({ query = '' }) => q("SELECT id, name, phone, active FROM suppliers WHERE name LIKE ? ORDER BY active DESC, name LIMIT 30").all(`%${query}%`),
     low_stock: () => repo.lowStockProducts().slice(0, 40).map((p) => ({ id: p.id, name: p.name, sku: p.sku, stock: p.stock, reorder_level: p.level ?? p.reorder_level, sold_30d: p.sold_30d, days_left: p.days_left })),
     expiring_lots: ({ days = 60 }) => q(`SELECT p.name, p.sku, l.lot_no, l.expiry, l.qty_left FROM lots l JOIN products p ON p.id = l.product_id
-        WHERE l.qty_left > 0 AND l.expiry IS NOT NULL AND l.expiry <= date('now', ?) ORDER BY l.expiry LIMIT 60`).all(`+${Math.min(730, Number(days) || 60)} days`),
+        WHERE l.qty_left > 0 AND l.expiry GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND l.expiry <= date('now', ?) ORDER BY l.expiry LIMIT 60`).all(`+${Math.min(730, Number(days) || 60)} days`),
     sales_summary: ({ period = 'today', from, to }) => {
       const now = Date.now(); let a; let b = dayStr(now);
       if (period === 'yesterday') { a = b = dayStr(now - 86400e3); } else if (period === '7d') a = dayStr(now - 6 * 86400e3);

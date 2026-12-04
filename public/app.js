@@ -912,7 +912,7 @@ document.addEventListener('click', (e) => {
     tr.querySelector('[name="qty"]').value = item.qty || 1;
     tr.querySelector('[name="cost"]').value = item.cost ?? p.cost ?? 0;
     tr.querySelector('[name="lot_no"]').value = item.lot_no || '';
-    setExpPick(tr, item.expiry || '');
+    tr.querySelector('[name="expiry"]').value = item.expiry || '';
     // ✓ "Old batch": fills the last purchase's batch and expiry (untick clears them)
     const same = tr.querySelector('.same-lot');
     if (same && p.lot) {
@@ -933,7 +933,7 @@ document.addEventListener('click', (e) => {
     const tr = cb.closest('tr'); const p = pById.get(tr.querySelector('[name="product_id"]').value);
     if (!p?.lot) return;
     tr.querySelector('[name="lot_no"]').value = cb.checked ? p.lot : '';
-    setExpPick(tr, cb.checked ? (p.exp || '') : '');
+    tr.querySelector('[name="expiry"]').value = cb.checked ? (p.exp || '') : '';
     if (!cb.checked) tr.querySelector('[name="lot_no"]').focus(); else tr.querySelector('[name="qty"]').focus();
   });
   // lot / batch in capitals while typing; typing a different batch unticks "Old batch"
@@ -944,8 +944,8 @@ document.addEventListener('click', (e) => {
     const up = el.value.toUpperCase();
     if (up !== el.value) { const a = el.selectionStart; const b = el.selectionEnd; el.value = up; try { el.setSelectionRange(a, b); } catch { /* ignore */ } }
   });
-  // keyboard: Lot → Year → Month → Day → Qty → Unit cost, Enter moves on (never saves the form by accident)
-  const order = ['lot_no', 'exp-y', 'exp-m', 'exp-d', 'qty', 'cost'];
+  // keyboard: Lot → Expiry → Qty → Unit cost, Enter moves on (never saves the form by accident)
+  const order = ['lot_no', 'expiry', 'qty', 'cost'];
   const keyOf = (el) => (el.name && order.includes(el.name) ? el.name : [...el.classList].find((c) => order.includes(c)));
   const fieldIn = (tr, k) => (k.startsWith('exp-') ? tr.querySelector(`.${k}`) : tr.querySelector(`[name="${k}"]`));
   const typed = new WeakMap(); // select → { s, t }
