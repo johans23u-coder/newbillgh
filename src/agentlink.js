@@ -687,6 +687,8 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-risk-out.low{background:#e3f4e8}.ag-risk-out.medium{background:#fff4d6}.ag-risk-out.high{background:#fdecea}.ag-risk-out.new{background:#eef2f7}
 .ag-shop{margin:8px 0 4px;padding-top:8px;border-top:1px dashed rgba(0,0,0,.12)}.ag-shop ul{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
 .ag-shop li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;background:#fff;border-radius:8px;padding:6px 9px;border-left:4px solid #9aa39d}.ag-shop li span{flex:1;min-width:120px}.ag-shop li small{color:#7c857f}
+.ag-hist{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.ag-hist span{background:#fff;border-radius:999px;padding:3px 10px;font-size:.85rem}.ag-hist .ok{color:#1f6b3d}.ag-hist .x{color:#c62828}
+.ag-shop li .cod{font-style:normal;font-weight:700;color:#3b4a40;white-space:nowrap}
 .ag-shop li.wait{border-color:#d9a400}.ag-shop li.go{border-color:#2f6fbf}.ag-shop li.ok{border-color:#2f7d4f}.ag-shop li.x{border-color:#c62828}.ag-shop li a{color:#2f6fbf;font-weight:700;text-decoration:none}
 .ag-risk-out .lv{font-weight:800;font-size:1rem}.ag-risk-out.low .lv{color:#1f6b3d}.ag-risk-out.medium .lv{color:#8a6100}.ag-risk-out.high .lv{color:#a61f1f}
 .ag-bar{height:8px;border-radius:99px;background:#f3d2cc;margin:6px 0;overflow:hidden}.ag-bar i{display:block;height:100%;background:#2f7d4f;border-radius:99px;animation:grow .8s cubic-bezier(.2,.8,.2,1) backwards}
@@ -758,11 +760,13 @@ ${list ? `<script>
 const e=(t)=>String(t??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // keep only digits; +880 / 880 / 88 in front is dropped so the number starts with 0
 const clean=(v)=>{let d=String(v||'').replace(/\\D/g,'');if(d.startsWith('880'))d=d.slice(2);else if(d.startsWith('88')&&d.length>=13)d=d.slice(2);return d.slice(0,11);};
-f.phone.addEventListener('input',()=>{const v=clean(f.phone.value);if(v!==f.phone.value){f.phone.value=v;f.phone.setSelectionRange(v.length,v.length);}});
-f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.phone.value);f.phone.value=phone;if(!phone)return;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
+let last='';// checks by itself as soon as a full number (01XXXXXXXXX) is typed or pasted
+f.phone.addEventListener('input',()=>{const v=clean(f.phone.value);if(v!==f.phone.value){f.phone.value=v;f.phone.setSelectionRange(v.length,v.length);}if(/^01[3-9]\\d{8}$/.test(v)&&v!==last&&!btn.disabled)f.requestSubmit();});
+f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.phone.value);f.phone.value=phone;if(!phone)return;last=phone;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
 try{const r=await fetch('/prices/risk',{method:'POST',body:new URLSearchParams({phone}),headers:{Accept:'application/json'}});const d=await r.json();
 if(r.status===401){location.reload();return;}
-const sh=d.shop?('<div class="ag-shop"><b>'+(d.shop.count?'🛍 '+d.shop.count+' order'+(d.shop.count>1?'s':'')+' with us':'🛍 No orders with us yet')+'</b>'+(d.shop.orders.length?'<ul>'+d.shop.orders.map(o=>'<li class="'+o.tone+'"><span>'+e(o.invoice)+' <small>'+e(o.date)+'</small></span><b>'+e(o.status)+'</b>'+(o.rider?'<a href="tel:'+e(o.rider)+'">📞 '+e(o.rider)+'</a>':'')+'</li>').join('')+'</ul>':'')+'</div>'):'';
+const md=(t)=>{const m=/^(\\d{4})-(\\d{2})-(\\d{2})/.exec(t||'');return m?['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m[2]-1]+' '+Number(m[3])+', '+m[1]:t;};// 2026-12-03 → Dec 3, 2026
+const sh=d.shop?('<div class="ag-shop"><b>'+(d.shop.count?'🛍 '+d.shop.count+' order'+(d.shop.count>1?'s':'')+' with us':'🛍 No orders with us yet')+'</b>'+(d.shop.count||d.shop.cancelled?'<div class="ag-hist"><span class="ok"><b>'+d.shop.delivered+'</b> delivered</span><span class="x"><b>'+d.shop.cancelled+'</b> cancelled</span>'+(d.shop.returned?'<span class="x"><b>'+d.shop.returned+'</b> returned</span>':'')+'</div>':'')+(d.shop.orders.length?'<ul>'+d.shop.orders.map(o=>'<li class="'+o.tone+'"><span>'+e(o.invoice)+' <small>'+e(md(o.date))+'</small></span><em class="cod">COD ৳'+Number(o.cod||0).toLocaleString('en-IN')+'</em><b>'+e(o.status)+'</b>'+(o.rider?'<a href="tel:'+e(o.rider)+'">📞 '+e(o.rider)+'</a>':'')+'</li>').join('')+'</ul>':'')+'</div>'):'';
 if(!d.valid){out.innerHTML=e(d.error||'Couldn’t check this number');}
 else if(!d.courier){out.innerHTML=e(d.error||'Couldn’t check courier history')+sh;}
 else{const c=d.courier;const pct=c.ratio??0;const lab={low:'✓ Low risk',medium:'⚠ Medium risk',high:'⛔ High risk',new:'No courier history'}[c.level];

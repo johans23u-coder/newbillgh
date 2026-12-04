@@ -100,14 +100,24 @@ describe('agent tools in the app', () => {
     assert.equal(app.repo.noteRider(ids[3], 'Parcel reached Mirpur hub'), false);
     const t = app.repo.customerTrack(phone);
     assert.equal(t.count, 5);
+    assert.deepEqual([t.delivered, t.cancelled, t.returned], [0, 0, 0]);
     assert.deepEqual(t.orders.map((o) => o.status), ['Rider assigned · 01987654321', 'Parcel is on the way', 'Sent to courier', 'Packed', 'Pending']);
     assert.equal(t.orders[0].rider, '01987654321');
+    { const o4 = app.repo.getOrder(ids[4]); assert.equal(t.orders[0].cod, o4.total - o4.paid, 'COD bill = total − advance'); }
+    assert.match(await admin.text('/prices'), /'Jan','Feb'[^]*COD ৳/);
     // through the price list risk check
     const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
     const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) })).json();
     assert.equal(d.shop.count, 5);
     assert.equal(d.shop.orders[0].status, 'Rider assigned · 01987654321');
     assert.match(await admin.text('/prices'), /ag-shop/);
+    assert.match(await admin.text('/prices'), /ag-hist/);
+    assert.match(await admin.text('/prices'), /f\.requestSubmit\(\)/, 'checks by itself when a full number is typed');
+    // past history: delivered and cancelled (cancelled shown in red)
+    const done = await makeOrder(admin, [[A, 1]], { extra }); db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(done);
+    const gone = await makeOrder(admin, [[A, 1]], { extra }); await admin.post(`/orders/${gone}/status`, { status: 'cancelled' });
+    const t2 = app.repo.customerTrack(phone);
+    assert.deepEqual([t2.count, t2.delivered, t2.cancelled], [6, 1, 1]);
     // Steadfast webhook tracking update stores the rider
     const o2 = await makeOrder(admin, [[A, 1]], { extra });
     db.prepare("UPDATE orders SET status = 'shipped', consignment_id = 'C9' WHERE id = ?").run(o2);
