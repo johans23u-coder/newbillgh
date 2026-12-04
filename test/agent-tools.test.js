@@ -101,7 +101,15 @@ describe('agent tools in the app', () => {
     const t = app.repo.customerTrack(phone);
     assert.equal(t.count, 5);
     assert.deepEqual([t.delivered, t.cancelled, t.returned], [0, 0, 0]);
-    assert.deepEqual(t.orders.map((o) => o.status), ['Rider assigned · 01987654321', 'Parcel is on the way', 'Sent to courier', 'Packed', 'Pending']);
+    assert.deepEqual(t.orders.map((o) => o.status), ['Rider assigned · 01987654321', 'Parcel is on the way', 'Preparing', 'Packed', 'Preparing'], 'uploaded but still pending = Preparing');
+    // shipped through the app: date = the day it went to the courier
+    await admin.post(`/orders/${ids[2]}/status`, { status: 'confirmed' });
+    await admin.post(`/orders/${ids[2]}/status`, { status: 'shipped' });
+    db.prepare("UPDATE orders SET created_at = '2026-01-05 10:00:00' WHERE id = ?").run(ids[2]);
+    const sent = app.repo.customerTrack(phone).orders.find((o) => o.invoice === app.repo.getOrder(ids[2]).invoice_no);
+    assert.equal(sent.status, 'Sent to courier'); assert.equal(sent.shipped, true);
+    assert.notEqual(sent.date, '2026-01-05', 'shipped date, not the order date');
+    assert.equal(sent.date, app.ctx.db.prepare("SELECT date(shipped_at, '+6 hours') AS d FROM orders WHERE id = ?").get(ids[2]).d);
     assert.equal(t.orders[0].rider, '01987654321');
     { const o4 = app.repo.getOrder(ids[4]); assert.equal(t.orders[0].cod, o4.total - o4.paid, 'COD bill = total − advance'); }
     assert.match(await admin.text('/prices'), /'Jan','Feb'[^]*COD ৳/);
@@ -109,7 +117,7 @@ describe('agent tools in the app', () => {
     const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
     const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) })).json();
     assert.equal(d.shop.count, 5);
-    assert.equal(d.shop.orders[0].status, 'Rider assigned · 01987654321');
+    assert.equal(d.shop.orders.find((o) => o.rider).status, 'Rider assigned · 01987654321');
     assert.match(await admin.text('/prices'), /ag-shop/);
     assert.match(await admin.text('/prices'), /ag-hist/);
     assert.match(await admin.text('/prices'), /f\.requestSubmit\(\)/, 'checks by itself when a full number is typed');

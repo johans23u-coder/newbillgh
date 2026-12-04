@@ -191,6 +191,7 @@ const MIGRATIONS = [
   ['orders', 'force_cancelled_at', 'TEXT'],
   ['orders', 'rider_phone', 'TEXT'], // from Steadfast tracking updates (rider assigned)
   ['orders', 'rider_at', 'TEXT'],
+  ['orders', 'shipped_at', 'TEXT'], // first time the order went to the courier (shipped or further)
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
@@ -377,6 +378,7 @@ export const expEnd = (e) => {
  * @param db  DatabaseSync
  * @param opts { settings: () => effective settings object, tz: '+6 hours' }
  */
+const COURIER_SIDE = ['shipped', 'in_transit', 'on_hold', 'pending_return', 'delivered', 'partial_delivered', 'returned'];
 export function createRepo(db, opts) {
   const q = (sql) => db.prepare(sql);
   const S = () => opts.settings();
@@ -841,23 +843,28 @@ export function createRepo(db, opts) {
     },
     /** For agents' delivery risk check: how many orders this number has with us and where the last ones are. */
     customerTrack(phone, limit = 5) {
+      // before the courier: Preparing / Packed (an upload alone isn't "sent"); from Shipped on: the courier's status
       const label = (o) => {
         if (o.status === 'cancelled') return ['Cancelled', 'x'];
         if (o.status === 'delivered') return ['Delivered', 'ok'];
         if (o.status === 'partial_delivered') return ['Partly delivered', 'ok'];
         if (o.status === 'returned') return ['Returned', 'x'];
         if (o.status === 'pending_return') return ['Returning', 'x'];
+        if (!COURIER_SIDE.includes(o.status)) return o.packed_at ? ['Packed', 'wait'] : ['Preparing', 'wait'];
         if (o.rider_at) return [o.rider_phone ? `Rider assigned · ${o.rider_phone}` : 'Rider assigned', 'go'];
         if (o.status === 'on_hold') return ['On hold at courier', 'go'];
-        if (o.status === 'in_transit' || /transit/i.test(o.courier_status || '')) return ['Parcel is on the way', 'go'];
-        if (o.status === 'shipped' || o.consignment_id) return ['Sent to courier', 'go'];
-        if (o.packed_at) return ['Packed', 'wait'];
-        return ['Pending', 'wait'];
+        if (o.status === 'in_transit') return ['Parcel is on the way', 'go'];
+        return ['Sent to courier', 'go'];
       };
       const old = q('SELECT old_orders FROM customers WHERE phone = ?').get(phone)?.old_orders || 0;
       const here = q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n;
-      const orders = q('SELECT id, invoice_no, status, packed_at, consignment_id, courier_status, rider_phone, rider_at, created_at, total, paid FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit)
-        .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: String(o.created_at).slice(0, 10), cod: Math.max(0, (o.total || 0) - (o.paid || 0)), status: text, tone, rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null }; });
+      // date: when it went to the courier once shipped (older orders: from the status history), before that the order date
+      const orders = q(`SELECT id, invoice_no, status, packed_at, rider_phone, rider_at, total, paid,
+        date(COALESCE(shipped_at, CASE WHEN status IN ('${COURIER_SIDE.join("','")}') THEN (SELECT MIN(e.created_at) FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'status'
+          AND (e.message LIKE '%→ shipped%' OR e.message LIKE '%→ in_transit%' OR e.message LIKE '%→ on_hold%' OR e.message LIKE '%→ delivered%' OR e.message LIKE '%→ partial_delivered%')) END, created_at), ?) AS day,
+        status IN ('${COURIER_SIDE.join("','")}') AS shipped
+        FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?`).all(tz, phone, limit)
+        .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: o.day, shipped: !!o.shipped, cod: Math.max(0, (o.total || 0) - (o.paid || 0)), status: text, tone, rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null }; });
       const h = q(`SELECT COALESCE(SUM(status IN ('delivered','partial_delivered')), 0) AS delivered, COALESCE(SUM(status = 'cancelled'), 0) AS cancelled,
         COALESCE(SUM(status = 'returned'), 0) AS returned FROM orders WHERE customer_phone = ?`).get(phone);
       return { count: old + here, old, delivered: h.delivered, cancelled: h.cancelled, returned: h.returned, orders };
@@ -1093,6 +1100,7 @@ export function createRepo(db, opts) {
           q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
         }
         q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+        if (COURIER_SIDE.includes(status)) q("UPDATE orders SET shipped_at = COALESCE(shipped_at, datetime('now')) WHERE id = ?").run(id);
         if (o.packed_at && ['pending', 'cancelled', 'returned'].includes(status)) {
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
         }
@@ -1727,6 +1735,10 @@ export function createRepo(db, opts) {
     },
   };
   repo.takeStockForPacked();
+  // orders already with the courier before shipped_at existed: take the day they went to the courier from the status history
+  q(`UPDATE orders SET shipped_at = (SELECT MIN(e.created_at) FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'status'
+      AND (e.message LIKE '%→ shipped%' OR e.message LIKE '%→ in_transit%' OR e.message LIKE '%→ on_hold%' OR e.message LIKE '%→ delivered%' OR e.message LIKE '%→ partial_delivered%'))
+    WHERE shipped_at IS NULL AND status IN ('${COURIER_SIDE.join("','")}')`).run();
   return repo;
 }
 
