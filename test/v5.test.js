@@ -818,7 +818,7 @@ describe('purchase lot / expiry required; risk check number clean-up', () => {
     assert.match(html, /const clean=/);
     mock.fraud = { total_parcels: 0, total_delivered: 0, total_cancelled: 0 };
     const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
-    for (const raw of ['+880 1712-345678', '8801712345678', '01712 345 678']) {
+    for (const raw of ['+880 1712-345678', '8801712345678', '01712 345 678', '০১৭১২৩৪৫৬৭৮', '+৮৮০ ১৭১২-৩৪৫৬৭৮']) {
       const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone: raw }) })).json();
       assert.equal(d.phone, '01712345678');
     }
