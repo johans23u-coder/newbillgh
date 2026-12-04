@@ -201,7 +201,7 @@ ${pages > 1 ? `<p class="pager">${pg > 1 ? `<a href="/inventory/ledger${qs({ ...
     const orderQ = (sp.get('order') || '').trim().slice(0, 40);
     const prods = repo.listProducts({ deleted: 'all' });
     const supName = new Map((ctx.purchases?.suppliers({ includeInactive: true }) || []).map((s) => [s.id, s.name]));
-    const soon = q(`SELECT l.*, p.name FROM lots l JOIN products p ON p.id = l.product_id WHERE l.qty_left > 0 AND l.expiry IS NOT NULL AND (CASE WHEN substr(l.expiry, 9, 2) = '00' THEN date(substr(l.expiry, 1, 7) || '-01', '+1 month', '-1 day') ELSE l.expiry END) <= date(?, '+30 days') ORDER BY l.expiry`).all(today());
+    const soon = q(`SELECT l.*, p.name FROM lots l JOIN products p ON p.id = l.product_id WHERE l.qty_left > 0 AND l.expiry GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND (CASE WHEN substr(l.expiry, 9, 2) = '00' THEN date(substr(l.expiry, 1, 7) || '-01', '+1 month', '-1 day') ELSE l.expiry END) <= date(?, '+30 days') ORDER BY l.expiry`).all(today());
     let body = `${inventoryTabs('lots')}
 <form class="filters" method="get"><select name="product" data-autosubmit><option value="">Choose a product to see its log…</option>${prods.map((p) => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</select><button class="btn ghost">Show</button>${pid ? '<a href="/inventory/lots">All lots</a>' : ''}</form>
 <p class="muted">Every purchase line is a lot. Orders take stock from the oldest lot first (first in, first out). Stock from before lots were used (opening stock, manual adjustments) counts as the oldest.</p>
