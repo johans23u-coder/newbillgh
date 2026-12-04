@@ -505,6 +505,15 @@ function pickBatch({ title, sub = '', options }) {
   if (af) { let t2 = null; af.elements.q.addEventListener('input', () => { clearTimeout(t2); t2 = setTimeout(() => { try { sessionStorage.setItem('ordersFocus', 'allq'); } catch { /* ignore */ } af.requestSubmit(); }, 450); }); if (last === 'allq') { const q = af.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
 })();
 
+// ---------- top bar: stays on top, slimmer once the page is scrolled ----------
+(() => {
+  const top = document.querySelector('header.top');
+  if (!top) return;
+  let on = false;
+  const set = () => { const want = window.scrollY > 40; if (want !== on) { on = want; top.classList.toggle('slim', on); document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); } };
+  window.addEventListener('scroll', set, { passive: true }); set();
+})();
+
 // ---------- number boxes: the mouse wheel scrolls the page, it never changes a price or quantity by accident ----------
 document.addEventListener('wheel', (e) => { const el = e.target; if (el instanceof HTMLInputElement && el.type === 'number' && document.activeElement === el) el.blur(); }, { passive: true });
 
