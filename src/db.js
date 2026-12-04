@@ -189,6 +189,8 @@ const MIGRATIONS = [
   ['products', 'untracked_cost', 'INTEGER'],
   ['products', 'deleted_at', 'TEXT'],
   ['orders', 'force_cancelled_at', 'TEXT'],
+  ['orders', 'rider_phone', 'TEXT'], // from Steadfast tracking updates (rider assigned)
+  ['orders', 'rider_at', 'TEXT'],
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
@@ -826,6 +828,37 @@ export function createRepo(db, opts) {
         ? q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled' AND id <= ?").get(phone, orderId).n
         : q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n + 1; // the next (new) order
       return old + n;
+    },
+    /** Steadfast tracking text that says a rider was assigned: keep the rider's number for the order. */
+    noteRider(id, message) {
+      const msg = String(message || '');
+      if (!/rider|delivery\s*man|deliveryman|রাইডার|ডেলিভারি\s*ম্যান/i.test(msg)) return false;
+      const o = q('SELECT customer_phone FROM orders WHERE id = ?').get(id);
+      if (!o) return false;
+      const nums = [...msg.replace(/(\d)[\s-]+(?=\d)/g, '$1').matchAll(/(?:\+?88)?(01[3-9]\d{8})(?!\d)/g)].map((m) => m[1]).filter((n) => n !== o.customer_phone);
+      q("UPDATE orders SET rider_at = COALESCE(rider_at, datetime('now')), rider_phone = COALESCE(?, rider_phone) WHERE id = ?").run(nums[0] || null, id);
+      return true;
+    },
+    /** For agents' delivery risk check: how many orders this number has with us and where the last ones are. */
+    customerTrack(phone, limit = 5) {
+      const label = (o) => {
+        if (o.status === 'cancelled') return ['Cancelled', 'x'];
+        if (o.status === 'delivered') return ['Delivered', 'ok'];
+        if (o.status === 'partial_delivered') return ['Partly delivered', 'ok'];
+        if (o.status === 'returned') return ['Returned', 'x'];
+        if (o.status === 'pending_return') return ['Returning', 'x'];
+        if (o.rider_at) return [o.rider_phone ? `Rider assigned · ${o.rider_phone}` : 'Rider assigned', 'go'];
+        if (o.status === 'on_hold') return ['On hold at courier', 'go'];
+        if (o.status === 'in_transit' || /transit/i.test(o.courier_status || '')) return ['Parcel is on the way', 'go'];
+        if (o.status === 'shipped' || o.consignment_id) return ['Sent to courier', 'go'];
+        if (o.packed_at) return ['Packed', 'wait'];
+        return ['Pending', 'wait'];
+      };
+      const old = q('SELECT old_orders FROM customers WHERE phone = ?').get(phone)?.old_orders || 0;
+      const here = q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n;
+      const orders = q('SELECT id, invoice_no, status, packed_at, consignment_id, courier_status, rider_phone, rider_at, created_at FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit)
+        .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: String(o.created_at).slice(0, 10), status: text, tone, rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null }; });
+      return { count: old + here, old, orders };
     },
     /** Last orders of a number for the New order page (newest first). */
     customerHistory(phone, limit = 10) {

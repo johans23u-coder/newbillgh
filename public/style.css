@@ -1182,6 +1182,8 @@ tr.row-prebook > td:first-child { box-shadow: inset 4px 0 0 #8d6e63; }
 @keyframes ci-line { from { transform: scaleX(0); } }
 @keyframes ci-pop { from { opacity: 0; transform: scale(.6) rotate(-6deg); } }
 @keyframes ci-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(211,47,47,.45); } 50% { box-shadow: 0 0 0 5px rgba(211,47,47,0); } }
+.ci-seq.ci-seq-sm { min-height: 0; min-width: 0; border-width: 1px; border-color: #e0d6d6; flex-direction: row; gap: 5px; padding: 4px 10px; animation: none; box-shadow: none; }
+.ci-seq.ci-seq-sm b { font-size: 1rem; color: #7a5a5a; }
 @media (max-width: 600px) { .customer-info.ci-rich { grid-template-columns: 1fr; } .ci-seq { flex-direction: row; gap: 8px; min-width: 0; } .ci-seq b { font-size: 2rem; } }
 @media (prefers-reduced-motion: reduce) { .ci-rich, .ci-rich * { animation: none !important; } }
 /* orders list: big customer order number under the invoice number */
@@ -1338,3 +1340,12 @@ button.ie.ie-ok { background: #e6f4ea; border-color: #81c784; transition: backgr
 .drawer-form input[name="cost"], .drawer-form input[name="price"] { -moz-appearance: textfield; appearance: textfield; }
 .drawer-form input[name="cost"]::-webkit-outer-spin-button, .drawer-form input[name="cost"]::-webkit-inner-spin-button,
 .drawer-form input[name="price"]::-webkit-outer-spin-button, .drawer-form input[name="price"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* New order: paste the agent's order message */
+.agent-paste { border: 1px dashed #b9c7d8; border-radius: 10px; background: #f6f9fc; padding: 8px 12px; margin-bottom: 12px; }
+.agent-paste summary { cursor: pointer; font-weight: 700; color: #2f5d8a; }
+.agent-paste textarea { width: 100%; margin-top: 8px; font-size: .9rem; }
+.agent-paste-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+.agent-paste-out { font-size: .88rem; }
+.agent-paste-out.ok { color: #1f6b3d; font-weight: 600; }
+.agent-paste-out.bad { color: #a61f1f; font-weight: 600; }

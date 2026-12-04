@@ -1,0 +1,123 @@
+// Agents: order count + where the customer's parcels are in the delivery risk check.
+// Staff: big "this is the Xth order" only on milestone numbers; paste an agent's order message into New order.
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { startMock, startApp, browser, makeOrder } from './helpers.js';
+import { parseAgentMessage } from '../src/agentmsg.js';
+
+const ST = { deliveryInside: 60, deliverySuburban: 100, deliveryOutside: 120 };
+const PRODUCTS = [{ id: 1, name: 'Rose Toner' }, { id: 2, name: 'Snail Cream 50ml' }, { id: 3, name: 'Old Gel', deleted_at: '2026-01-01' }];
+const msg = (o = {}) => [
+  'আপনার অর্ডারটি একবার মিলিয়ে নিন:',
+  'ডেলিভারি ঠিকানা:', 'মোবাইল: 01712345678', ...(o.addr ?? ['Rahima Akter', 'House 5, Road 3, Mirpur 10, Dhaka']), '',
+  ...(o.items ?? ['1) Rose Toner X 2 = ৳1,600', '2) Snail Cream 50ml X 1 = ৳950']), '',
+  `ডেলিভারি চার্জ: ৳${o.dc ?? 60}`,
+  `Total amount: ৳${o.total ?? '2,610'}`,
+  ...(o.adv === undefined ? ['💵Advance : ৳200', '', '✅Bill Amount: ৳2,410'] : o.adv), '',
+  'কোনো ভুল থাকলে অনুগ্রহ করে জানাবেন।',
+  'পার্সেল কুরিয়ারে হস্তান্তরের পর আর পরিবর্তনের সুযোগ নেই।',
+].join('\n');
+
+describe('agent order message → order details', () => {
+  test('reads number, name, address, products, counts, delivery, advance and bill', () => {
+    const d = parseAgentMessage(msg(), PRODUCTS, ST);
+    assert.equal(d.ok, true, d.error);
+    assert.equal(d.phone, '01712345678');
+    assert.equal(d.name, 'Rahima Akter');
+    assert.equal(d.address, 'House 5, Road 3, Mirpur 10, Dhaka');
+    assert.deepEqual(d.items, [{ product_id: 1, name: 'Rose Toner', qty: 2, price: 800 }, { product_id: 2, name: 'Snail Cream 50ml', qty: 1, price: 950 }]);
+    assert.equal(d.pcs, 3);
+    assert.equal(d.delivery_charge, 60); assert.equal(d.zone, 'inside');
+    assert.equal(d.total, 2610); assert.equal(d.paid, 200); assert.equal(d.bill, 2410);
+  });
+  test('without advance, Windows line ends, outside Dhaka, address only', () => {
+    const d = parseAgentMessage(msg({ adv: [], dc: 120, total: '2,670', addr: ['Sylhet sadar, near the jame mosque, house 12'] }).replace(/\n/g, '\r\n'), PRODUCTS, ST);
+    assert.equal(d.ok, true, d.error);
+    assert.equal(d.paid, 0); assert.equal(d.bill, 2670); assert.equal(d.zone, 'outside');
+    assert.equal(d.name, ''); assert.equal(d.address, 'Sylhet sadar, near the jame mosque, house 12');
+  });
+  test('anything not in the agent format is refused', () => {
+    const bad = (t, re) => { const d = parseAgentMessage(t, PRODUCTS, ST); assert.equal(d.ok, false); assert.match(d.error, re); };
+    bad('Rose Toner 2 pcs, 01712345678, Mirpur', /isn’t an agent order message/);
+    bad(msg().replace('মোবাইল: 01712345678\n', ''), /মোবাইল/);
+    bad(msg({ items: ['1) Rose Toner X 2 = ৳1,600', '3) Snail Cream 50ml X 1 = ৳950'] }), /out of order/);
+    bad(msg({ items: ['1) Mystery Serum X 1 = ৳2,550'] }), /isn’t in the product list/);
+    bad(msg({ items: ['1) Old Gel X 1 = ৳2,550'] }), /isn’t in the product list/); // deleted product
+    bad(msg({ total: '2,700' }), /don’t add up/);
+    bad(msg({ adv: ['💵Advance : ৳200', '', '✅Bill Amount: ৳2,000'] }), /don’t add up/);
+    bad(msg().replace('ডেলিভারি চার্জ: ৳60\n', ''), /ডেলিভারি চার্জ/);
+    bad(`${msg()}\nextra note`, /unexpected line/);
+  });
+});
+
+describe('agent tools in the app', () => {
+  let mock; let app; let admin; let A;
+  before(async () => {
+    mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123');
+    A = app.repo.saveProduct({ name: 'Rose Toner', sku: '7701', price: 900, cost: 300, stock: 50, active: 1 });
+  });
+  after(() => { app.server.close(); mock.server.close(); });
+
+  test('New order has the paste box; the message fills the order (staff only, not on edit)', async () => {
+    const page = await admin.text('/orders/new');
+    assert.match(page, /id="agent-paste"[^]*Paste agent’s order message[^]*id="agent-msg"/);
+    const r = await admin.post('/orders/agent-message', { text: msg({ items: ['1) Rose Toner X 3 = ৳2,400'], total: '2,460', adv: [] }) });
+    const d = await r.json();
+    assert.equal(d.ok, true, d.error);
+    assert.deepEqual(d.items, [{ product_id: A, name: 'Rose Toner', qty: 3, price: 800 }]);
+    assert.equal((await (await admin.post('/orders/agent-message', { text: 'hello' })).json()).ok, false);
+    const id = await makeOrder(admin, [[A, 1]]);
+    assert.doesNotMatch(await admin.text(`/orders/${id}/edit`), /id="agent-paste"/);
+    assert.doesNotMatch(await admin.text('/prices'), /id="agent-paste"/, 'agent order builder unchanged');
+  });
+
+  test('big order number only on the 3rd, 5th, 7th, 10th, 13th, 15th, 18th and 20th order', async () => {
+    const phone = '01755500011';
+    const extra = { customer_phone: phone, customer_name: 'Milestone' };
+    const look = async () => (await (await admin.get(`/customers/lookup?phone=${phone}`)).json());
+    assert.equal((await look()).seqBig, false, '1st');
+    await makeOrder(admin, [[A, 1]], { extra });
+    assert.deepEqual([(await look()).seq, (await look()).seqBig], [2, false]);
+    await makeOrder(admin, [[A, 1]], { extra });
+    assert.deepEqual([(await look()).seq, (await look()).seqBig], [3, true]);
+    await makeOrder(admin, [[A, 1]], { extra });
+    assert.equal((await look()).seqBig, false, '4th');
+    app.ctx.db.prepare('UPDATE customers SET old_orders = 16 WHERE phone = ?').run(phone); // 16 old + 3 here → next is 20th
+    assert.deepEqual([(await look()).seq, (await look()).seqBig], [20, true]);
+  });
+
+  test('agents see the order count and where each parcel is: pending, packed, sent to courier, on the way, rider + number', async () => {
+    const phone = '01766600022';
+    const extra = { customer_phone: phone, customer_name: 'Track Me' };
+    const ids = [];
+    for (let i = 0; i < 5; i++) ids.push(await makeOrder(admin, [[A, 1]], { extra }));
+    const db = app.ctx.db;
+    db.prepare("UPDATE orders SET packed_at = datetime('now') WHERE id = ?").run(ids[1]);
+    db.prepare("UPDATE orders SET consignment_id = 'C1', courier_status = 'pending' WHERE id = ?").run(ids[2]);
+    db.prepare("UPDATE orders SET status = 'in_transit', consignment_id = 'C2' WHERE id = ?").run(ids[3]);
+    db.prepare("UPDATE orders SET status = 'shipped', consignment_id = 'C3' WHERE id = ?").run(ids[4]);
+    assert.equal(app.repo.noteRider(ids[4], 'Your parcel is assigned to rider Karim (01-987 654321)'), true);
+    assert.equal(app.repo.noteRider(ids[3], 'Parcel reached Mirpur hub'), false);
+    const t = app.repo.customerTrack(phone);
+    assert.equal(t.count, 5);
+    assert.deepEqual(t.orders.map((o) => o.status), ['Rider assigned · 01987654321', 'Parcel is on the way', 'Sent to courier', 'Packed', 'Pending']);
+    assert.equal(t.orders[0].rider, '01987654321');
+    // through the price list risk check
+    const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+    const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) })).json();
+    assert.equal(d.shop.count, 5);
+    assert.equal(d.shop.orders[0].status, 'Rider assigned · 01987654321');
+    assert.match(await admin.text('/prices'), /ag-shop/);
+    // Steadfast webhook tracking update stores the rider
+    const o2 = await makeOrder(admin, [[A, 1]], { extra });
+    db.prepare("UPDATE orders SET status = 'shipped', consignment_id = 'C9' WHERE id = ?").run(o2);
+    app.repo.setSettings({ sf_webhook_token: 'hooktok' });
+    const token = app.ctx.sfConfig().webhookToken;
+    assert.equal(token, 'hooktok');
+    {
+      const w = await fetch(`${app.base}/webhooks/steadfast`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ notification_type: 'tracking_update', consignment_id: 'C9', tracking_message: 'Rider assigned: Sumon 01811223344' }) });
+      assert.equal(w.status, 200);
+      assert.equal(app.repo.getOrder(o2).rider_phone, '01811223344');
+    }
+  });
+});

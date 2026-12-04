@@ -190,6 +190,38 @@ function pickBatch({ title, sub = '', options }) {
   items.forEach(addRow);
   recalc();
 
+  // 📋 agent's copied order message → fill the form (only when it is exactly in the agent message format)
+  const agentMsg = document.getElementById('agent-msg');
+  if (agentMsg) {
+    const out = document.getElementById('agent-out');
+    const btn = document.getElementById('agent-fill');
+    const setF = (name, val) => { const f = form.elements[name]; if (f && val !== undefined && val !== null && val !== '') { f.value = val; f.dispatchEvent(new Event('input', { bubbles: true })); f.dispatchEvent(new Event('change', { bubbles: true })); } };
+    const fill = async () => {
+      const text = agentMsg.value.trim();
+      if (!text) { out.className = 'agent-paste-out'; out.textContent = ''; return; }
+      btn.disabled = true; out.className = 'agent-paste-out'; out.textContent = 'Reading…';
+      try {
+        const r = await fetch('/orders/agent-message', { method: 'POST', body: new URLSearchParams({ text }), headers: { Accept: 'application/json' } });
+        const d = await r.json();
+        if (!d.ok) { out.className = 'agent-paste-out bad'; out.textContent = `✕ ${d.error || 'Not an agent order message'} — nothing filled.`; return; }
+        $$('tr', tbody).forEach((tr) => tr.remove()); // the message is the whole order
+        d.items.forEach((it) => addRow({ product_id: it.product_id, qty: it.qty, price: it.price }));
+        if (d.zone) setF('delivery_zone', d.zone);
+        setF('delivery_charge', d.delivery_charge);
+        form.elements.paid.value = d.paid || 0;
+        setF('customer_address', d.address);
+        if (d.name) setF('customer_name', d.name);
+        setF('customer_phone', d.phone); // last: the customer lookup runs on the number
+        recalc();
+        const shown = ($('#total').textContent || '').replace(/[^\d]/g, '');
+        out.className = 'agent-paste-out ok';
+        out.textContent = `✓ Filled: ${d.phone} · ${d.items.length} product${d.items.length > 1 ? 's' : ''} (${d.pcs} pcs) · total ৳${d.total.toLocaleString('en-IN')}${d.paid ? ` · advance ৳${d.paid.toLocaleString('en-IN')} · bill ৳${d.bill.toLocaleString('en-IN')}` : ''}${d.name ? '' : ' · type the customer name'}${shown && Number(shown) !== d.total ? ' ⚠ total on the form differs — check the discount' : ''}`;
+      } catch { out.className = 'agent-paste-out bad'; out.textContent = 'Couldn’t read the message — try again.'; } finally { btn.disabled = false; }
+    };
+    btn.addEventListener('click', fill);
+    agentMsg.addEventListener('paste', () => setTimeout(fill, 0));
+  }
+
   tbody.addEventListener('click', (e) => {
     if (e.target.classList.contains('remove')) {
       const tr = e.target.closest('tr');
@@ -290,7 +322,7 @@ function pickBatch({ title, sub = '', options }) {
       // big "8th" badge: which order of this customer this one is
       const seqBadge = () => {
         if (!d.seqText) return null;
-        const b = el('div', 'ci-seq');
+        const b = el('div', d.seqBig ? 'ci-seq' : 'ci-seq ci-seq-sm'); // big only on the 3rd, 5th, 7th, 10th, 13th, 15th, 18th, 20th order
         const num = el('b', null, d.seqText);
         b.append(el('small', null, 'This is the'), num, el('small', null, 'order'));
         b.title = 'Old imported orders + orders here (cancelled not counted)';
