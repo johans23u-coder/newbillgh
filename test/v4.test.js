@@ -170,7 +170,7 @@ describe('lots / batches, expiry and FIFO', () => {
     assert.equal((await admin.post('/purchases', purchase({ supplier_id: sid2, date: '2026-10-05' }, [{ product_id: P, qty: 5, cost: 420, lot_no: 'LOT-B', expiry: '2027-06-30' }]))).status, 303);
     assert.equal(app.repo.getProduct(P).stock, 9);
     // bad expiry is rejected
-    assert.equal((await admin.post('/purchases', purchase({ supplier_id: sid }, [{ product_id: P, qty: 1, lot_no: 'X', expiry: '31/12/2027' }]))).status, 400);
+    assert.equal((await admin.post('/purchases', purchase({ supplier_id: sid }, [{ product_id: P, qty: 1, lot_no: 'X', expiry: '' }]))).status, 400); // expiry is required (any text, saved as typed)
 
     // order 1 takes 3: 1 untracked (oldest) + 2 from LOT-A
     const o1 = await makeOrder(admin, [[P, 3]], { status: 'confirmed' });

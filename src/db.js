@@ -370,6 +370,7 @@ const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 /** Expiry "yyyy-mm-00" means only the month is printed: it's good until the last day of that month. */
 export const expEnd = (e) => {
   const s = String(e || '');
+  if (!isDate(s)) return '9999-12-31'; // typed as written on the box (e.g. 123456): not read as a date, never "expired"
   if (!/^\d{4}-\d{2}-00$/.test(s)) return s;
   const [y, m] = s.split('-').map(Number);
   return `${s.slice(0, 8)}${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
@@ -1539,7 +1540,7 @@ export function createRepo(db, opts) {
     addLot({ product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty, cost, received_at }) {
       refreshCost(product_id); // freezes the cost of older stock before this lot counts
       const lotId = Number(q('INSERT INTO lots (product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty_in, qty_left, cost, received_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, datetime(\'now\')))')
-        .run(product_id, String(lot_no || '').trim().slice(0, 60) || null, isDate(expiry) ? expiry : null, supplier_id || null, purchase_id || null, purchase_item_id || null, qty, qty, cost || 0, received_at || null).lastInsertRowid);
+        .run(product_id, String(lot_no || '').trim().slice(0, 60) || null, String(expiry || '').trim().slice(0, 20) || null, supplier_id || null, purchase_id || null, purchase_item_id || null, qty, qty, cost || 0, received_at || null).lastInsertRowid);
       refreshCost(product_id);
       return lotId;
     },
