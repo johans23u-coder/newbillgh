@@ -505,6 +505,9 @@ function pickBatch({ title, sub = '', options }) {
   if (af) { let t2 = null; af.elements.q.addEventListener('input', () => { clearTimeout(t2); t2 = setTimeout(() => { try { sessionStorage.setItem('ordersFocus', 'allq'); } catch { /* ignore */ } af.requestSubmit(); }, 450); }); if (last === 'allq') { const q = af.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
 })();
 
+// ---------- number boxes: the mouse wheel scrolls the page, it never changes a price or quantity by accident ----------
+document.addEventListener('wheel', (e) => { const el = e.target; if (el instanceof HTMLInputElement && el.type === 'number' && document.activeElement === el) el.blur(); }, { passive: true });
+
 // ---------- global helpers: copy, select-all, confirm, print, mobile nav ----------
 document.addEventListener('click', (e) => {
   const copy = e.target.closest('[data-copy]');

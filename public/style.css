@@ -1389,3 +1389,7 @@ tbody tr:nth-child(n+25) { animation: none; }
 .all-search span { color: #7a68b8; }
 .all-search input { border: 0; outline: none; background: transparent; padding: 8px 2px; width: 100%; font: inherit; }
 .all-search:focus-within { border-color: #6b55c9; box-shadow: 0 0 0 3px rgba(107,85,201,.15); }
+
+/* no ▲▼ increase / decrease arrows on any number box (price, cost, qty, stock …) — just type */
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
