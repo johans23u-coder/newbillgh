@@ -694,9 +694,10 @@ export function createRepo(db, opts) {
       if (deleted === true) where.push('deleted_at IS NOT NULL'); else if (deleted !== 'all') where.push('deleted_at IS NULL');
       if (!includeInactive) where.push('active = 1');
       if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
-      return q(`SELECT p.*, COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
-          WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty
-        FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${PRODUCT_SORTS[sort] || 'active DESC, category, name'}`).all(...args);
+      // pending qty: one pass over the (few) pending orders instead of one search per product
+      return q(`SELECT p.*, COALESCE(pq.n, 0) AS pending_qty
+        FROM products p LEFT JOIN (SELECT i.product_id, SUM(i.qty) AS n FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.status = 'pending' GROUP BY i.product_id) pq ON pq.product_id = p.id
+        ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${PRODUCT_SORTS[sort] || 'active DESC, category, name'}`).all(...args);
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
     /** Delete = hide everywhere; orders, stock ledger, lots and purchases keep their history. Can be restored. */
