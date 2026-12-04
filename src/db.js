@@ -858,7 +858,9 @@ export function createRepo(db, opts) {
       const here = q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n;
       const orders = q('SELECT id, invoice_no, status, packed_at, consignment_id, courier_status, rider_phone, rider_at, created_at FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?').all(phone, limit)
         .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: String(o.created_at).slice(0, 10), status: text, tone, rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null }; });
-      return { count: old + here, old, orders };
+      const h = q(`SELECT COALESCE(SUM(status IN ('delivered','partial_delivered')), 0) AS delivered, COALESCE(SUM(status = 'cancelled'), 0) AS cancelled,
+        COALESCE(SUM(status = 'returned'), 0) AS returned FROM orders WHERE customer_phone = ?`).get(phone);
+      return { count: old + here, old, delivered: h.delivered, cancelled: h.cancelled, returned: h.returned, orders };
     },
     /** Last orders of a number for the New order page (newest first). */
     customerHistory(phone, limit = 10) {
