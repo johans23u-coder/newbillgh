@@ -367,14 +367,30 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const open = repo.pendingOrderFor(phone);
     if (open) throw new UserError(`${phone} already has a pending order (${open.invoice_no}). Add the products to that order instead of creating another one.`);
     const seq = repo.customerSeq(phone);
-    const gift = values.items.some((i) => Number(i.product_id) && i.price !== undefined && String(i.price).trim() !== '' && Number(i.price) === 0);
-    if (SEQ_BIG.includes(seq) && !gift) throw new UserError(`This is ${phone}'s ${ordinal(seq)} order — add a gift: a product with price ৳0.`);
+    const gift = values.items.some(isGift);
+    if (SEQ_BIG.includes(seq) && !gift) throw new UserError(`🎁 This is ${phone}'s ${ordinal(seq)} order — add a gift: a product with price ৳0.`);
+  };
+  // 🎁 a gift (price ৳0) may be worth at most 10% of the other products in the order (gift at its regular price)
+  const isGift = (i) => Number(i.product_id) > 0 && i.price !== undefined && i.price !== null && String(i.price).trim() !== '' && Number(i.price) === 0;
+  const giftRule = (items) => {
+    const gifts = items.filter(isGift);
+    if (!gifts.length) return;
+    const qty = (i) => Math.max(1, Math.round(Number(i.qty) || 1));
+    const giftValue = gifts.reduce((t, i) => t + (repo.getProduct(Number(i.product_id))?.price || 0) * qty(i), 0);
+    const others = items.filter((i) => Number(i.product_id) > 0 && !isGift(i)).reduce((t, i) => {
+      const p = repo.getProduct(Number(i.product_id));
+      const price = i.price !== undefined && i.price !== null && String(i.price).trim() !== '' ? Number(i.price) || 0 : (p ? repo.listPrice(p) : 0);
+      return t + price * qty(i);
+    }, 0);
+    const max = Math.floor(others * 0.1);
+    if (giftValue > max) throw new UserError(`🎁 Gift value ${V.tk(giftValue)} is more than 10% of the other products (${V.tk(others)}). Choose a gift worth up to ${V.tk(max)}.`);
   };
 
   on('POST', '/orders', async (req, res) => {
     const values = orderInput(await formBody(req));
     try {
       newOrderRules(values);
+      giftRule(values.items);
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
@@ -492,6 +508,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('POST', '/orders/:id/edit', async (req, res, { id }) => {
     const values = orderInput(await formBody(req));
     try {
+      giftRule(values.items);
       repo.updateOrder(id, values, req.user);
       runHooks('orderEdited', id, req.user);
       const up = repo.getOrder(id).consignment_id;

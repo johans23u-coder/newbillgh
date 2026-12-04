@@ -201,6 +201,21 @@ function pickBatch({ title, sub = '', options }) {
   items.forEach(addRow);
   recalc();
 
+  // 🎁 before saving: a gift is needed on the 3rd, 5th, 7th… order, and a gift may be worth at most 10% of the other products
+  form.addEventListener('submit', (e) => {
+    let giftVal = 0; let others = 0; let gifts = 0;
+    $$('tr', tbody).forEach((tr) => {
+      const p = byId.get(tr.querySelector('[name="product_id"]').value); if (!p) return;
+      const qty = Math.max(1, Number(tr.querySelector('[name="qty"]').value) || 1);
+      const pin = tr.querySelector('[name="price"]'); const price = pin && pin.value !== '' ? Number(pin.value) || 0 : p.price;
+      if (pin && pin.value !== '' && price === 0) { gifts++; giftVal += (p.reg ?? p.price) * qty; } else others += price * qty;
+    });
+    let msg = '';
+    if (form.dataset.giftNeed && !gifts) msg = form.dataset.giftNeed;
+    else if (gifts && giftVal > Math.floor(others * 0.1)) msg = `Gift value ${fmt(giftVal)} is more than 10% of the other products (${fmt(others)}). Choose a gift worth up to ${fmt(Math.floor(others * 0.1))}.`;
+    if (msg) { e.preventDefault(); e.stopImmediatePropagation(); window.giftPop?.(msg); }
+  }, true);
+
   // 📋 agent's copied order message → fill the form (only when it is exactly in the agent message format)
   const agentMsg = document.getElementById('agent-msg');
   if (agentMsg) {
@@ -328,6 +343,7 @@ function pickBatch({ title, sub = '', options }) {
       const r = await fetch(`/customers/lookup?phone=${encodeURIComponent(phone.value)}${editId ? `&order=${editId}` : ''}`, { headers: { Accept: 'application/json' } });
       const d = await r.json();
       info.hidden = false;
+      form.dataset.giftNeed = '';
       if (!d.valid) { info.className = 'customer-info bad'; info.textContent = 'This doesn’t look like a valid BD mobile number.'; blockedBox.hidden = true; return; }
       const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
       // big "8th" badge: which order of this customer this one is
@@ -337,6 +353,7 @@ function pickBatch({ title, sub = '', options }) {
         const num = el('b', null, d.seqText);
         b.append(el('small', null, 'This is the'), num, el('small', null, 'order'));
         if (d.seqBig) b.append(el('span', 'ci-gift', '🎁 Add a gift (price ৳0)'));
+        form.dataset.giftNeed = d.seqBig && !editId ? `This is ${phone.value}'s ${d.seqText} order — add a gift: a product with price ৳0.` : '';
         b.title = 'Old imported orders + orders here (cancelled not counted)';
         return b;
       };
@@ -512,6 +529,20 @@ function pickBatch({ title, sub = '', options }) {
   let on = false;
   const set = () => { const want = window.scrollY > 40; if (want !== on) { on = want; top.classList.toggle('slim', on); document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); } };
   window.addEventListener('scroll', set, { passive: true }); set();
+})();
+
+// ---------- 🎁 gift pop-up card (New order) ----------
+window.giftPop = (msg) => {
+  document.querySelector('.gift-modal')?.remove();
+  const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Add a gift</h2><p class="gc-msg"></p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products.</p><button type="button" class="btn" data-gift-ok>OK</button></div>';
+  m.querySelector('.gc-msg').textContent = msg; document.body.append(m); m.querySelector('[data-gift-ok]').focus();
+};
+(() => {
+  const close = () => { const m = document.querySelector('.gift-modal'); if (!m) return; m.remove(); (document.querySelector('.qp-name') || document.getElementById('psearch-input'))?.focus({ preventScroll: true }); };
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-gift-ok]') || e.target.classList?.contains('gift-modal')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.querySelector('.gift-modal [data-gift-ok]')?.focus();
 })();
 
 // ---------- number boxes: the mouse wheel scrolls the page, it never changes a price or quantity by accident ----------
