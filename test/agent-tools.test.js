@@ -191,3 +191,40 @@ describe('agent tools in the app', () => {
     }
   });
 });
+
+describe('rider from the Steadfast parcel page; old history for agents', () => {
+  test('reads the newest "Assigned to rider." step', async () => {
+    const { parseRider } = await import('../src/risk.js');
+    const html = '<li><div><p class="sf-parcel__step">Rider Note: "কাস্টমার ফোন রিসিভ করে না"</p></div></li><li class=""><span class="sf-parcel__dot"></span><div><p class="sf-parcel__step">Assigned to rider.</p><p class="sf-parcel__who"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="1"></circle></svg> Md Kholil Mia Shorting · <a href="tel:01818786720">01818786720</a></p><time>4 Dec 2026, 11:00 AM</time></div></li>';
+    assert.deepEqual(parseRider(html), { name: 'Md Kholil Mia Shorting', phone: '01818786720' });
+    assert.equal(parseRider('<p>Consignment has been received at FENI.</p>'), null);
+  });
+  test('agents get the rider name + number and the old imported orders', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const A = app.repo.saveProduct({ name: 'Rider Gel', sku: '7801', price: 500, cost: 200, stock: 10, active: 1 });
+      const phone = '01755500055';
+      const id = app.repo.createOrder({ customer_name: 'Ride', customer_phone: phone, customer_address: 'Police line, Feni sadar, Feni', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      app.ctx.db.prepare("UPDATE orders SET status = 'in_transit', consignment_id = '328795346' WHERE id = ?").run(id);
+      app.ctx.db.prepare('UPDATE customers SET old_orders = 3, old_amount = 4500 WHERE phone = ?').run(phone);
+      const asked = [];
+      app.ctx.panelRider = async (cid) => { asked.push(cid); return { name: 'Md Kholil Mia', phone: '01818786720' }; };
+      const cookie = Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+      const d = await (await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) })).json();
+      assert.deepEqual(asked, ['328795346']);
+      assert.equal(d.shop.orders[0].rider, '01818786720'); assert.equal(d.shop.orders[0].riderName, 'Md Kholil Mia');
+      assert.equal(d.shop.old, 3); assert.equal(d.shop.oldAmount, 4500); assert.equal(d.shop.count, 4);
+      // known rider → not asked again
+      await fetch(`${app.base}/prices/risk`, { method: 'POST', headers: { cookie, Accept: 'application/json' }, body: new URLSearchParams({ phone }) });
+      assert.equal(asked.length, 1);
+      const page = await admin.text('/prices');
+      assert.match(page, /old order/); assert.match(page, /o\.riderName/);
+      // latest rider note from the Steadfast tracking updates
+      app.repo.addEvent(id, 'courier', 'Steadfast update — Rider Note: "Agamikal nibe"');
+      app.repo.addEvent(id, 'courier', 'Steadfast update — Rider Note: "কাস্টমার ফোন রিসিভ করে না"');
+      const d2 = app.repo.customerTrack(phone);
+      assert.equal(d2.orders[0].riderNote, 'কাস্টমার ফোন রিসিভ করে না');
+      assert.match(page, /o\.riderNote/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

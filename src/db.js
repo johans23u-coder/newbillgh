@@ -191,6 +191,7 @@ const MIGRATIONS = [
   ['orders', 'force_cancelled_at', 'TEXT'],
   ['orders', 'rider_phone', 'TEXT'], // from Steadfast tracking updates (rider assigned)
   ['orders', 'rider_at', 'TEXT'],
+  ['orders', 'rider_name', 'TEXT'], // from the Steadfast merchant panel (parcel page)
   ['orders', 'shipped_at', 'TEXT'], // first time the order went to the courier (shipped or further)
   ['products', 'deleted_by', 'TEXT'],
   ['products', 'reorder_level', 'INTEGER'],
@@ -841,6 +842,15 @@ export function createRepo(db, opts) {
       q("UPDATE orders SET rider_at = COALESCE(rider_at, datetime('now')), rider_phone = COALESCE(?, rider_phone) WHERE id = ?").run(nums[0] || null, id);
       return true;
     },
+    /** Rider read from the Steadfast parcel page. */
+    setRider(id, { name = '', phone = '' } = {}) {
+      if (!phone && !name) return;
+      q("UPDATE orders SET rider_at = COALESCE(rider_at, datetime('now')), rider_phone = COALESCE(?, rider_phone), rider_name = COALESCE(?, rider_name) WHERE id = ?").run(phone || null, String(name || '').slice(0, 80) || null, id);
+    },
+    /** Parcels with the courier (not finished) of this number whose rider number we don't have yet. */
+    ridersMissing(phone, limit = 3) {
+      return q("SELECT id, consignment_id FROM orders WHERE customer_phone = ? AND consignment_id IS NOT NULL AND rider_phone IS NULL AND status IN ('shipped','in_transit','on_hold') ORDER BY id DESC LIMIT ?").all(phone, limit);
+    },
     /** For agents' delivery risk check: how many orders this number has with us and where the last ones are. */
     customerTrack(phone, limit = 5) {
       // before the courier: Preparing (Pending section) / Packed (Packed section); from Shipped on: the same status as the
@@ -852,18 +862,21 @@ export function createRepo(db, opts) {
         if (!COURIER_SIDE.includes(o.status)) return o.status === 'cancelled' ? ['Cancelled', 'x'] : o.packed_at ? ['Packed', 'wait'] : ['Preparing', 'wait'];
         return [STAFF[o.status], tone(o.status)];
       };
-      const old = q('SELECT old_orders FROM customers WHERE phone = ?').get(phone)?.old_orders || 0;
+      const cu = q('SELECT old_orders, old_amount FROM customers WHERE phone = ?').get(phone) || {};
+      const old = cu.old_orders || 0;
       const here = q("SELECT COUNT(*) AS n FROM orders WHERE customer_phone = ? AND status != 'cancelled'").get(phone).n;
       // date: when it went to the courier once shipped (older orders: from the status history), before that the order date
-      const orders = q(`SELECT id, invoice_no, status, packed_at, courier_status, rider_phone, rider_at, total, paid,
+      const orders = q(`SELECT id, invoice_no, status, packed_at, courier_status, rider_phone, rider_name, rider_at, total, paid,
+        (SELECT e.message FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'courier' AND e.message LIKE '%Rider Note:%' ORDER BY e.id DESC LIMIT 1) AS rider_note_ev,
+        (SELECT e.created_at FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'courier' AND e.message LIKE '%Rider Note:%' ORDER BY e.id DESC LIMIT 1) AS rider_note_at,
         date(COALESCE(shipped_at, CASE WHEN status IN ('${COURIER_SIDE.join("','")}') THEN (SELECT MIN(e.created_at) FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'status'
           AND (e.message LIKE '%→ shipped%' OR e.message LIKE '%→ in_transit%' OR e.message LIKE '%→ on_hold%' OR e.message LIKE '%→ delivered%' OR e.message LIKE '%→ partial_delivered%')) END, created_at), ?) AS day,
         status IN ('${COURIER_SIDE.join("','")}') AS shipped
         FROM orders WHERE customer_phone = ? ORDER BY id DESC LIMIT ?`).all(tz, phone, limit)
-        .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: o.day, shipped: !!o.shipped, cod: Math.max(0, (o.total || 0) - (o.paid || 0)), status: text, tone, courier: COURIER_SIDE.includes(o.status) ? courierText(o.courier_status) : '', rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null }; });
+        .map((o) => { const [text, tone] = label(o); return { invoice: o.invoice_no, date: o.day, shipped: !!o.shipped, cod: Math.max(0, (o.total || 0) - (o.paid || 0)), status: text, tone, courier: COURIER_SIDE.includes(o.status) ? courierText(o.courier_status) : '', rider: o.rider_at && !['delivered', 'partial_delivered', 'returned', 'cancelled'].includes(o.status) ? (o.rider_phone || '') : null, riderName: o.rider_name || '', riderNote: COURIER_SIDE.includes(o.status) && o.rider_note_ev ? o.rider_note_ev.replace(/^.*?Rider Note:\s*/, '').replace(/^"|"$/g, '').trim() : '', riderNoteAt: o.rider_note_at ? new Date(Date.parse(`${String(o.rider_note_at).replace(' ', 'T')}Z`) + (parseFloat(tz) || 0) * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '' }; });
       const h = q(`SELECT COALESCE(SUM(status IN ('delivered','partial_delivered')), 0) AS delivered, COALESCE(SUM(status = 'cancelled'), 0) AS cancelled,
         COALESCE(SUM(status = 'returned'), 0) AS returned FROM orders WHERE customer_phone = ?`).get(phone);
-      return { count: old + here, old, delivered: h.delivered, cancelled: h.cancelled, returned: h.returned, orders };
+      return { count: old + here, old, oldAmount: cu.old_amount || 0, delivered: h.delivered, cancelled: h.cancelled, returned: h.returned, orders };
     },
     /** The open (not yet shipped) order of a number, if any — a second one can't be created. */
     pendingOrderFor(phone, exceptId = null) {
