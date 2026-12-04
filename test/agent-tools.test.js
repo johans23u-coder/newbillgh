@@ -148,14 +148,15 @@ describe('agent tools in the app', () => {
     assert.equal(t.count, 5);
     assert.deepEqual([t.delivered, t.cancelled, t.returned], [0, 0, 0]);
     // shipped on: the courier's own status (as on the staff Orders page) + the rider; before: Preparing / Packed (uploaded but pending = Preparing)
-    assert.deepEqual(t.orders.map((o) => o.status), ['Sent to courier', 'Delivered approval pending', 'Preparing', 'Packed', 'Preparing']);
+    assert.deepEqual(t.orders.map((o) => o.status), ['Shipped', 'In transit', 'Preparing', 'Packed', 'Preparing'], 'same names as the staff Orders page');
+    assert.deepEqual(t.orders.map((o) => o.courier), ['', 'Delivered approval pending', '', '', ''], 'courier’s own status under it');
     assert.deepEqual(t.orders.map((o) => o.rider), ['01987654321', null, null, null, null]);
     // shipped through the app: date = the day it went to the courier
     await admin.post(`/orders/${ids[2]}/status`, { status: 'confirmed' });
     await admin.post(`/orders/${ids[2]}/status`, { status: 'shipped' });
     db.prepare("UPDATE orders SET created_at = '2026-01-05 10:00:00' WHERE id = ?").run(ids[2]);
     const sent = app.repo.customerTrack(phone).orders.find((o) => o.invoice === app.repo.getOrder(ids[2]).invoice_no);
-    assert.equal(sent.status, 'Pending', 'Steadfast status (pending at the courier)'); assert.equal(sent.shipped, true);
+    assert.equal(sent.status, 'Shipped'); assert.equal(sent.courier, 'Pending', 'Steadfast status'); assert.equal(sent.shipped, true);
     assert.notEqual(sent.date, '2026-01-05', 'shipped date, not the order date');
     assert.equal(sent.date, app.ctx.db.prepare("SELECT date(shipped_at, '+6 hours') AS d FROM orders WHERE id = ?").get(ids[2]).d);
     assert.equal(t.orders[0].rider, '01987654321');
@@ -167,6 +168,7 @@ describe('agent tools in the app', () => {
     assert.equal(d.shop.count, 5);
     assert.equal(d.shop.orders.find((o) => o.rider).rider, '01987654321');
     assert.match(await admin.text('/prices'), /🛵 Rider/);
+    assert.match(await admin.text('/prices'), /Steadfast: /);
     assert.match(await admin.text('/prices'), /ag-shop/);
     assert.match(await admin.text('/prices'), /ag-hist/);
     assert.match(await admin.text('/prices'), /f\.requestSubmit\(\)/, 'checks by itself when a full number is typed');
