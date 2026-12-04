@@ -112,6 +112,9 @@ function pickBatch({ title, sub = '', options }) {
         if (lst) { lst.textContent = diff ? `${diff < 0 ? '' : '+'}${pct}% · usual ${fmt(p.price)}` : ''; lst.className = `it-list ${diff < 0 ? 'warn-text' : ''}`; }
         tr.classList.toggle('price-cut', diff < 0);
       }
+      const gift = Boolean(pin && p && pin.value !== '' && price === 0); // 🎁 price ৳0 = a gift
+      tr.classList.toggle('gift-row', gift);
+      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = '🎁 Gift'; lst.className = 'it-list gift-text'; } }
       tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
@@ -122,7 +125,7 @@ function pickBatch({ title, sub = '', options }) {
     if (warn) warn.hidden = !$$('tr.over', tbody).length;
     const total = Math.max(0, subtotal + num('delivery_charge') - num('discount'));
     // price cut + discount compared with the inventory (regular) prices
-    let listSum = 0; $$('tr', tbody).forEach((tr) => { const p = byId.get(tr.querySelector('[name="product_id"]').value); listSum += (p ? (p.reg ?? p.price) : 0) * (Number(tr.querySelector('[name="qty"]').value) || 0); });
+    let listSum = 0; $$('tr', tbody).forEach((tr) => { if (tr.classList.contains('gift-row')) return; const p = byId.get(tr.querySelector('[name="product_id"]').value); listSum += (p ? (p.reg ?? p.price) : 0) * (Number(tr.querySelector('[name="qty"]').value) || 0); }); // gifts don't count as a price cut
     const cut = listSum ? Math.round(((listSum - (subtotal - num('discount'))) / listSum) * 100) : 0;
     const cutEl = document.getElementById('price-cut');
     if (cutEl) { cutEl.hidden = cut <= 0; cutEl.className = 'price-cut-note'; cutEl.textContent = `${cut}% below the regular prices (${fmt(listSum - (subtotal - num('discount')))})`; }
@@ -325,10 +328,19 @@ function pickBatch({ title, sub = '', options }) {
         const b = el('div', d.seqBig ? 'ci-seq' : 'ci-seq ci-seq-sm'); // big only on the 3rd, 5th, 7th, 10th, 13th, 15th, 18th, 20th order
         const num = el('b', null, d.seqText);
         b.append(el('small', null, 'This is the'), num, el('small', null, 'order'));
+        if (d.seqBig) b.append(el('span', 'ci-gift', '🎁 Add a gift (price ৳0)'));
         b.title = 'Old imported orders + orders here (cancelled not counted)';
         return b;
       };
-      const rich = (cls) => { info.className = `customer-info ci-rich ${cls}`; info.replaceChildren(); const main = el('div', 'ci-main'); info.append(main); const b = seqBadge(); if (b) info.append(b); return main; };
+      // a number with a pending order can't get another order
+      const pendingNote = () => {
+        if (!d.pending) return null;
+        const n = el('div', 'ci-pending');
+        n.append('⛔ This number already has a pending order ');
+        const a = el('a', null, d.pending.invoice); a.href = `/orders/${d.pending.id}/edit`; n.append(a, ' — add the products to that order instead.');
+        return n;
+      };
+      const rich = (cls) => { info.className = `customer-info ci-rich ${cls}`; info.replaceChildren(); const main = el('div', 'ci-main'); info.append(main); const b = seqBadge(); if (b) info.append(b); const pn = pendingNote(); if (pn) main.append(pn); return main; };
       if (!d.found) { const main = rich(''); main.append(el('div', 'ci-line ci-new', '✨ New customer')); blockedBox.hidden = true; return; }
       const s = d.stats;
       const main = rich(`risk-${d.blocked ? 'high' : s.risk}`);

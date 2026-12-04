@@ -1246,6 +1246,12 @@ CREATE TABLE IF NOT EXISTS inv_line_state (line_id INTEGER PRIMARY KEY, state TE
       ${sp2.suppliers.length ? `<div class="tablewrap"><table><thead><tr><th>Supplier</th><th class="r">Products</th><th class="r">Purchase lines</th><th class="r">Lowest for</th><th class="r">Highest for</th><th class="r">vs average</th></tr></thead><tbody>
       ${sp2.suppliers.map((x) => `<tr><td>${supA(x.id, x.name)}</td><td class="r">${x.products}</td><td class="r">${x.lines}</td><td class="r">${x.cheapest}</td><td class="r">${x.dearest}</td><td class="r">${x.vsAvg == null ? '<span class="muted">—</span>' : `<span class="${x.vsAvg > 0 ? 'sp-up' : x.vsAvg < 0 ? 'sp-save' : ''}">${pct(x.vsAvg)}</span>`}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted">No suppliers yet.</p>'}</section>`;
+    } else if (f.view === 'gifts' && ctx.auditorGifts) {
+      const rows = ctx.auditorGifts({ from: f.from, to: f.to, staff: f.staff, q: f.q });
+      main = `<section class="card"><h2>🎁 Gifts <small class="muted">${esc(f.from)} – ${esc(f.to)}</small></h2>
+      <p class="muted">Products given free (price ৳0) in orders: order — which order of this customer — gifted products. No SMS is sent for gifts.</p>
+      ${rows.length ? `<ul class="aud-gifts">${rows.map((r) => `<li><a href="${esc(r.href)}"><b>${esc(r.invoice)}</b></a> - <b>${esc(r.seqText)} order</b> - ${esc(r.gifts)} <small class="muted">${esc(r.date || '')}${r.by ? ` · ${esc(r.by)}` : ''}</small></li>`).join('')}</ul>`
+        : '<p class="muted">No gifts in this period.</p>'}</section>`;
     } else if (f.view === 'report') {
       const day = /^\d{4}-\d\d-\d\d$/.test(sp.get('day') || '') ? sp.get('day') : daysAgo(0);
       const r = dayReport(day);
@@ -1288,11 +1294,11 @@ ${tile('Resolved', cnt((a) => a.status !== 'pending'), { status: 'resolved' }, '
 ${tile('Pending', cnt((a) => a.status === 'pending'), { status: 'open' }, cnt((a) => a.status === 'pending') ? 'hot' : '')}
 ${tile('Money at risk', money(all.filter((a) => a.status === 'pending').reduce((t, a) => t + a.money, 0)), { status: 'open' }, '', 'open alerts')}
 </div>
-<nav class="tabs sub">${[['alerts', 'Alerts', subBadge.alerts], ['discount', '💸 Higher discount bills', subBadge.discount], ['health', 'Data check report', subBadge.health], ['staff', 'Staff'], ['suppliers', 'Supplier prices', subBadge.suppliers], ['log', 'Audit log'], ['report', 'Daily report', subBadge.report]].map(([k, t, n]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}${n ? `<span class="tab-badge lv-${n.level}">${n.n}</span>` : ''}</a>`).join('')}</nav>
+<nav class="tabs sub">${[['alerts', 'Alerts', subBadge.alerts], ['discount', '💸 Higher discount bills', subBadge.discount], ...(ctx.auditorGifts ? [['gifts', '🎁 Gifts']] : []), ['health', 'Data check report', subBadge.health], ['staff', 'Staff'], ['suppliers', 'Supplier prices', subBadge.suppliers], ['log', 'Audit log'], ['report', 'Daily report', subBadge.report]].map(([k, t, n]) => `<a href="${esc(keep({ view: k, page: '' }))}" class="${f.view === k ? 'on' : ''}">${t}${n ? `<span class="tab-badge lv-${n.level}">${n.n}</span>` : ''}</a>`).join('')}</nav>
 ${['report', 'health'].includes(f.view) ? '' : `<form method="get" class="filters aud-filters"><input type="hidden" name="view" value="${esc(f.view)}">
 <label>From <input type="date" name="from" value="${esc(f.from)}" data-autosubmit></label><label>To <input type="date" name="to" value="${esc(f.to)}" data-autosubmit></label>
 ${f.view === 'suppliers' ? '' : sel('staff', f.staff, staffNames.map((n) => [n, n]), 'All staff')}
-<input type="search" name="q" value="${esc(f.q)}" placeholder="${f.view === 'suppliers' ? 'Product, SKU or supplier' : 'Product or SKU'}">
+<input type="search" name="q" value="${esc(f.q)}" placeholder="${f.view === 'suppliers' ? 'Product, SKU or supplier' : f.view === 'gifts' ? 'Order, number or product' : 'Product or SKU'}">
 ${f.view === 'alerts' ? `${sel('cat', f.cat, Object.entries(CATEGORIES), 'All categories')}${sel('feature', f.feature, Object.entries(FEATURES), 'All features')}${sel('risk', f.risk, [['critical', 'Critical (80–100)'], ['high', 'High (50–79)'], ['warning', 'Warning (20–49)'], ['info', 'Info (0–19)']], 'Any risk')}
 <select name="status" data-autosubmit>${[['open', 'Unresolved'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
 ${sel('seen', f.seen, [['no', 'Not checked by staff'], ['yes', 'Checked by staff']], 'Staff: any')}` : ''}

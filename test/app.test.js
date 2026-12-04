@@ -356,7 +356,8 @@ describe('main app', () => {
     assert.match(await (await admin.get('/customers/import')).text(), /Name, number, order count, total amount/);
     // lookup shows old history + previous orders with their status
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Hist Spice', sku: '7706', price: 300, cost: 200, stock: 10, active: 1 }));
-    const mk = async () => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Old Rahim', customer_phone: '01755550001', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    // straight in the repo: the New order page would ask for a gift (7th order) and allow only one pending order
+    const mk = async () => app.repo.createOrder({ customer_name: 'Old Rahim', customer_phone: '01755550001', customer_address: 'Uttara, Dhaka 1230', items: [{ product_id: p.id, qty: 1 }] }, { name: 'Admin' });
     const a = await mk(); const b = await mk();
     app.repo.setStatus(b, 'cancelled');
     const d = await (await admin.get('/customers/lookup?phone=01755550001')).json();
@@ -724,6 +725,7 @@ describe('main app', () => {
     assert.equal((await (await admin.get('/customers/lookup?phone=123')).json()).valid, false);
     const c = app.repo.getCustomerByPhone('01812345678');
     await admin.post(`/customers/${c.id}`, { name: c.name, address: c.address, note: 'Refused twice', blocked: '1' });
+    app.ctx.db.prepare("UPDATE orders SET status = 'cancelled' WHERE customer_phone = '01812345678' AND status IN ('pending','confirmed')").run(); // one pending order per number
     const f = orderForm({ customer_name: 'Karim', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[gb.id, 1]]);
     const r = await admin.post('/orders', f);
     assert.equal(r.status, 400);
@@ -844,7 +846,8 @@ describe('main app', () => {
 
   test('duplicates: cancelled orders and courier-cancelled parcels are not counted', async () => {
     const p = app.repo.getProduct(app.repo.saveProduct({ name: 'Dup Spice', sku: '7704', price: 300, cost: 200, stock: 10, active: 1 }));
-    const mk = async () => idFrom(await admin.post('/orders', orderForm({ customer_name: 'Dup Check', customer_phone: '01766666671', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    // straight in the repo (e.g. website / API orders): the New order page allows only one pending order per number
+    const mk = async () => app.repo.createOrder({ customer_name: 'Dup Check', customer_phone: '01766666671', customer_address: 'Uttara, Dhaka 1230', items: [{ product_id: p.id, qty: 1 }] }, { name: 'Admin' });
     const a = await mk(); const b = await mk();
     const dup = (id) => app.repo.listOrders({ q: '01766666671', search: '01766666671', limit: 50 }).rows.find((r) => r.id === id)?.dup_count;
     assert.equal(dup(a), 2);

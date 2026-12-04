@@ -122,6 +122,7 @@ export function install(ctx) {
     let list = 0; let charged = 0; const lines = [];
     for (const it of items) {
       const p = it.product_id ? repo.getProduct(it.product_id) : null;
+      if (p && Number(it.price) === 0) continue; // 🎁 a gift (price ৳0) isn't a discount — no alert / SMS for it
       const usual = p ? p.price : it.price; // inventory price — not the agents' discount price
       list += usual * it.qty; charged += it.price * it.qty;
       if (it.price < usual) lines.push(`${it.name} ${it.qty}x${money(it.price)} (price ${money(usual)})`);

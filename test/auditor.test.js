@@ -287,7 +287,8 @@ describe('inventory auditor agent', () => {
     const D = prod('Daily Cream', '81002', 500, 200);
     await buy([[D, 20, 200]], '2026-11-02');
     const extra = { customer_name: 'Same Person', customer_phone: '01799887766', customer_address: 'Road 5, Dhaka' };
-    await makeOrder(admin, [[D, 1]], { extra });
+    const first = await makeOrder(admin, [[D, 1]], { extra });
+    db.prepare("UPDATE orders SET status = 'shipped' WHERE id = ?").run(first); // already with the courier: a new pending order is allowed
     await makeOrder(admin, [[D, 1]], { extra });
     const a = db.prepare("SELECT * FROM inv_alerts WHERE reason LIKE '%look like the same order%' ORDER BY id DESC").get();
     assert.ok(a, 'duplicate order found on save'); assert.equal(a.entry_type, 'order_save');

@@ -2,7 +2,7 @@
 // Staff: big "this is the Xth order" only on milestone numbers; paste an agent's order message into New order.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { startMock, startApp, browser, makeOrder } from './helpers.js';
+import { startMock, startApp, browser, makeOrder, idFrom } from './helpers.js';
 import { parseAgentMessage } from '../src/agentmsg.js';
 
 const ST = { deliveryInside: 60, deliverySuburban: 100, deliveryOutside: 120 };
@@ -75,22 +75,68 @@ describe('agent tools in the app', () => {
     const phone = '01755500011';
     const extra = { customer_phone: phone, customer_name: 'Milestone' };
     const look = async () => (await (await admin.get(`/customers/lookup?phone=${phone}`)).json());
+    const ship = (id) => app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id);
     assert.equal((await look()).seqBig, false, '1st');
-    await makeOrder(admin, [[A, 1]], { extra });
+    ship(await makeOrder(admin, [[A, 1]], { extra }));
     assert.deepEqual([(await look()).seq, (await look()).seqBig], [2, false]);
-    await makeOrder(admin, [[A, 1]], { extra });
+    ship(await makeOrder(admin, [[A, 1]], { extra }));
     assert.deepEqual([(await look()).seq, (await look()).seqBig], [3, true]);
-    await makeOrder(admin, [[A, 1]], { extra });
-    assert.equal((await look()).seqBig, false, '4th');
-    app.ctx.db.prepare('UPDATE customers SET old_orders = 16 WHERE phone = ?').run(phone); // 16 old + 3 here → next is 20th
+    app.ctx.db.prepare('UPDATE customers SET old_orders = 17 WHERE phone = ?').run(phone); // 17 old + 2 here → next is 20th
     assert.deepEqual([(await look()).seq, (await look()).seqBig], [20, true]);
+    app.ctx.db.prepare('UPDATE customers SET old_orders = 18 WHERE phone = ?').run(phone);
+    assert.equal((await look()).seqBig, false, '21st');
+  });
+
+  test('one pending order per number on New order (shipped ones don’t block; editing is fine)', async () => {
+    const phone = '01755500033';
+    const extra = { customer_phone: phone, customer_name: 'Once' };
+    const first = await makeOrder(admin, [[A, 1]], { extra });
+    const f = new URLSearchParams({ customer_name: 'Once', customer_phone: phone, customer_address: 'Mirpur, Dhaka' }); f.append('product_id', A); f.append('qty', 1);
+    const r = await admin.post('/orders', f);
+    assert.equal(r.status, 400);
+    assert.match(await r.text(), /already has a pending order/);
+    const d = await (await admin.get(`/customers/lookup?phone=${phone}`)).json();
+    assert.equal(d.pending.id, first);
+    assert.equal((await (await admin.get(`/customers/lookup?phone=${phone}&order=${first}`)).json()).pending, null, 'not on its own edit page');
+    // editing the pending order still works
+    const o = app.repo.getOrder(first);
+    const e = new URLSearchParams({ customer_name: o.customer_name, customer_phone: phone, customer_address: o.customer_address }); e.append('product_id', A); e.append('qty', 2);
+    assert.equal((await admin.post(`/orders/${first}/edit`, e)).status, 303);
+    app.ctx.db.prepare("UPDATE orders SET status = 'shipped' WHERE id = ?").run(first);
+    assert.equal((await admin.post('/orders', f)).status, 303, 'once shipped, a new order is fine');
+    assert.match(await (await admin.get('/public/app.js')).text(), /already has a pending order/);
+  });
+
+  test('3rd, 5th, 7th… order needs a gift (price ৳0); no SMS for it; listed in the auditor’s 🎁 Gifts', async () => {
+    await admin.post('/settings/sms', { sms_provider: 'custom', sms_method: 'GET', sms_url: `${mock.base}/sms?number={to}&message={message}`, sms_phone_format: '880', sms_success: '202', sms_template: 'Hi {customer_name}' });
+    await admin.post('/settings/alerts', { owner_numbers: '01711111111', notify_daily: '0', notify_discount: '1', notify_discount_pct: '15' });
+    const G = app.repo.saveProduct({ name: 'Mini Lip Balm', sku: '7702', price: 300, cost: 120, stock: 20, active: 1 });
+    const phone = '01755500044';
+    const form = (lines) => { const f = new URLSearchParams({ customer_name: 'Gift Me', customer_phone: phone, customer_address: 'Banani, Dhaka' }); for (const [pid, qty, price] of lines) { f.append('product_id', pid); f.append('qty', qty); f.append('price', price); } return f; };
+    for (let i = 0; i < 2; i++) { const id = idFrom(await admin.post('/orders', form([[A, 1, 900]]))); app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id); }
+    const r = await admin.post('/orders', form([[A, 1, 900]]));
+    assert.equal(r.status, 400);
+    assert.match(await r.text(), /3rd order — add a gift: a product with price ৳0/);
+    const n = mock.sms.length;
+    const id = idFrom(await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]])));
+    const o = app.repo.getOrder(id);
+    assert.equal(o.items.find((i) => i.product_id === G).price, 0);
+    await Promise.all([...app.ctx.notify.discountPending]);
+    assert.equal(mock.sms.filter((m, i) => i >= n && /higher discount/.test(m.message)).length, 0, 'no owner SMS for a gift');
+    assert.equal(app.ctx.db.prepare("SELECT COUNT(*) AS n FROM inv_alerts WHERE category = 'high_discount' AND reason LIKE ?").get(`${o.invoice_no}%`).n, 0, 'not a higher discount bill');
+    const gifts = await admin.text('/inventory/auditor?view=gifts');
+    assert.match(gifts, />🎁 Gifts</);
+    assert.match(gifts, new RegExp(`<b>${o.invoice_no}</b></a> - <b>3rd order</b> - Mini Lip Balm ×1`));
+    assert.doesNotMatch(gifts, /No gifts in this period/);
+    // the shared auditor's below-cost check ignores gifts
+    assert.ok(!app.ctx.db.prepare("SELECT 1 FROM inv_alerts WHERE reason LIKE ? AND reason LIKE '%Mini Lip Balm sold at%'").get(`${o.invoice_no}%`));
   });
 
   test('agents see the order count and where each parcel is: pending, packed, sent to courier, on the way, rider + number', async () => {
     const phone = '01766600022';
     const extra = { customer_phone: phone, customer_name: 'Track Me' };
     const ids = [];
-    for (let i = 0; i < 5; i++) ids.push(await makeOrder(admin, [[A, 1]], { extra }));
+    for (let i = 0; i < 5; i++) ids.push(app.repo.createOrder({ ...extra, customer_address: 'Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' }));
     const db = app.ctx.db;
     db.prepare("UPDATE orders SET packed_at = datetime('now') WHERE id = ?").run(ids[1]);
     db.prepare("UPDATE orders SET consignment_id = 'C1', courier_status = 'pending' WHERE id = ?").run(ids[2]);
@@ -122,12 +168,13 @@ describe('agent tools in the app', () => {
     assert.match(await admin.text('/prices'), /ag-hist/);
     assert.match(await admin.text('/prices'), /f\.requestSubmit\(\)/, 'checks by itself when a full number is typed');
     // past history: delivered and cancelled (cancelled shown in red)
-    const done = await makeOrder(admin, [[A, 1]], { extra }); db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(done);
-    const gone = await makeOrder(admin, [[A, 1]], { extra }); await admin.post(`/orders/${gone}/status`, { status: 'cancelled' });
+    const mk = () => app.repo.createOrder({ ...extra, customer_address: 'Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+    const done = mk(); db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(done);
+    const gone = mk(); await admin.post(`/orders/${gone}/status`, { status: 'cancelled' });
     const t2 = app.repo.customerTrack(phone);
     assert.deepEqual([t2.count, t2.delivered, t2.cancelled], [6, 1, 1]);
     // Steadfast webhook tracking update stores the rider
-    const o2 = await makeOrder(admin, [[A, 1]], { extra });
+    const o2 = app.repo.createOrder({ ...extra, customer_address: 'Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
     db.prepare("UPDATE orders SET status = 'shipped', consignment_id = 'C9' WHERE id = ?").run(o2);
     app.repo.setSettings({ sf_webhook_token: 'hooktok' });
     const token = app.ctx.sfConfig().webhookToken;
