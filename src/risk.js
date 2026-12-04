@@ -43,6 +43,17 @@ export function parseRisk(raw) {
   return { delivered: delivered || 0, cancelled: cancelled || 0, frauds };
 }
 
+/** Rider on a Steadfast parcel page (merchant panel): the newest "Assigned to rider." step → { name, phone }. */
+export function parseRider(html) {
+  const i = String(html || '').indexOf('Assigned to rider');
+  if (i < 0) return null;
+  const text = html.slice(i, i + 2500).replace(/<svg[^]*?<\/svg>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+  const m = /Assigned to rider\.?\s*(.*?)\s*[·•|-]\s*(?:\+?88)?(01[3-9]\d{8})/.exec(text);
+  if (m && m[1].length <= 80) return { name: m[1].trim(), phone: m[2] };
+  const p = /(01[3-9]\d{8})/.exec(text.slice(0, 300));
+  return p ? { name: '', phone: p[1] } : null;
+}
+
 export function install(ctx) {
   const { on, repo, json, redirect, formBody, S, page } = ctx;
   const fetchImpl = ctx.fetchImpl || globalThis.fetch;
@@ -127,6 +138,26 @@ export function install(ctx) {
     }
     throw new Error('Could not stay logged in to the Steadfast merchant panel');
   }
+
+  /** Rider name + number of a parcel, read from its page in the merchant panel (needs the merchant login on the Courier page). */
+  const riderMiss = new Map(); // consignment -> time of a check that found no rider (checked again after 15 min)
+  async function panelRider(cid) {
+    const c = cfg();
+    if (!c.email || !c.password || !cid) return null;
+    if (Date.now() - (riderMiss.get(String(cid)) || 0) < 15 * 60e3) return null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const s = session && Date.now() - session.at < 12 * 3600e3 ? session : await login(c);
+      const r = await call(`${c.host}/user/consignment/${encodeURIComponent(cid)}`, { headers: { Accept: 'text/html,application/xhtml+xml', Cookie: cookieHeader(s.jar), Referer: `${c.host}/user/consignment` } });
+      const html = await r.text();
+      if (r.status === 401 || r.status === 419 || (r.status >= 300 && r.status < 400) || /name="password"/.test(html)) { session = null; continue; } // logged out → log in again
+      if (!r.ok) return null;
+      const rider = parseRider(html);
+      if (!rider) riderMiss.set(String(cid), Date.now());
+      return rider;
+    }
+    return null;
+  }
+  ctx.panelRider = panelRider;
 
   const isConfigured = () => cfg().on && Boolean((ctx.sfConfig?.().apiKey && ctx.sfConfig?.().secretKey) || (cfg().email && cfg().password));
   /** API first, then merchant panel. */

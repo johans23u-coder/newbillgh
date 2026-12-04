@@ -371,6 +371,10 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     const c = d.courier;
     q('INSERT INTO risk_checks (agent_id, user_id, who, phone, delivered, cancelled, ratio, level, error) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(agent ? agent.id : null, agent ? null : req.user.id, who, phone, c ? c.delivered : null, c ? c.cancelled : null, c ? c.ratio : null, c ? c.level : null, c ? null : String(d.error || 'no answer').slice(0, 200));
+    // rider name + number from the Steadfast parcel page for parcels with the courier (a few, quickly; never blocks the answer for long)
+    if (ctx.panelRider) {
+      await Promise.all(repo.ridersMissing(phone).map((o) => Promise.race([ctx.panelRider(o.consignment_id).then((rd) => rd && repo.setRider(o.id, rd)), new Promise((r) => setTimeout(r, 8000))]).catch(() => {})));
+    }
     ctx.json(res, 200, { valid: true, phone, courier: c, local: d.local, shop: repo.customerTrack(phone), error: c ? null : (d.configured ? d.error : 'Risk check isn’t set up yet — ask the shop'), checked_at: d.checked_at });
   }, { auth: false });
 
@@ -687,8 +691,9 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-risk-out.low{background:#e3f4e8}.ag-risk-out.medium{background:#fff4d6}.ag-risk-out.high{background:#fdecea}.ag-risk-out.new{background:#eef2f7}
 .ag-shop{margin:8px 0 4px;padding-top:8px;border-top:1px dashed rgba(0,0,0,.12)}.ag-shop ul{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
 .ag-shop li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;background:#fff;border-radius:8px;padding:6px 9px;border-left:4px solid #9aa39d}.ag-shop li span{flex:1;min-width:120px}.ag-shop li small{color:#7c857f}
-.ag-hist{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.ag-hist span{background:#fff;border-radius:999px;padding:3px 10px;font-size:.85rem}.ag-hist .ok{color:#1f6b3d}.ag-hist .x{color:#c62828}
+.ag-hist{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.ag-hist span{background:#fff;border-radius:999px;padding:3px 10px;font-size:.85rem}.ag-hist .ok{color:#1f6b3d}.ag-hist .old{color:#5a4a2a}.ag-hist .x{color:#c62828}
 .ag-shop li b{text-align:right}.ag-shop li b .cs{display:block;font-weight:500;font-size:.75rem;color:#5f6b64}
+.ag-shop li .rnote{flex-basis:100%;font-size:.85rem;color:#7a4e00;background:#fff6e0;border-radius:6px;padding:3px 7px}.ag-shop li .rnote small{color:#8c7a5a}
 .ag-shop li .rider{flex-basis:100%;font-size:.85rem;color:#2f6fbf}
 .ag-shop li .cod{font-style:normal;font-weight:700;color:#3b4a40;white-space:nowrap}
 .ag-shop li.wait{border-color:#d9a400}.ag-shop li.go{border-color:#2f6fbf}.ag-shop li.ok{border-color:#2f7d4f}.ag-shop li.x{border-color:#c62828}.ag-shop li a{color:#2f6fbf;font-weight:700;text-decoration:none}
@@ -768,7 +773,8 @@ f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.
 try{const r=await fetch('/prices/risk',{method:'POST',body:new URLSearchParams({phone}),headers:{Accept:'application/json'}});const d=await r.json();
 if(r.status===401){location.reload();return;}
 const md=(t)=>{const m=/^(\\d{4})-(\\d{2})-(\\d{2})/.exec(t||'');return m?['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m[2]-1]+' '+Number(m[3])+', '+m[1]:t;};// 2026-12-03 → Dec 3, 2026
-const sh=d.shop?('<div class="ag-shop"><b>'+(d.shop.count?'🛍 '+d.shop.count+' order'+(d.shop.count>1?'s':'')+' with us':'🛍 No orders with us yet')+'</b>'+(d.shop.count||d.shop.cancelled?'<div class="ag-hist"><span class="ok"><b>'+d.shop.delivered+'</b> delivered</span><span class="x"><b>'+d.shop.cancelled+'</b> cancelled</span>'+(d.shop.returned?'<span class="x"><b>'+d.shop.returned+'</b> returned</span>':'')+'</div>':'')+(d.shop.orders.length?'<ul>'+d.shop.orders.map(o=>'<li class="'+o.tone+'"><span>'+e(o.invoice)+' <small title="'+(o.shipped?'Sent to courier on':'Order date')+'">'+(o.shipped?'🚚 ':'')+e(md(o.date))+'</small></span><em class="cod">COD ৳'+Number(o.cod||0).toLocaleString('en-IN')+'</em><b>'+e(o.status)+(o.courier?'<small class="cs">Steadfast: '+e(o.courier)+'</small>':'')+'</b>'+(o.rider!=null?'<span class="rider">🛵 Rider'+(o.rider?' <a href="tel:'+e(o.rider)+'">📞 '+e(o.rider)+'</a>':' assigned')+'</span>':'')+'</li>').join('')+'</ul>':'')+'</div>'):'';
+const hm=(t)=>{const m=/(\\d{2}):(\\d{2})/.exec(String(t||'').slice(10));if(!m)return'';const h=Number(m[1]);return (h%12||12)+':'+m[2]+(h<12?' am':' pm');};// 2026-12-04 11:33 → 11:33 am
+const sh=d.shop?('<div class="ag-shop"><b>'+(d.shop.count?'🛍 '+d.shop.count+' order'+(d.shop.count>1?'s':'')+' with us':'🛍 No orders with us yet')+'</b>'+(d.shop.count||d.shop.cancelled?'<div class="ag-hist">'+(d.shop.old?'<span class="old">🗂 <b>'+d.shop.old+'</b> old order'+(d.shop.old>1?'s':'')+(d.shop.oldAmount?' · ৳'+Number(d.shop.oldAmount).toLocaleString('en-IN'):'')+'</span>':'')+'<span class="ok"><b>'+d.shop.delivered+'</b> delivered</span><span class="x"><b>'+d.shop.cancelled+'</b> cancelled</span>'+(d.shop.returned?'<span class="x"><b>'+d.shop.returned+'</b> returned</span>':'')+'</div>':'')+(d.shop.orders.length?'<ul>'+d.shop.orders.map(o=>'<li class="'+o.tone+'"><span>'+e(o.invoice)+' <small title="'+(o.shipped?'Sent to courier on':'Order date')+'">'+(o.shipped?'🚚 ':'')+e(md(o.date))+'</small></span><em class="cod">COD ৳'+Number(o.cod||0).toLocaleString('en-IN')+'</em><b>'+e(o.status)+(o.courier?'<small class="cs">Steadfast: '+e(o.courier)+'</small>':'')+'</b>'+(o.rider!=null?'<span class="rider">🛵 Rider'+(o.riderName?' '+e(o.riderName):'')+(o.rider?' · <a href="tel:'+e(o.rider)+'">📞 '+e(o.rider)+'</a>':' assigned')+'</span>':'')+(o.riderNote?'<span class="rnote">📝 Rider note: “'+e(o.riderNote)+'”'+(o.riderNoteAt?' <small>'+e(md(o.riderNoteAt))+' '+e(hm(o.riderNoteAt))+'</small>':'')+'</span>':'')+'</li>').join('')+'</ul>':'')+'</div>'):'';
 if(!d.valid){out.innerHTML=e(d.error||'Couldn’t check this number');}
 else if(!d.courier){out.innerHTML=e(d.error||'Couldn’t check courier history')+sh;}
 else{const c=d.courier;const pct=c.ratio??0;const lab={low:'✓ Low risk',medium:'⚠ Medium risk',high:'⛔ High risk',new:'No courier history'}[c.level];
