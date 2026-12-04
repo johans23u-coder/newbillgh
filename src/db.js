@@ -1138,6 +1138,8 @@ export function createRepo(db, opts) {
      * Admin force cancel: any order, any status. Courier updates can't move it again afterwards.
      * restock = true puts the products back in stock; false = they're gone (e.g. lost or kept by the customer).
      */
+    /** A cancelled order that was already uploaded to Steadfast: courier updates won't reopen it (like a force cancel). */
+    lockCancelled(id) { q("UPDATE orders SET force_cancelled_at = COALESCE(force_cancelled_at, datetime('now')) WHERE id = ? AND status = 'cancelled'").run(id); },
     forceCancel(id, { reason, restock: putBack = true, user = null } = {}) {
       reason = String(reason || '').trim().slice(0, 300);
       if (!reason) throw new UserError('Write why the order is force-cancelled');

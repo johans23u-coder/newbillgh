@@ -220,8 +220,8 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
     o.status === 'pending_return' ? `<a class="mi" href="/orders/${o.id}/return">↩ Receive return</a>` : '',
     smsReady ? post('sms', '💬 Send order SMS') : '',
     `<a class="mi" href="/orders/new?copy=${o.id}">⧉ Duplicate</a>`,
-    open && canMove ? '<hr>' + mv('cancel', '✕ Cancel', 'danger', 'Cancel? Stock goes back.') : '',
-    can(user, 'admin') && o.status !== 'cancelled' ? `${open ? '' : '<hr>'}<a class="mi danger" href="/orders/${o.id}#force-cancel">⛔ Force cancel (admin)</a>` : '',
+    ['pending', 'confirmed'].includes(o.status) && canMove ? '<hr>' + mv('cancel', '✕ Cancel order', 'danger', o.consignment_id ? 'Cancel this order? It is already uploaded to Steadfast — cancel the parcel in your Steadfast panel too.' : 'Cancel this order? Stock goes back.') : '',
+    can(user, 'admin') && o.status !== 'cancelled' ? `${['pending', 'confirmed'].includes(o.status) ? '' : '<hr>'}<a class="mi danger" href="/orders/${o.id}#force-cancel">⛔ Force cancel (admin)</a>` : '',
   ].filter(Boolean).join('');
   return `<details class="rowmenu"><summary aria-label="Order actions" title="Actions">⋮</summary><div class="menu">${items}</div></details>`;
 }

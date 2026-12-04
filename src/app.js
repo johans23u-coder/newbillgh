@@ -433,7 +433,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     if (!perms[action]) return redirect(res, to, { type: 'error', text: 'Choose an action' });
     if (!can(req.user, perms[action])) return redirect(res, to, { type: 'error', text: 'You don’t have access to do that' });
     let ok = 0;
-    const failed = [];
+    const failed = []; const uploadedCancelled = [];
     for (const id of ids) {
       try {
         const o = repo.getOrder(id);
@@ -448,8 +448,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         } else if (action === 'to_pending') {
           repo.moveOrder(id, 'pending', req.user);
         } else if (action === 'cancel') {
-          if (!['pending', 'confirmed'].includes(o.status) || o.consignment_id) throw new UserError(`${o.invoice_no} can’t be cancelled (${o.status})`);
+          if (!['pending', 'confirmed'].includes(o.status)) throw new UserError(`${o.invoice_no} can’t be cancelled (${o.status})`);
           repo.setStatus(id, 'cancelled', { user: req.user });
+          if (o.consignment_id) { // already uploaded: courier updates must not reopen it; the parcel is cancelled in Steadfast by hand
+            repo.lockCancelled(id);
+            uploadedCancelled.push(o.invoice_no);
+          }
         } else if (action === 'send') {
           await sendOrder(repo, courier, id, req.user);
         } else if (action === 'cod_received') {
@@ -461,8 +465,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
         failed.push(e.message);
       }
     }
+    const steadfastNote = uploadedCancelled.length ? ` — also cancel ${uploadedCancelled.join(', ')} in your Steadfast panel` : '';
     const verb = { confirm: 'Confirmed', ship: 'Shipped', unpack: 'Moved back to pending:', to_pending: 'Moved back to pending:', cancel: 'Cancelled', send: 'Sent to Steadfast:', cod_received: 'Marked COD received:' }[action];
-    redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}` });
+    redirect(res, to, { type: failed.length ? 'error' : 'ok', text: `${verb} ${ok} order${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} skipped — ${failed.slice(0, 3).join('; ')}` : ''}${steadfastNote}` });
   }, { perm: 'orders.list:view' });
 
   on('GET', '/orders/:id', (req, res, { id }) => {
