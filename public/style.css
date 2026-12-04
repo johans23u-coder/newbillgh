@@ -1374,3 +1374,7 @@ tr.gift-row td { background: #fffaf0; }
 .qpick[data-qpick="purchase"] .qp-nm, .qpick[data-qpick="purchase"] .qp-sk { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .qpick[data-qpick="purchase"] .qp-nm { font-size: .85rem; }
 .qpick[data-qpick="purchase"] .qp-sk, .qpick[data-qpick="purchase"] .qp-meta { font-size: .74rem; }
+
+/* New purchase: expiry is one number box */
+.exp-box .exp-in { width: 100%; min-width: 110px; letter-spacing: .02em; }
+.exp-box .exp-in.bad { border-color: #c62828; background: #fdecea; }

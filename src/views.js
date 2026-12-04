@@ -95,7 +95,7 @@ ${tasks.length && active !== 'tasks' ? `<div class="task-bar" role="region" aria
 ${flash ? `<div class="flash ${esc(flash.type)}" role="status">${esc(flash.text)}${flash.link && String(flash.link.href).startsWith('/') ? ` <a href="${esc(flash.link.href)}">${esc(flash.link.label)}</a>` : ''}</div>` : ''}
 ${body}
 </main>
-<script src="/public/app.js?v=${ASSET_V}" defer></script><script src="/auditor/client.js?v=${ASSET_V}" defer></script>
+<script src="/public/expiry.js?v=${ASSET_V}" defer></script><script src="/public/app.js?v=${ASSET_V}" defer></script><script src="/auditor/client.js?v=${ASSET_V}" defer></script>
 </body></html>`;
 }
 

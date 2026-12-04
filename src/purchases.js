@@ -3,6 +3,7 @@
 import { esc, tk, fmtDate, ago, qs } from './views.js';
 import * as C from './charts.js';
 import { tx } from './db.js';
+import '../public/expiry.js'; // globalThis.parseExpiry — the same reader as the New purchase expiry box
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS suppliers (
@@ -84,7 +85,8 @@ export function install(ctx) {
           if (!p) throw new UserError('Choose a product on every line');
           if (qty <= 0) throw new UserError(`${p.name}: quantity must be at least 1`);
           if (cost < 0) throw new UserError(`${p.name}: cost can't be negative`);
-          const expiry = String(it.expiry || '').trim();
+          let expiry = String(it.expiry || '').trim();
+          if (expiry && !isDate(expiry)) expiry = globalThis.parseExpiry(expiry) || expiry; // typed like 0529 / 15052029 / 20290513
           const lotNo = String(it.lot_no || '').trim().toUpperCase().slice(0, 60); // lot / batch always in capitals
           if (!lotNo) throw new UserError(`${p.name}: enter the lot / batch no.`);
           if (!expiry) throw new UserError(`${p.name}: enter the expiry date`);
@@ -296,10 +298,7 @@ ${extra.error ? `<p class="error">${esc(extra.error)}</p>` : ''}
   <table class="items" id="p-items"><thead><tr><th>Product</th><th class="w-lot">Lot / batch no. <span class="req">*</span></th><th class="w-exp">Expiry <span class="req">*</span></th><th class="w-qty">Qty</th><th class="w-amt">Unit cost</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
   <p class="muted items-empty" id="p-items-empty">No products yet — search above and press Enter to add.</p>
   <template id="p-row"><tr><td class="it-prod"><input type="hidden" name="product_id"><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small></span></td>
-    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" autocapitalize="characters" spellcheck="false" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"><label class="same-lot" hidden><input type="checkbox" class="use-last"> <span>Old batch <b class="sl-txt"></b></span></label></td><td><div class="exp-pick"><input type="hidden" name="expiry">
-      <select class="exp-y" required aria-label="Expiry year"><option value="">Year</option>${Array.from({ length: 13 }, (_, k) => new Date().getFullYear() - 2 + k).map((y) => `<option>${y}</option>`).join('')}</select>
-      <select class="exp-m" required aria-label="Expiry month"><option value="">Month</option>${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, k) => `<option value="${String(k + 1).padStart(2, '0')}">${m} (${k + 1})</option>`).join('')}</select>
-      <select class="exp-d" required aria-label="Expiry day"><option value="">Day</option><option value="00">0 (month)</option>${Array.from({ length: 31 }, (_, k) => `<option value="${String(k + 1).padStart(2, '0')}">${k + 1}</option>`).join('')}</select></div></td>
+    <td><input name="lot_no" class="in-lot" placeholder="e.g. B2412" autocapitalize="characters" spellcheck="false" maxlength="60" autocomplete="off" required aria-label="Lot / batch no. (required)"><label class="same-lot" hidden><input type="checkbox" class="use-last"> <span>Old batch <b class="sl-txt"></b></span></label></td><td><div class="exp-box"><input type="hidden" name="expiry"><input class="exp-in" inputmode="numeric" placeholder="0529 / 15052029" maxlength="10" autocomplete="off" required aria-label="Expiry (e.g. 0529, 15052029, 20290513)"></div></td>
     <td><input type="number" name="qty" min="1" value="1" class="in-qty" aria-label="Quantity"></td>
     <td><span class="money"><input type="number" name="cost" min="0" value="0" class="in-cost" aria-label="Unit cost (৳)"></span></td><td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove">✕</button></td></tr></template>
   <p class="muted">Stock goes up as soon as you save. Cost price is the weighted average: (stock on hand × old cost + new qty × new cost) ÷ (stock on hand + new qty), with shipping and discount spread over the new cost. Each line becomes a lot; orders take the oldest lot first (first in, first out) and the lot no. and expiry print on the customer invoice.</p>

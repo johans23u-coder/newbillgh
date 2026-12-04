@@ -912,7 +912,7 @@ document.addEventListener('click', (e) => {
     tr.querySelector('[name="qty"]').value = item.qty || 1;
     tr.querySelector('[name="cost"]').value = item.cost ?? p.cost ?? 0;
     tr.querySelector('[name="lot_no"]').value = item.lot_no || '';
-    setExpPick(tr, item.expiry || '');
+    setExpTxt(tr, item.expiry || '');
     // ✓ "Old batch": fills the last purchase's batch and expiry (untick clears them)
     const same = tr.querySelector('.same-lot');
     if (same && p.lot) {
@@ -933,7 +933,7 @@ document.addEventListener('click', (e) => {
     const tr = cb.closest('tr'); const p = pById.get(tr.querySelector('[name="product_id"]').value);
     if (!p?.lot) return;
     tr.querySelector('[name="lot_no"]').value = cb.checked ? p.lot : '';
-    setExpPick(tr, cb.checked ? (p.exp || '') : '');
+    setExpTxt(tr, cb.checked ? (p.exp || '') : '');
     if (!cb.checked) tr.querySelector('[name="lot_no"]').focus(); else tr.querySelector('[name="qty"]').focus();
   });
   // lot / batch in capitals while typing; typing a different batch unticks "Old batch"
@@ -944,10 +944,19 @@ document.addEventListener('click', (e) => {
     const up = el.value.toUpperCase();
     if (up !== el.value) { const a = el.selectionStart; const b = el.selectionEnd; el.value = up; try { el.setSelectionRange(a, b); } catch { /* ignore */ } }
   });
-  // keyboard: Lot → Year → Month → Day → Qty → Unit cost, Enter moves on (never saves the form by accident)
-  const order = ['lot_no', 'exp-y', 'exp-m', 'exp-d', 'qty', 'cost'];
+  // expiry: one number box (0529, 15052029, 20290513 …) → hidden yyyy-mm-dd; a box that isn't a date turns red
+  const readExp = (inp) => { const v = window.parseExpiry ? window.parseExpiry(inp.value) : ''; inp.closest('.exp-box').querySelector('[name="expiry"]').value = v; return v; };
+  tbody.addEventListener('input', (e) => { if (e.target.classList.contains('exp-in')) { const v = readExp(e.target); if (v || !e.target.value) e.target.classList.remove('bad'); } });
+  tbody.addEventListener('focusout', (e) => { if (e.target.classList?.contains('exp-in')) e.target.classList.toggle('bad', Boolean(e.target.value.trim()) && !readExp(e.target)); });
+  form.addEventListener('submit', (e) => {
+    const bad = $$('.exp-in', tbody).filter((i) => !readExp(i));
+    bad.forEach((i) => i.classList.add('bad'));
+    if (bad.length) { e.preventDefault(); bad[0].focus(); }
+  });
+  // keyboard: Lot → Expiry → Qty → Unit cost, Enter moves on (never saves the form by accident)
+  const order = ['lot_no', 'exp-in', 'qty', 'cost'];
   const keyOf = (el) => (el.name && order.includes(el.name) ? el.name : [...el.classList].find((c) => order.includes(c)));
-  const fieldIn = (tr, k) => (k.startsWith('exp-') ? tr.querySelector(`.${k}`) : tr.querySelector(`[name="${k}"]`));
+  const fieldIn = (tr, k) => (k === 'exp-in' ? tr.querySelector('.exp-in') : tr.querySelector(`[name="${k}"]`));
   const typed = new WeakMap(); // select → { s, t }
   const choose = (sel, value) => {
     if (![...sel.options].some((o) => o.value === value && !o.disabled)) return false;
@@ -959,6 +968,7 @@ document.addEventListener('click', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change', { bubbles: true }));
+      if (k === 'exp-in' && !readExp(el)) { el.classList.add('bad'); return; } // not a date yet: stay here
       const next = order[order.indexOf(k) + 1];
       if (next) { const n = fieldIn(tr, next); n?.focus(); n?.select?.(); } else document.getElementById('pp-search-input')?.focus(); // last box → add the next product
       return;
@@ -1206,7 +1216,14 @@ $$('[data-perms]').forEach((fs) => {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !d.hidden) { const a = d.querySelector('[data-drawer-close]'); if (d.querySelector('input[name="id"]') || d.querySelector('.error')) location.href = a.href; else close(); } });
 })();
 
-// ---------- purchase expiry: Year / Month "Jan (1)" / Day → yyyy-mm-dd ----------
+// ---------- purchase expiry box: yyyy-mm-dd ↔ the number box ----------
+function setExpTxt(row, value) {
+  const box = row.querySelector('.exp-box');
+  if (!box) return;
+  box.querySelector('[name="expiry"]').value = value || '';
+  const inp = box.querySelector('.exp-in'); inp.value = window.expiryText ? window.expiryText(value) : (value || ''); inp.classList.remove('bad');
+}
+// ---------- expiry: Year / Month "Jan (1)" / Day → yyyy-mm-dd (other forms) ----------
 function setExpPick(row, value) {
   const box = row.querySelector('.exp-pick');
   if (!box) return;

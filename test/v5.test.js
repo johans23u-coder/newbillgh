@@ -817,7 +817,7 @@ describe('purchase lot / expiry required; risk check number clean-up', () => {
     assert.equal(app.repo.getProduct(P).stock, 2);
     const form = await admin.text('/purchases/new');
     assert.match(form, /name="lot_no"[^>]*required/);
-    assert.match(form, /class="exp-m" required[^]*Jan \(1\)[^]*Feb \(2\)[^]*Dec \(12\)/);
+    assert.match(form, /<input class="exp-in" inputmode="numeric"[^>]*required/);
   });
   test('risk check accepts +880 / 880 / spaces / dashes and checks 01XXXXXXXXX', async () => {
     const html = await admin.text('/prices');
@@ -969,7 +969,9 @@ describe('expiry with month only (day 0)', () => {
     const lots = await admin.text(`/inventory/lots?product=${P}`);
     assert.match(lots, new RegExp(`${now}-00 · \\d+d left`));
     assert.match(lots, /Expired 2024-03-00/);
-    assert.match(await admin.text('/purchases/new'), /<option value="00">0 \(month\)<\/option>/);
+    assert.match(await admin.text('/purchases/new'), /class="exp-in"/); // typed 0529 = month only (yyyy-mm-00)
+    assert.equal((await buy('TYPED', '0529')).status, 303);
+    assert.equal(app.repo.batches(P).find((x) => x.lot_no === 'TYPED').expiry, '2029-05-00');
   });
 });
 
@@ -1053,7 +1055,7 @@ describe('new purchase: taka mark, totals, capital lot, keyboard entry', () => {
     assert.match(form, /<dt>Total products<\/dt><dd id="p-lines">0<\/dd><dt>Total quantity<\/dt><dd id="p-units">0<\/dd>/);
     assert.match(form, /name="lot_no" class="in-lot"[^>]*autocapitalize="characters"/);
     const js = await (await admin.get('/public/app.js')).text();
-    assert.match(js, /const order = \['lot_no', 'exp-y', 'exp-m', 'exp-d', 'qty', 'cost'\]/);
+    assert.match(js, /const order = \['lot_no', 'exp-in', 'qty', 'cost'\]/);
     const sid = app.ctx.purchases.saveSupplier({ name: 'Caps Sup' });
     const P = app.repo.saveProduct({ name: 'Caps Item', sku: 'CI1', price: 300, cost: 0, stock: 0, active: 1 });
     const f = new URLSearchParams({ supplier_id: sid, date: '2026-11-20', paid: '0', discount: '0', shipping: '0' });
