@@ -663,8 +663,8 @@ describe('order product log (supplier & batch per order)', () => {
     h = await admin.text(`/inventory/lots?order=${encodeURIComponent('+88' + o.customer_phone)}`);
     assert.match(h, new RegExp(`${o.invoice_no}`));
     assert.match(await admin.text('/inventory/lots?order=NOPE999'), /No order found/);
-    // pending order: batch chosen at confirm
-    const pend = await makeOrder(admin, [[P, 1]]);
+    // a pending order waiting for stock (more than is left) shows it isn't taken yet
+    const pend = await makeOrder(admin, [[P, 50]]);
     assert.match((await admin.text(`/orders/${pend}`)).match(/📦 Product source[^]*?<\/section>/)[0], /not taken from stock yet/);
     // staff without lots access don't get the card
     await admin.post('/users', { name: 'Staff', username: 'stafftrace', password: 'staff-pass-1', role: 'staff' });

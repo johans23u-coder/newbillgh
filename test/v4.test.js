@@ -195,10 +195,11 @@ describe('lots / batches, expiry and FIFO', () => {
     await admin.post(`/orders/${o2}/send`);
     assert.equal(mock.sent.at(-1).item_description, 'Saffron Jar ×3 (Lot LOT-A, Exp 2027-01-31; Lot LOT-B, Exp 2027-06-30)');
 
-    // pending order previews the lot FIFO will use
+    // a new pending order takes its stock from the lot FIFO uses
     const o3 = await makeOrder(admin, [[P, 1]]);
     assert.deepEqual(app.repo.getOrder(o3).items[0].lots.map((l) => l.lot_no), ['LOT-B']);
-    assert.equal(app.repo.lotsForProduct(P)[1].qty_left, 3, 'pending order takes nothing');
+    assert.equal(app.repo.lotsForProduct(P)[1].qty_left, 2, 'pending order takes its unit from LOT-B');
+    await admin.post(`/orders/${o3}/status`, { status: 'cancelled' }); // (back to the lot for the checks below)
 
     // product log: which customer got which supplier's lot
     const log = await admin.text(`/inventory/lots?product=${P}`);

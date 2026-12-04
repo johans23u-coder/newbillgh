@@ -70,7 +70,7 @@ export function install(ctx) {
       return Number(q('INSERT INTO suppliers (name, phone, address, note, opening_balance, active) VALUES (?,?,?,?,?,?)').run(...vals).lastInsertRowid);
     },
     createPurchase(d, user) {
-      return tx(db, () => {
+      const pid = tx(db, () => {
         let supplierId = Number(d.supplier_id) || null;
         if (!supplierId && String(d.new_supplier || '').trim()) supplierId = P.saveSupplier({ name: d.new_supplier, phone: d.new_supplier_phone });
         if (!supplierId || !P.supplier(supplierId)) throw new UserError('Choose a supplier (or type a new supplier name)');
@@ -113,6 +113,8 @@ export function install(ctx) {
         if (paid) P.addPayment({ supplier_id: supplierId, purchase_id: id, amount: paid, method: d.method, date, note: `Paid with ${ref}` }, user);
         return id;
       });
+      repo.takeWaiting(user, `Stock arrived (PO-${String(pid).padStart(4, '0')})`); // pending orders that were waiting for this stock take it now
+      return pid;
     },
     deletePurchase(id, user) {
       return tx(db, () => {

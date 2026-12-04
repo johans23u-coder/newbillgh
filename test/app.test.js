@@ -196,9 +196,9 @@ test('upgrades an existing v1 database in place', async () => {
     const o = app.repo.getOrderByInvoice('GH00001');
     assert.equal(o.cod_received, 0);
     assert.equal(app.repo.getCustomerByPhone('01711111111').name, 'Old Customer');
-    // v1 took stock at creation: the pending order's 2 go back, confirmed keeps its 1, cancelled already returned
-    assert.equal(app.repo.getProduct(1).stock, 5);
-    assert.equal(o.stock_held, 0);
+    // v1 took stock at creation: pending orders hold their stock again (taken when the order is made), confirmed keeps its 1, cancelled already returned
+    assert.equal(app.repo.getProduct(1).stock, 3);
+    assert.equal(app.repo.getOrderByInvoice('GH00001').stock_held, 1);
     assert.equal(app.repo.getOrderByInvoice('GH00002').stock_held, 1);
     assert.equal(app.repo.getOrderByInvoice('GH00003').stock_held, 0);
     const b = browser(app.base);
@@ -259,7 +259,7 @@ describe('main app', () => {
     assert.equal(o.cod, 1430);
     assert.equal(o.created_by, 'Admin');
     assert.equal(o.source, 'Facebook');
-    assert.equal(app.repo.getProduct(gb.id).stock, 10, 'pending order does not take stock');
+    assert.equal(app.repo.getProduct(gb.id).stock, 8, 'a new order takes its stock right away');
 
     const html = await (await admin.get(`/orders/${id}`)).text();
     assert.ok(html.includes('Rahim &lt;script&gt;') && !html.includes('Rahim <script>'), 'escaped');
@@ -272,7 +272,7 @@ describe('main app', () => {
     assert.match(lab, /COD <b>৳1,430/);
 
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
-    assert.equal(app.repo.getProduct(gb.id).stock, 8, 'confirming takes stock');
+    assert.equal(app.repo.getProduct(gb.id).stock, 8, 'confirming keeps the stock it already holds');
     assert.equal((await admin.post(`/orders/${id}/send`)).status, 303);
     assert.deepEqual(sent.at(-1), { invoice: o.invoice_no, recipient_name: 'Rahim <script>', recipient_phone: '01712345678', recipient_address: 'Mirpur 10, Dhaka', cod_amount: 1430, note: 'Call first', item_description: 'Garnish Box ×2; Herb Pack ×1' });
     o = app.repo.getOrder(id);
@@ -423,7 +423,7 @@ describe('main app', () => {
     r = await (await admin.postJson('/packing/pack-others', { except: [b] })).json();
     assert.deepEqual({ packed: r.packed, kept: r.kept }, { packed: 2, kept: 1 });
     assert.equal(app.repo.getOrder(a).packed_method, 'bulk'); assert.ok(app.repo.getOrder(c).packed_at);
-    assert.equal(app.repo.getProduct(p.id).stock, 18, 'bulk pack takes stock for the 2 packed orders only');
+    assert.equal(app.repo.getProduct(p.id).stock, 17, 'each order took its stock when it was created (packing doesn’t take it twice)');
     assert.equal(app.repo.getOrder(b).packed_at, null, 'scanned order stays pending');
     assert.match(await admin.text('/orders?status=packed'), /⚡ bulk packed/);
     assert.match(await admin.text(`/orders/${a}`), /Bulk packed with “Send others to Packed”/);
@@ -514,6 +514,8 @@ describe('main app', () => {
     assert.equal(mapCourierStatus('exceptional'), 'on_hold');
     // pending orders packed before "packing takes stock": stock is taken at start
     const old = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Old Packed', customer_phone: '01766666623', customer_address: 'Uttara, Dhaka 1230' }, [[p.id, 1]])));
+    // (orders now take stock when created — make it an old one that holds none)
+    app.ctx.db.prepare("UPDATE orders SET stock_held = 0 WHERE id = ?").run(old); app.ctx.db.prepare('DELETE FROM lot_allocations WHERE order_id = ?').run(old); app.ctx.db.prepare('UPDATE products SET stock = stock + 1 WHERE id = ?').run(p.id);
     app.ctx.db.prepare("UPDATE orders SET packed_at = datetime('now'), packed_method = 'bulk' WHERE id = ?").run(old);
     const s1 = app.repo.getProduct(p.id).stock;
     assert.equal(app.repo.takeStockForPacked(), 1);
@@ -659,7 +661,7 @@ describe('main app', () => {
     assert.equal(r.status, 303, 'order can still be taken as pending');
     const id = idFrom(r);
     assert.equal(app.repo.getOrder(id).status, 'pending');
-    assert.equal(app.repo.getProduct(p.id).stock, 2, 'pending holds no stock');
+    assert.equal(app.repo.getProduct(p.id).stock, 2, 'short → it waits and holds no stock yet');
     assert.deepEqual(app.repo.stockShortages(id), [{ name: 'Rare Saffron', have: 2, need: 3 }]);
 
     // 1. single status change is refused, nothing moves
@@ -694,16 +696,19 @@ describe('main app', () => {
 
     // two pending orders competing for the same stock: only the first confirmed wins
     app.repo.adjustStock(p.id, 2); // now 4
-    const other = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Rafi', customer_phone: '01755555555', customer_address: 'Badda, Dhaka 1212' }, [[p.id, 2]])));
     await admin.post(`/orders/${id}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getOrder(id).status, 'confirmed');
     assert.equal(app.repo.getProduct(p.id).stock, 1);
+    const other = idFrom(await admin.post('/orders', orderForm({ customer_name: 'Rafi', customer_phone: '01755555555', customer_address: 'Badda, Dhaka 1212' }, [[p.id, 2]])));
+    assert.equal(app.repo.getOrder(other).stock_held, 0, 'only 1 left: the new order waits for stock');
     await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getOrder(other).status, 'pending', 'second order blocked: only 1 left');
     assert.match(admin.flash().text, /have 1, need 2/);
 
-    // moving back to pending or cancelling gives the stock back
+    // back to pending keeps the stock (pending orders hold stock); cancelling gives it back
     await admin.post(`/orders/${id}/status`, { status: 'pending' });
+    assert.equal(app.repo.getProduct(p.id).stock, 1);
+    await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
     assert.equal(app.repo.getProduct(p.id).stock, 4);
     await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getProduct(p.id).stock, 2);
@@ -714,8 +719,6 @@ describe('main app', () => {
     await admin.post(`/orders/${other}/status`, { status: 'confirmed' });
     assert.equal(app.repo.getOrder(other).status, 'cancelled');
     assert.equal(app.repo.getProduct(p.id).stock, 1);
-    // tidy: cancel the 3-unit order
-    await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
   });
 
   test('customers: lookup, history, blocking', async () => {
@@ -870,7 +873,7 @@ describe('main app', () => {
     const packIt = (id) => fetch(`${app.base}/packing/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: JSON.stringify({ scans: ['7703', '7703'] }) });
     assert.equal((await packIt(a)).status, 200);
     assert.equal((await packIt(b)).status, 200);
-    assert.equal(app.repo.getProduct(p.id).stock, 6, 'stock taken when packed (2 + 2)');
+    assert.equal(app.repo.getProduct(p.id).stock, 6, 'stock taken when the orders were created (2 + 2), not again at packing');
     assert.equal(app.repo.getOrder(a).stock_held, 1);
     const ids = (st) => app.repo.listOrders({ status: st, limit: 500 }).rows.map((r) => r.id);
     assert.equal(app.repo.getOrder(a).status, 'pending');
@@ -908,16 +911,17 @@ describe('main app', () => {
     await admin.post('/orders/bulk', h);
     assert.equal(app.repo.getOrder(c).status, 'pending'); assert.equal(app.repo.getOrder(a).status, 'pending');
     assert.equal(app.repo.getOrder(c).ship_unscanned, null);
-    assert.equal(app.repo.getProduct(p.id).stock, s0 + 4, 'stock back for both');
-    const d = await mk('01766666684');
+    assert.equal(app.repo.getProduct(p.id).stock, s0, 'back to pending: both keep their stock');
     const sd = app.repo.getProduct(p.id).stock;
+    const d = await mk('01766666684');
+    assert.equal(app.repo.getProduct(p.id).stock, sd - 2, 'the new order takes stock');
     assert.equal((await packIt(d)).status, 200);
-    assert.equal(app.repo.getProduct(p.id).stock, sd - 2, 'packing takes stock');
+    assert.equal(app.repo.getProduct(p.id).stock, sd - 2, 'packing doesn’t take it again');
     const u = new URLSearchParams({ action: 'unpack' }); u.append('order_id', d);
     await admin.post('/orders/bulk', u);
     assert.equal(app.repo.getOrder(d).packed_at, null);
-    assert.equal(app.repo.getProduct(p.id).stock, sd, 'unpack gives it back');
-    assert.equal(app.repo.getOrder(d).stock_held, 0);
+    assert.equal(app.repo.getProduct(p.id).stock, sd - 2, 'unpack: the pending order keeps its stock');
+    assert.equal(app.repo.getOrder(d).stock_held, 1);
     assert.ok(app.repo.listOrders({ status: 'pending', limit: 500 }).rows.some((r) => r.id === d), 'back in Pending');
     // pending orders can be edited even after upload; the row menu has the moves; no WhatsApp button
     app.repo.setConsignment(d, { consignment_id: 'ED-1', tracking_code: 'T', courier_status: 'in_review' });
@@ -941,8 +945,8 @@ describe('main app', () => {
     assert.equal(app.repo.getProduct(p.id).stock, se, 'still holding the same stock');
     assert.equal(app.repo.getOrder(d).stock_held, 1);
     await editTo(3, 'Edited Again');
-    assert.equal(app.repo.getProduct(p.id).stock, se + 2, 'products changed → unpacked → stock back');
-    assert.equal(app.repo.getOrder(d).stock_held, 0);
+    assert.equal(app.repo.getProduct(p.id).stock, se - 1, 'products changed → unpacked; the pending order now holds 3');
+    assert.equal(app.repo.getOrder(d).stock_held, 1);
     assert.equal(app.repo.getOrder(d).packed_at, null, 'products changed: back to Pending to scan again');
     assert.equal(app.repo.getOrder(d).items[0].qty, 3);
     // shipped: no edit

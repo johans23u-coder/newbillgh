@@ -272,3 +272,30 @@ describe('orders search in all statuses; light orders list', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('stock is taken when an order is created', () => {
+  test('enough stock → taken at once; short → waits and takes it when the purchase arrives; cancel gives it back', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Take Gel', sku: '7921', price: 500, cost: 200, stock: 3, active: 1 });
+      const order = (ph, qty) => admin.post('/orders', new URLSearchParams([['customer_name', 'Take'], ['customer_phone', ph], ['customer_address', 'House 1, Road 2, Mirpur, Dhaka'], ['product_id', String(P)], ['qty', String(qty)]]));
+      const a = idFrom(await order('01755500081', 2));
+      assert.equal(app.repo.getProduct(P).stock, 1, 'taken when created');
+      assert.equal(app.repo.getOrder(a).stock_held, 1);
+      const b = idFrom(await order('01755500082', 4));
+      assert.equal(app.repo.getProduct(P).stock, 1, 'short: waits, nothing taken');
+      assert.equal(app.repo.getOrder(b).stock_held, 0);
+      assert.match(await admin.text('/orders?cod=short'), new RegExp(app.repo.getOrder(b).invoice_no));
+      // purchase arrives → the waiting order takes its stock
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Take Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-04', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 5], ['cost', 200], ['lot_no', 'TK1'], ['expiry', '0529']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303);
+      assert.equal(app.repo.getOrder(b).stock_held, 1, 'took it when the stock arrived');
+      assert.equal(app.repo.getProduct(P).stock, 2, '1 + 5 − 4');
+      assert.match(await admin.text(`/orders/${b}`), /Stock taken — stock arrived \(PO-\d{4}\)/);
+      await admin.post(`/orders/${a}/status`, { status: 'cancelled' });
+      assert.equal(app.repo.getProduct(P).stock, 4, 'cancel gives it back');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

@@ -214,7 +214,7 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
     o.status === 'pending' && canMove ? (o.short_stock ? '<span class="mi disabled" title="Not enough stock">✓ Confirm (no stock)</span>' : mv('confirm', '✓ Confirm')) : '',
     ['pending', 'confirmed'].includes(o.status) && canMove ? mv('ship', o.packed_at ? '🚚 Mark shipped' : '🚚 Mark shipped <small>(not scanned)</small>') : '',
     o.status === 'pending' && o.packed_at && canMove ? mv('unpack', '↩ Packed → Pending') : '',
-    ['shipped', 'in_transit', 'on_hold'].includes(o.status) && canMove ? mv('to_pending', '↩ Shipped → Pending', '', 'Move back to pending? Stock goes back.') : '',
+    ['shipped', 'in_transit', 'on_hold'].includes(o.status) && canMove ? mv('to_pending', '↩ Shipped → Pending', '', 'Move back to pending? The order keeps its stock.') : '',
     open && o.status === 'confirmed' && steadfastOn && can(user, 'courier') ? post('send', '🚚 Send to Steadfast') : '',
     o.status === 'confirmed' && canMove ? mv('to_pending', '↩ Send to pending') : '',
     o.status === 'pending_return' ? `<a class="mi" href="/orders/${o.id}/return">↩ Receive return</a>` : '',
@@ -545,7 +545,7 @@ ${o.internal_note ? `<p class="note">📝 ${esc(o.internal_note)}</p>` : ''}${o.
     ${o.packed_at ? `<p class="ok-text">📦 Packed${o.packed_by ? ` by ${esc(o.packed_by)}` : ''} <small class="muted">${fmtDate(o.packed_at)}</small>${can(user, 'admin') && o.packed_method ? `<br><small class="${o.packed_method !== 'scan' ? 'warn-text' : 'muted'}">${o.packed_method === 'quick' ? '⚡ Quick pack — only the invoice / parcel ID was scanned, products were not checked' : o.packed_method === 'bulk' ? '⚡ Bulk packed with “Send others to Packed” — nothing was scanned for this order' : '✓ Every product was scanned at Packing'}</small>` : ''}</p>` : ['confirmed', 'shipped'].includes(o.status) ? '<p class="warn-text">Not packed yet</p>' : ''}
   </section>
 </div>
-<section class="card"><div class="row"><h2>Items</h2><small class="muted">${o.stock_held ? '✓ Stock taken for this order' : ['cancelled', 'returned'].includes(o.status) ? 'Stock returned' : 'Stock is taken when the order is packed or confirmed'}</small></div>
+<section class="card"><div class="row"><h2>Items</h2><small class="muted">${o.stock_held ? '✓ Stock taken for this order' : ['cancelled', 'returned'].includes(o.status) ? 'Stock returned' : 'Waiting for stock — taken when the purchase arrives or at packing'}</small></div>
 <table><thead><tr><th>Product</th><th class="r">Price</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>
 ${o.items.map((i) => { const sh = shortages.find((x) => x.name === i.name); return `<tr class="${sh ? 'row-short' : ''}"><td>${esc(i.name)}${sh ? ` <small class="error-text">only ${sh.have} in stock</small>` : ''}${i.returned_qty ? ` <span class="badge s-returned">${i.returned_qty} returned</span>` : ''}${lotLine(i)}</td><td class="r">${tk(i.price)}</td><td class="r">${i.qty}</td><td class="r">${tk(i.price * i.qty)}</td></tr>`; }).join('')}
 </tbody><tfoot>
