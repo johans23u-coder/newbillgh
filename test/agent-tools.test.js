@@ -116,9 +116,15 @@ describe('agent tools in the app', () => {
     for (let i = 0; i < 2; i++) { const id = idFrom(await admin.post('/orders', form([[A, 1, 900]]))); app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id); }
     const r = await admin.post('/orders', form([[A, 1, 900]]));
     assert.equal(r.status, 400);
-    assert.match(await r.text(), /3rd order — add a gift: a product with price ৳0/);
+    const rt = await r.text();
+    assert.match(rt, /3rd order — add a gift: a product with price ৳0/);
+    assert.match(rt, /<div class="gift-modal" role="dialog"[^]*<h2 id="gift-pop-h">Add a gift<\/h2>/, 'shown as a pop-up card');
+    // a gift may be worth at most 10% of the other products: Mini Lip Balm is ৳300, other products ৳900 → max ৳90
+    const big = await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]]));
+    assert.equal(big.status, 400);
+    assert.match(await big.text(), /Gift value ৳300 is more than 10% of the other products \(৳900\)\. Choose a gift worth up to ৳90\./);
     const n = mock.sms.length;
-    const id = idFrom(await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]])));
+    const id = idFrom(await admin.post('/orders', form([[A, 4, 900], [G, 1, 0]]))); // ৳3,600 of products → a ৳300 gift is fine
     const o = app.repo.getOrder(id);
     assert.equal(o.items.find((i) => i.product_id === G).price, 0);
     await Promise.all([...app.ctx.notify.discountPending]);

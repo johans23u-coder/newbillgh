@@ -354,6 +354,8 @@ ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed
 }
 
 // ---------------------------------------------------------------- order form
+/** 🎁 gift needed / gift too big: a pop-up card over the New order page */
+const giftPop = (msg) => `<div class="gift-modal" role="dialog" aria-modal="true" aria-labelledby="gift-pop-h"><div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2 id="gift-pop-h">Add a gift</h2><p class="gc-msg">${esc(msg)}</p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products.</p><button type="button" class="btn" data-gift-ok>OK</button></div></div>`;
 export function orderFormPage({ mode, order, products, values = {}, error, settings, sources }) {
   const edit = mode === 'edit';
   const src = edit && !Object.keys(values).length ? order : values;
@@ -370,7 +372,7 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
     batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
-${error ? `<p class="error">${esc(error)}</p>` : ''}
+${error && error.startsWith('🎁') ? giftPop(error.replace(/^🎁\s*/, '')) : error ? `<p class="error">${esc(error)}</p>` : ''}
 ${products.length ? '' : '<p class="warn">Add products first on the <a href="/products">Products</a> page.</p>'}
 <form method="post" action="${edit ? `/orders/${order.id}/edit` : '/orders'}" class="order-form" id="order-form"
   data-items='${esc(JSON.stringify(items))}' data-inside="${settings.deliveryInside}" data-suburban="${settings.deliverySuburban}" data-outside="${settings.deliveryOutside}">
