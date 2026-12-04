@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRepo, UserError, normalizePhone, daysAgo, STATUSES, ordinal } from './db.js';
+import { parseAgentMessage } from './agentmsg.js';
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
 import * as V from './views.js';
@@ -324,6 +325,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
       V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+
+  // New order: paste the message an agent copied (🧾 Create order) → order details to fill in
+  on('POST', '/orders/agent-message', async (req, res) => {
+    const b = await formBody(req);
+    json(res, 200, parseAgentMessage(String(b.get('text') || '').slice(0, 20000), repo.listProducts(), S()));
+  }, { perm: 'orders.create:edit' });
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -680,17 +687,19 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     }
   }, { perm: 'customers:edit' });
 
+  const SEQ_BIG = [3, 5, 7, 10, 13, 15, 18, 20]; // New order: "this is the Xth order" is shown big only on these
   on('GET', '/customers/lookup', (req, res) => {
     const phone = normalizePhone(req.url_.searchParams.get('phone'));
     if (!phone) return json(res, 200, { found: false, valid: false });
     const c = repo.getCustomerByPhone(phone);
     const editing = repo.getOrder(Number(req.url_.searchParams.get('order')) || 0);
     const seq = editing && editing.customer_phone === phone ? editing.cust_seq : repo.customerSeq(phone);
-    if (!c) return json(res, 200, { found: false, valid: true, seq, seqText: seq ? ordinal(seq) : '' });
+    const seqBig = SEQ_BIG.includes(seq); // big badge only on these order numbers
+    if (!c) return json(res, 200, { found: false, valid: true, seq, seqText: seq ? ordinal(seq) : '', seqBig });
     const st = repo.customerStats(phone);
     json(res, 200, { found: true, valid: true, id: c.id, name: c.name, address: c.address, blocked: !!c.blocked, note: c.note,
       stats: { orders: st.orders, delivered: st.delivered, returned: st.returned, returnRate: st.returnRate, risk: st.risk, cancelled: st.cancelled },
-      old: c.old_orders || c.old_amount ? { orders: c.old_orders || 0, amount: c.old_amount || 0 } : null, seq, seqText: seq ? ordinal(seq) : '',
+      old: c.old_orders || c.old_amount ? { orders: c.old_orders || 0, amount: c.old_amount || 0 } : null, seq, seqText: seq ? ordinal(seq) : '', seqBig,
       history: repo.customerHistory(phone).map((o) => ({ id: o.id, invoice: o.invoice_no, status: o.status === 'pending' && o.packed_at ? 'packed' : o.status, total: o.total, date: String(o.created_at).slice(0, 10) })) });
   }, { perm: 'orders.list:view' });
 
@@ -1141,6 +1150,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       return json(res, 200, { status: 'success', message: 'Received (not a parcel of this app — ignored).' });
     }
     const msg = body.tracking_message || body.tracked_message || body.message;
+    if (msg) repo.noteRider(orderId, msg); // "rider assigned … 01XXXXXXXXX" → agents see the rider's number
     if (type === 'delivery_status' && body.status) {
       applyCourierStatus(repo, orderId, body.status, msg, body.delivery_charge, body.cod_amount);
     } else if (type === 'tracking_update') {

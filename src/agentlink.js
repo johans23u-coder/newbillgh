@@ -371,7 +371,7 @@ ${pages > 1 ? `<nav class="pages">${pg > 1 ? `<a href="${link({ page: pg - 1 })}
     const c = d.courier;
     q('INSERT INTO risk_checks (agent_id, user_id, who, phone, delivered, cancelled, ratio, level, error) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(agent ? agent.id : null, agent ? null : req.user.id, who, phone, c ? c.delivered : null, c ? c.cancelled : null, c ? c.ratio : null, c ? c.level : null, c ? null : String(d.error || 'no answer').slice(0, 200));
-    ctx.json(res, 200, { valid: true, phone, courier: c, local: d.local, error: c ? null : (d.configured ? d.error : 'Risk check isn’t set up yet — ask the shop'), checked_at: d.checked_at });
+    ctx.json(res, 200, { valid: true, phone, courier: c, local: d.local, shop: repo.customerTrack(phone), error: c ? null : (d.configured ? d.error : 'Risk check isn’t set up yet — ask the shop'), checked_at: d.checked_at });
   }, { auth: false });
 
   // -------- agent sign-ins (IP address of every login; more than one IP is shown in red) --------
@@ -685,6 +685,9 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ag-risk-row button{padding:0 18px;border:0;border-radius:10px;background:#2f7d4f;color:#fff;font:700 .95rem inherit;cursor:pointer}.ag-risk-row button:disabled{opacity:.6}
 .ag-risk-out{border-radius:10px;padding:10px 12px;font-size:.9rem;animation:in .3s ease backwards;background:#f6f5f0}
 .ag-risk-out.low{background:#e3f4e8}.ag-risk-out.medium{background:#fff4d6}.ag-risk-out.high{background:#fdecea}.ag-risk-out.new{background:#eef2f7}
+.ag-shop{margin:8px 0 4px;padding-top:8px;border-top:1px dashed rgba(0,0,0,.12)}.ag-shop ul{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
+.ag-shop li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;background:#fff;border-radius:8px;padding:6px 9px;border-left:4px solid #9aa39d}.ag-shop li span{flex:1;min-width:120px}.ag-shop li small{color:#7c857f}
+.ag-shop li.wait{border-color:#d9a400}.ag-shop li.go{border-color:#2f6fbf}.ag-shop li.ok{border-color:#2f7d4f}.ag-shop li.x{border-color:#c62828}.ag-shop li a{color:#2f6fbf;font-weight:700;text-decoration:none}
 .ag-risk-out .lv{font-weight:800;font-size:1rem}.ag-risk-out.low .lv{color:#1f6b3d}.ag-risk-out.medium .lv{color:#8a6100}.ag-risk-out.high .lv{color:#a61f1f}
 .ag-bar{height:8px;border-radius:99px;background:#f3d2cc;margin:6px 0;overflow:hidden}.ag-bar i{display:block;height:100%;background:#2f7d4f;border-radius:99px;animation:grow .8s cubic-bezier(.2,.8,.2,1) backwards}
 .ag-risk-out.medium .ag-bar i{background:#d9a400}.ag-risk-out.high .ag-bar i{background:#c62828}
@@ -759,11 +762,13 @@ f.phone.addEventListener('input',()=>{const v=clean(f.phone.value);if(v!==f.phon
 f.addEventListener('submit',async(ev)=>{ev.preventDefault();const phone=clean(f.phone.value);f.phone.value=phone;if(!phone)return;btn.disabled=true;out.hidden=false;out.className='ag-risk-out';out.textContent='Checking courier history…';
 try{const r=await fetch('/prices/risk',{method:'POST',body:new URLSearchParams({phone}),headers:{Accept:'application/json'}});const d=await r.json();
 if(r.status===401){location.reload();return;}
-if(!d.valid||!d.courier){out.innerHTML=e(d.error||'Couldn’t check this number');}
+const sh=d.shop?('<div class="ag-shop"><b>'+(d.shop.count?'🛍 '+d.shop.count+' order'+(d.shop.count>1?'s':'')+' with us':'🛍 No orders with us yet')+'</b>'+(d.shop.orders.length?'<ul>'+d.shop.orders.map(o=>'<li class="'+o.tone+'"><span>'+e(o.invoice)+' <small>'+e(o.date)+'</small></span><b>'+e(o.status)+'</b>'+(o.rider?'<a href="tel:'+e(o.rider)+'">📞 '+e(o.rider)+'</a>':'')+'</li>').join('')+'</ul>':'')+'</div>'):'';
+if(!d.valid){out.innerHTML=e(d.error||'Couldn’t check this number');}
+else if(!d.courier){out.innerHTML=e(d.error||'Couldn’t check courier history')+sh;}
 else{const c=d.courier;const pct=c.ratio??0;const lab={low:'✓ Low risk',medium:'⚠ Medium risk',high:'⛔ High risk',new:'No courier history'}[c.level];
 out.className='ag-risk-out '+c.level;out.innerHTML='<div class="lv">'+lab+'</div>'+(c.total||c.ratio!=null?'<div class="ag-bar"><i style="width:'+pct+'%"></i></div>':'')+
 (c.total?'<div><b>'+c.total+'</b> parcels · <b>'+c.delivered+'</b> delivered · <b>'+c.cancelled+'</b> cancelled'+(c.ratio!=null?' · <b>'+pct+'%</b> success':'')+(c.frauds?' · <b>'+c.frauds+'</b> fraud report'+(c.frauds>1?'s':''):'')+'</div>':(c.ratio!=null?'<div><b>'+pct+'%</b> delivered</div>':'<div>First parcel with Steadfast</div>'))+
-'<small style="color:#7c857f">'+e(d.phone)+'</small>';}}catch(err){out.textContent='Couldn’t check right now — try again';}finally{btn.disabled=false;}});})();
+sh+'<small style="color:#7c857f">'+e(d.phone)+'</small>';}}catch(err){out.textContent='Couldn’t check right now — try again';}finally{btn.disabled=false;}});})();
 (()=>{const q=document.getElementById('ag-q');if(!q)return;const items=[...document.querySelectorAll('#ag-list li')];const cat=document.getElementById('ag-cat');let f='';
 const key='ag-state';try{const s=JSON.parse(sessionStorage.getItem(key)||'{}');q.value=s.q||'';f=s.f||'';if(cat&&s.c)cat.value=s.c;}catch(e){}
 const norm=(t)=>String(t||'').toLowerCase().normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').replace(/[^a-z0-9\\u0980-\\u09ff]+/g,' ').trim();

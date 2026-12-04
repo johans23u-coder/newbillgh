@@ -377,6 +377,11 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
 <div>
   <section class="card">
     <h2>Customer</h2>
+    ${edit ? '' : `<details class="agent-paste" id="agent-paste">
+      <summary>📋 Paste agent’s order message</summary>
+      <textarea id="agent-msg" rows="5" placeholder="Paste the message the agent copied from 🧾 Create order — number, address, products, advance and bill are filled in automatically"></textarea>
+      <div class="agent-paste-row"><button type="button" class="btn sm" id="agent-fill">Fill order</button><span class="agent-paste-out" id="agent-out" aria-live="polite"></span></div>
+    </details>`}
     <div class="grid2">
       <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="numeric" autocomplete="off" data-lookup ${edit ? '' : 'autofocus'}></label>
       <label>Customer name <input name="customer_name" value="${v('customer_name')}" required></label>
