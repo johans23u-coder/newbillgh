@@ -122,7 +122,12 @@ describe('agent tools in the app', () => {
     // a gift may be worth at most 10% of the other products: Mini Lip Balm is ৳300, other products ৳900 → max ৳90
     const big = await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]]));
     assert.equal(big.status, 400);
-    assert.match(await big.text(), /Gift value ৳300 is more than 10% of the other products \(৳900\)\. Choose a gift worth up to ৳90\./);
+    assert.match(await big.text(), /Gift value ৳300 is more than 10% of the other products \(৳900\)\. Choose a gift worth up to ৳90 — or mark it as a contest gift\./);
+    // the same gift marked as a contest gift has no limit; it's kept as a contest gift and shown in reports
+    const cf = form([[A, 1, 900], [G, 1, 0]]); cf.append('gift_kind', ''); cf.append('gift_kind', 'contest');
+    const cid = idFrom(await admin.post('/orders', cf));
+    assert.equal(app.repo.getOrder(cid).items.find((i) => i.product_id === G).gift_kind, 'contest');
+    app.ctx.db.prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?").run(cid); // (one pending order per number)
     const n = mock.sms.length;
     const id = idFrom(await admin.post('/orders', form([[A, 4, 900], [G, 1, 0]]))); // ৳3,600 of products → a ৳300 gift is fine
     const o = app.repo.getOrder(id);
@@ -134,6 +139,11 @@ describe('agent tools in the app', () => {
     assert.match(gifts, />🎁 Gifts</);
     assert.match(gifts, new RegExp(`<b>${o.invoice_no}</b></a> - <b>3rd order</b> - Mini Lip Balm ×1`));
     assert.doesNotMatch(gifts, /No gifts in this period/);
+    // reports: gift cost (normal + contest), already inside cost of goods sold
+    app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id IN (?, ?)").run(id, cid);
+    const pl = await admin.text('/reports/pl?preset=all');
+    assert.match(pl, /Gift cost/); assert.match(pl, /of which 🎁 gifts \(1 pcs\)/); assert.match(pl, /of which 🏆 contest gifts \(1 pcs\)/);
+    assert.match(await admin.text('/inventory/auditor?view=gifts&from=2020-01-01&to=2030-12-31'), /Mini Lip Balm ×1 \(🏆 contest\) · cost ৳120/);
     // the shared auditor's below-cost check ignores gifts
     assert.ok(!app.ctx.db.prepare("SELECT 1 FROM inv_alerts WHERE reason LIKE ? AND reason LIKE '%Mini Lip Balm sold at%'").get(`${o.invoice_no}%`));
   });

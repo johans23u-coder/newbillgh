@@ -355,13 +355,13 @@ ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed
 
 // ---------------------------------------------------------------- order form
 /** 🎁 gift needed / gift too big: a pop-up card over the New order page */
-const giftPop = (msg) => `<div class="gift-modal" role="dialog" aria-modal="true" aria-labelledby="gift-pop-h"><div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2 id="gift-pop-h">Add a gift</h2><p class="gc-msg">${esc(msg)}</p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products.</p><button type="button" class="btn" data-gift-ok>OK</button></div></div>`;
+const giftPop = (msg) => `<div class="gift-modal" role="dialog" aria-modal="true" aria-labelledby="gift-pop-h"><div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2 id="gift-pop-h">Add a gift</h2><p class="gc-msg">${esc(msg)}</p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products. Contest gifts have no limit.</p><button type="button" class="btn" data-gift-ok>OK</button></div></div>`;
 export function orderFormPage({ mode, order, products, values = {}, error, settings, sources }) {
   const edit = mode === 'edit';
   const src = edit && !Object.keys(values).length ? order : values;
   const v = (k, d = '') => esc(src[k] ?? d);
   const zone = src.delivery_zone || 'inside';
-  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '', price: i.price })) : values.items || [];
+  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '', price: i.price, gift_kind: i.gift_kind || '' })) : values.items || [];
   // For a confirmed order being edited, the stock it already holds is available to it.
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
@@ -416,7 +416,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
     <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="w-price">Price</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
     <p class="muted items-empty" id="items-empty">No items yet — search above and press Enter to add.</p>
     <template id="item-row"><tr>
-      <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
+      <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><input type="hidden" name="gift_kind" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
       <td><input name="qty" type="number" min="1" value="1" required></td>
       <td class="it-pr"><span class="money"><input name="price" type="number" min="0" step="1" class="in-price" aria-label="Selling price (৳)"></span><small class="it-list"></small></td>
       <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
