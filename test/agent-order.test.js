@@ -23,7 +23,7 @@ describe('agent order message builder', () => {
     assert.equal(d.del.inside, 60); assert.equal(d.del.outside, 120);
     assert.ok(!('cost' in rose), 'no cost price sent to agents');
     const js = await (await admin.get('/public/agent-order.js')).text();
-    assert.match(js, /✓ In order ×\$\{n\}/, 'a product already in the order shows as selected in the search list');
+    assert.match(js, /✓ Already selected/, 'a product already in the order shows as selected in the search list');
     assert.match(js, /পার্সেল কুরিয়ারে হস্তান্তরের পর আর পরিবর্তনের সুযোগ নেই।/); assert.match(js, /✅Bill Amount: /);
   });
 });
