@@ -136,7 +136,10 @@ export function install(ctx) {
         if (!it) throw new UserError('Purchase line not found');
         const pu = q('SELECT * FROM purchases WHERE id = ?').get(it.purchase_id);
         const ref = `PO-${String(pu.id).padStart(4, '0')}`;
-        if (it.cost === newCost) return { ref, changed: 0, orders: 0, sold: 0, left: 0 };
+        if (it.cost === newCost) { // same cost: still put the average cost right (it may have been changed by hand)
+          const avg = it.product_id ? P.recostShelf(it.product_id) : null;
+          return { ref, changed: 0, orders: 0, sold: 0, left: 0, avg };
+        }
         const subtotal = pu.subtotal + (newCost - it.cost) * it.qty;
         const total = Math.max(0, subtotal - pu.discount + pu.shipping);
         q('UPDATE purchase_items SET cost = ? WHERE id = ?').run(newCost, it.id);
@@ -153,19 +156,32 @@ export function install(ctx) {
             repo.addEvent(a.order_id, 'stock', `Cost corrected from ${ref} (${it.name}): ৳${lot.cost} → ৳${landed} per unit`, user?.name);
             orders++; sold += a.n;
           }
-          // units still on the shelf: the product's average cost moves with them
+          // units still on the shelf: the product's average cost is worked out again from what's on the shelf
           const pr = repo.getProduct(it.product_id);
           left = Math.min(lot.qty_left, Math.max(0, pr?.stock || 0));
-          if (pr && pr.stock > 0 && left > 0) {
-            const c = Math.max(0, Math.round(pr.cost + (d * left) / pr.stock));
-            q('UPDATE products SET cost = ?, untracked_cost = ? WHERE id = ?').run(c, c, pr.id);
-          }
         }
+        const avg = it.product_id ? P.recostShelf(it.product_id) : null;
         const st = it.product_id ? (repo.getProduct(it.product_id)?.stock ?? 0) : 0;
         if (it.product_id) q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
           .run(it.product_id, 0, st, 'Purchase cost corrected', 'purchase', pu.id, `${ref}: ৳${it.cost} → ৳${newCost} × ${it.qty}`, user?.name || null);
-        return { ref, changed: 1, orders, sold, left, old: it.cost, now: newCost, qty: it.qty };
+        return { ref, changed: 1, orders, sold, left, old: it.cost, now: newCost, qty: it.qty, avg };
       });
+    },
+    /**
+     * Average cost of what's on the shelf, from the batches still holding units (their real bought cost); units with no
+     * batch keep the current cost. Used after a correction so a hand-changed or wrong cost can't stack up.
+     * Returns { before, after } or null when nothing is on the shelf.
+     */
+    recostShelf(productId) {
+      const pr = repo.getProduct(productId);
+      if (!pr || pr.stock <= 0) return null;
+      const lots = q('SELECT qty_left, cost FROM lots WHERE product_id = ? AND qty_left > 0').all(productId);
+      const inLots = lots.reduce((t, l) => t + l.qty_left, 0);
+      if (!inLots) return null;
+      const free = Math.max(0, pr.stock - inLots);
+      const c = Math.max(0, Math.round((lots.reduce((t, l) => t + l.qty_left * l.cost, 0) + free * (pr.cost || 0)) / (inLots + free)));
+      if (c !== pr.cost) q('UPDATE products SET cost = ?, untracked_cost = ? WHERE id = ?').run(c, c, productId);
+      return { before: pr.cost, after: c };
     },
     /**
      * Purchase correction: a wrong quantity on a bill. The bill total (→ supplier balance) follows. With stock = true the
@@ -210,6 +226,7 @@ export function install(ctx) {
           q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
             .run(pr.id, 0, pr.stock, 'Purchase quantity corrected (stock not changed)', 'purchase', pu.id, note, user?.name || null);
         }
+        if (pr) P.recostShelf(pr.id);
         const after = pr ? repo.getProduct(pr.id).stock : 0;
         return { ref, changed: 1, old: it.qty, now: newQty, before, after, stock: Boolean(pr && stock), total, oldTotal: pu.total };
       });
@@ -509,15 +526,18 @@ ${lines.map((l) => `<tr id="line-${l.id}"><td><a href="/purchases/${l.purchase_i
     const it = q('SELECT product_id FROM purchase_items WHERE id = ?').get(itemId);
     const back = `/purchases/correction?product=${it?.product_id || ''}#line-${itemId}`;
     await attempt(res, back, () => {
-      const said = [];
+      const said = []; let bill = false;
       if (b.has('qty')) { // quantity first, then the cost on the corrected quantity
         const r = P.correctQty(Number(itemId), b.get('qty'), req.user, { stock: b.get('stock') === '1' });
+        if (r.changed) bill = true;
         if (r.changed) said.push(`quantity ${r.old} → ${r.now}; bill ৳${r.oldTotal.toLocaleString('en-IN')} → ৳${r.total.toLocaleString('en-IN')}${r.stock ? `; stock ${r.before} → ${r.after}` : '; stock not changed'}`);
       }
       const r = P.correctCost(Number(itemId), b.get('cost'), req.user);
-      if (r.changed) said.push(`unit cost ৳${r.old} → ৳${r.now} (× ${r.qty})${r.orders ? `; ${r.sold} sold unit${r.sold > 1 ? 's' : ''} in ${r.orders} order${r.orders > 1 ? 's' : ''} re-costed — reports changed` : ''}${r.left ? `; average cost of the ${r.left} in stock updated` : ''}`);
+      if (r.changed) bill = true;
+      if (r.changed) said.push(`unit cost ৳${r.old} → ৳${r.now} (× ${r.qty})${r.orders ? `; ${r.sold} sold unit${r.sold > 1 ? 's' : ''} in ${r.orders} order${r.orders > 1 ? 's' : ''} re-costed — reports changed` : ''}`);
+      if (r.avg && r.avg.before !== r.avg.after) said.push(`average cost ৳${r.avg.before.toLocaleString('en-IN')} → ৳${r.avg.after.toLocaleString('en-IN')}`);
       const ref = `PO-${String(q('SELECT purchase_id FROM purchase_items WHERE id = ?').get(itemId)?.purchase_id || 0).padStart(4, '0')}`;
-      redirect(res, back, said.length ? { type: 'ok', text: `${ref}: ${said.join(' · ')}. Bill and supplier balance updated.` } : { type: 'ok', text: 'Same quantity and cost — nothing changed' });
+      redirect(res, back, said.length ? { type: 'ok', text: `${ref}: ${said.join(' · ')}.${bill ? ' Bill and supplier balance updated.' : ''}` } : { type: 'ok', text: 'Same quantity and cost — nothing changed' });
     });
   }, { perm: 'purchases.purchases:edit' });
 
