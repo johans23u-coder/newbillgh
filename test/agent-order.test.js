@@ -208,6 +208,10 @@ describe('price list installs as an app', () => {
     const h = await admin.text('/prices');
     assert.match(h, /<link rel="manifest" href="\/prices\/manifest\.webmanifest">/);
     assert.match(h, /id="app-dl"/);
+    assert.match(h, /data-app-install hidden>📲 Install app/);
+    const login = await browser(app.base).text('/prices');
+    assert.match(login, /data-app-install hidden>📲 Install app/, 'install button on the sign-in page too');
+    assert.match(login, /agent-app\.js/);
     assert.match(h, /<script src="\/public\/agent-app\.js\?v=\w+" defer>/);
     const anon = browser(app.base);
     const m = await anon.get('/prices/manifest.webmanifest');

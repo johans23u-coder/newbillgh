@@ -1,6 +1,6 @@
 // Price list as an app: install shortcut on the phone / computer home screen.
 // - First sign-in on a device: an "Install app" card pops up by itself (browsers need one tap to install).
-// - Small ⬇ icon in the header any time; hidden once the app is installed / opened as the app.
+// - "📲 Install app" button (sign-in page + next to Signed in as) and a small ⬇ icon in the header any time; hidden once the app is installed / opened as the app.
 // - iPhone/iPad (no install button in Safari): shows "Share → Add to Home Screen" steps.
 (() => {
   const KEY = 'gh-app-asked';
@@ -10,9 +10,11 @@
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/prices/sw.js', { scope: '/prices' }).catch(() => {});
 
-  const btn = document.getElementById('app-dl');
-  const hideAll = () => { if (btn) btn.hidden = true; close(); };
-  if (standalone()) { if (btn) btn.hidden = true; try { localStorage.setItem(KEY, '1'); } catch (e) {} return; }
+  const btns = [...document.querySelectorAll('#app-dl,[data-app-install]')]; // header icon + "Install app" buttons
+  const signedIn = Boolean(document.getElementById('ag-list')); // the pop-up comes by itself only after sign-in
+  const setBtns = (show) => btns.forEach((b) => { b.hidden = !show; });
+  const hideAll = () => { setBtns(false); close(); };
+  if (standalone()) { setBtns(false); try { localStorage.setItem(KEY, '1'); } catch (e) {} return; }
 
   const css = document.createElement('style');
   css.textContent = `.app-pop{position:fixed;inset:0;z-index:60;background:rgba(10,20,14,.45);display:flex;align-items:flex-end;justify-content:center;padding:14px;animation:appf .2s ease}
@@ -53,16 +55,14 @@
   }
   const asked = () => { try { return localStorage.getItem(KEY) === '1'; } catch (e) { return true; } };
 
-  if (btn) {
-    btn.hidden = false;
-    btn.addEventListener('click', () => (deferred ? install() : show(false)));
-  }
+  setBtns(true);
+  btns.forEach((b) => b.addEventListener('click', () => (deferred ? install() : show(false))));
   addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault(); deferred = e;
-    if (btn) btn.hidden = false;
-    if (!asked()) show(true); // first sign-in on this device: offer the app by itself
+    setBtns(true);
+    if (signedIn && !asked()) show(true); // first sign-in on this device: offer the app by itself
   });
   addEventListener('appinstalled', () => { deferred = null; hideAll(); try { localStorage.setItem(KEY, '1'); } catch (e) {} });
   // iPhone never fires beforeinstallprompt: show the steps once by itself after the first sign-in
-  if (ios && !asked()) setTimeout(() => show(true), 800);
+  if (ios && signedIn && !asked()) setTimeout(() => show(true), 800);
 })();

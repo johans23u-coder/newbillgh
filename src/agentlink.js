@@ -604,7 +604,8 @@ self.addEventListener('fetch',(e)=>{if(e.request.mode!=='navigate')return;e.resp
   ${err === 'bad' ? '<p class="ag-err">Wrong username or password.</p>' : err === 'wait' ? '<p class="ag-err">Too many tries. Wait 15 minutes.</p>' : ''}
   <label>Username <input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-  <button>Sign in</button></form>`;
+  <button>Sign in</button></form>
+<p style="text-align:center"><button type="button" class="app-btn" data-app-install hidden>📲 Install app</button></p>`;
   }
 
   function priceList(who, isAgent, news = []) {
@@ -617,7 +618,7 @@ self.addEventListener('fetch',(e)=>{if(e.request.mode!=='navigate')return;e.resp
     const avail = products.filter((p) => !p.out).length;
     const sizeCol = sizeColors(products);
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
-    return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</div>
+    return `<div class="ag-who"><span>Signed in as <b>${esc(who)}</b> · ${products.length} products</span><span class="ag-who-r"><button type="button" class="app-btn" data-app-install hidden>📲 Install app</button>${isAgent ? '<form method="post" action="/prices/logout"><button class="ag-link">Sign out</button></form>' : ''}</span></div>
 <form class="ag-risk" id="ag-risk" autocomplete="off">
   <b>🚚 Delivery risk check</b>
   <div class="ag-risk-row"><input name="phone" id="ag-phone" inputmode="numeric" placeholder="Customer number 01XXXXXXXXX" maxlength="20"><button>Check</button></div>
@@ -686,7 +687,7 @@ ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-l
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f3ee;color:#18241e}
 header{position:sticky;top:0;z-index:5;background:#16241c;color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 header b{font-size:1.05rem}header small{opacity:.7}.hd-r{display:flex;align-items:center;gap:10px}.app-dl{flex:none;width:30px;height:30px;border-radius:9px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0}.app-dl:hover{background:rgba(255,255,255,.2)}.app-dl[hidden]{display:none}.wrap{max-width:860px;margin:0 auto;padding:14px}
-.ag-who{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.85rem;color:#5d6862;margin-bottom:8px}.ag-who form{margin:0}
+.ag-who{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.85rem;color:#5d6862;margin-bottom:8px}.ag-who form{margin:0}.ag-who-r{display:flex;align-items:center;gap:8px}.app-btn{background:#2f7d4f;color:#fff;border:0;border-radius:10px;padding:7px 12px;font:700 .85rem inherit;cursor:pointer;white-space:nowrap}.app-btn:hover{background:#276a43}.app-btn[hidden]{display:none}
 .ag-link{background:none;border:0;color:#2f7d4f;font:600 .85rem inherit;cursor:pointer;padding:4px}
 .ag-tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;position:sticky;top:56px;z-index:4;background:#f4f3ee;padding:6px 0}
 #ag-q{flex:1 1 240px;padding:12px 14px;border:1.5px solid #ddd9cf;border-radius:12px;font:inherit;background:#fff}#ag-q:focus{outline:none;border-color:#2f7d4f;box-shadow:0 0 0 4px rgba(47,125,79,.12)}
@@ -820,6 +821,6 @@ document.getElementById('ag-none').hidden=n>0;cnt.textContent=words.length||f||(
 try{sessionStorage.setItem(key,JSON.stringify({q:q.value,f,c:cat?cat.value:''}));}catch(e){}};
 q.addEventListener('input',later);q.addEventListener('search',later);q.addEventListener('keydown',(ev)=>{if(ev.key==='Escape'){q.value='';apply();}else if(ev.key==='Enter'){ev.preventDefault();q.blur();}});cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
 setInterval(()=>{if((window.obBusy&&window.obBusy())||(window.nwBusy&&window.nwBusy())||(window.appBusy&&window.appBusy()))return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
-</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-news.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-app.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
+</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-news.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}<script src="/public/agent-app.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script></body></html>`;
   }
 }
