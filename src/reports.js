@@ -2,6 +2,7 @@
 import { esc, tk, qs, STATUS_LABEL, reportTabs } from './views.js';
 import * as C from './charts.js';
 import { detectDistrict, divisionOf, DIVISIONS } from './geo.js';
+import { normalizePhone } from './db.js';
 
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
@@ -124,6 +125,105 @@ export function install(ctx) {
       // profit as % of revenue; estimated: of revenue + the unfinished orders expected to be delivered
       grossPct: pct(gross, revenue), netPct: pct(gross - exp, revenue), estPct: pct(gross - exp + e.est, revenue + Math.round(e.openValue * (e.rate / 100))) };
   }
+
+  // ------------------------------------------------------------ 👤 customer profit (search a number)
+  function customerProfit(phone) {
+    const sr = successRate(today().slice(0, 7));
+    const avgFee = q("SELECT AVG(courier_charge) AS f FROM orders WHERE courier_charge IS NOT NULL AND created_at >= datetime('now','-90 days')").get().f || 0;
+    const rows = q(`SELECT o.id, o.invoice_no, o.status, o.discount, o.delivery_charge, o.courier_charge, date(o.created_at, ?) AS day,
+        (SELECT COALESCE(SUM(i.price * (i.qty - i.returned_qty)),0) FROM order_items i WHERE i.order_id = o.id) AS sales,
+        (SELECT COALESCE(SUM(i.cost * (i.qty - i.returned_qty)),0) FROM order_items i WHERE i.order_id = o.id) AS cogs,
+        (SELECT COALESCE(SUM(i.price * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS sales_all,
+        (SELECT COALESCE(SUM(i.cost * i.qty),0) FROM order_items i WHERE i.order_id = o.id) AS cogs_all,
+        (SELECT COALESCE(SUM(i.cost * i.qty),0) FROM order_items i WHERE i.order_id = o.id AND i.price = 0 AND i.product_id IS NOT NULL) AS gift_cost
+      FROM orders o WHERE o.customer_phone = ? ORDER BY o.id DESC`).all(tz, phone);
+    const OPEN = ['pending', 'confirmed', 'shipped', 'in_transit', 'on_hold'];
+    const t = { revenue: 0, cogs: 0, fees: 0, profit: 0, est: 0, gifts: 0, delivered: 0, returned: 0, cancelled: 0, open: 0 };
+    const lines = rows.map((o) => {
+      const fee = o.courier_charge || 0;
+      let revenue = 0; let cogs = 0; let profit = 0; let kind = 'done';
+      if (['delivered', 'partial_delivered'].includes(o.status)) { revenue = o.sales - o.discount + o.delivery_charge; cogs = o.cogs; profit = revenue - cogs - fee; t.delivered++; t.gifts += o.gift_cost; }
+      else if (['returned', 'pending_return'].includes(o.status)) { profit = -fee; kind = 'lost'; t.returned++; } // parcel came back: only the courier fee is lost
+      else if (o.status === 'cancelled') { kind = 'none'; t.cancelled++; }
+      else if (OPEN.includes(o.status)) { // on the way: expected at the delivery success rate
+        revenue = o.sales_all - o.discount + o.delivery_charge; cogs = o.cogs_all;
+        profit = Math.round((sr.rate / 100) * (revenue - cogs) - (o.courier_charge == null ? avgFee : fee)); kind = 'est'; t.open++;
+      }
+      if (kind === 'est') t.est += profit; else { t.revenue += revenue; t.cogs += cogs; t.fees += fee; t.profit += profit; }
+      return { ...o, revenue, cogs, fee, profit, kind, pct: revenue > 0 ? Math.round((profit / revenue) * 100) : null };
+    });
+    return { lines, t, rate: sr.rate };
+  }
+  on('GET', '/reports/customer', (req, res) => {
+    const raw = String(req.url_.searchParams.get('phone') || '').trim();
+    const phone = raw ? normalizePhone(raw) : '';
+    const cust = phone ? q('SELECT * FROM customers WHERE phone = ?').get(phone) : null;
+    const d = phone ? customerProfit(phone) : null;
+    const st = (o) => `<span class="badge s-${esc(o.status)}">${esc(STATUS_LABEL?.[o.status] || o.status.replace(/_/g, ' '))}</span>`;
+    const money = (v) => `<span class="${v < 0 ? 'error-text' : ''}">${v < 0 ? '−' : ''}${tk(Math.abs(v))}</span>`;
+    const dash = '<span class="muted">—</span>';
+    const tp = d && d.t.revenue > 0 ? Math.round((d.t.profit / d.t.revenue) * 100) : null;
+    const old = cust && (cust.old_orders || cust.old_amount) ? `<p class="muted">📜 Old imported history: <b>${cust.old_orders || 0} orders</b> · ${tk(cust.old_amount || 0)} (old system — no profit data)</p>` : '';
+    const body = `${tabs('customer')}
+<section class="card"><h2>👤 Customer profit <small class="muted">search a mobile number</small></h2>
+<form method="get" action="/reports/customer" class="filters"><input type="search" name="phone" value="${esc(raw)}" placeholder="01XXXXXXXXX" inputmode="tel" class="grow" autofocus><button class="btn sm">Show</button></form>
+${raw && !phone ? '<p class="error">Not a valid mobile number.</p>' : ''}${old}</section>
+${d ? (d.lines.length ? `${C.kpis([
+  { label: 'Total profit', value: d.t.profit, money: true, cls: d.t.profit < 0 ? 'bad' : 'good', sub: `${tp === null ? '' : `<b>${tp}%</b> of revenue · `}after product cost & courier fees` },
+  { label: 'Estimated profit', value: d.t.profit + d.t.est, money: true, sub: `+ ${d.t.open} order${d.t.open === 1 ? '' : 's'} on the way at ${d.rate}%` },
+  { label: 'Revenue', value: d.t.revenue, money: true, sub: `${d.t.delivered} delivered` },
+  { label: 'Product cost', value: d.t.cogs, money: true, sub: d.t.gifts ? `incl. 🎁 gifts ${tk(d.t.gifts)}` : '' },
+  { label: 'Courier fees', value: d.t.fees, money: true, sub: `${d.t.returned} returned · ${d.t.cancelled} cancelled` },
+])}
+<section class="card flush"><h2 class="pad">${esc(cust?.name || phone)} <small class="muted">${esc(phone)} · ${d.lines.length} order${d.lines.length === 1 ? '' : 's'}${cust?.id ? ` · <a href="/customers/${cust.id}">customer page</a>` : ''}</small></h2>
+<table class="cust-profit"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th class="r">Sale</th><th class="r">Product cost</th><th class="r">Courier fee</th><th class="r">Profit</th><th class="r">%</th></tr></thead><tbody>
+${d.lines.map((o) => { const skip = o.kind === 'none' || o.kind === 'lost'; return `<tr class="${o.kind}"><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a>${o.gift_cost ? ' <small title="gift in this order">🎁</small>' : ''}</td><td>${esc(o.day)}</td><td>${st(o)}</td><td class="r">${skip ? dash : tk(o.revenue)}</td><td class="r">${skip ? dash : tk(o.cogs)}</td><td class="r">${o.fee ? tk(o.fee) : dash}</td>
+<td class="r"><b>${o.kind === 'none' ? dash : money(o.profit)}</b>${o.kind === 'est' ? ' <small class="muted">est.</small>' : ''}</td><td class="r">${o.pct === null ? '' : `${o.pct}%`}</td></tr>`; }).join('')}
+</tbody><tfoot><tr class="due"><td colspan="3"><b>Total</b> <small class="muted">delivered + returned</small></td><td class="r"><b>${tk(d.t.revenue)}</b></td><td class="r"><b>${tk(d.t.cogs)}</b></td><td class="r"><b>${tk(d.t.fees)}</b></td><td class="r"><b>${money(d.t.profit)}</b></td><td class="r">${tp === null ? '' : `${tp}%`}</td></tr></tfoot></table>
+<p class="muted pad">Profit = sale − product cost − courier fee. A returned parcel counts its courier fee as a loss; cancelled orders count nothing; orders on the way are estimated at ${d.rate}% delivery success.</p></section>`
+      : `<section class="card"><p class="muted">No orders for ${esc(phone)} here yet.</p></section>`) : ''}`;
+    page(req, res, 'Customer profit', body, { active: 'reports' });
+  }, { perm: 'reports.pl:view' });
+
+  // ------------------------------------------------------------ 🎁 gifts report (spending)
+  on('GET', '/reports/gifts', (req, res) => {
+    const r = range(req);
+    const rows = q(`SELECT o.id, o.invoice_no, o.customer_phone, o.customer_name, o.status, o.created_by, date(o.created_at, ?) AS day,
+        i.name, i.qty - i.returned_qty AS qty, i.cost * (i.qty - i.returned_qty) AS cost, COALESCE(i.gift_kind, 'purchase') AS kind
+      FROM orders o JOIN order_items i ON i.order_id = o.id AND i.price = 0 AND i.product_id IS NOT NULL
+      WHERE o.status != 'cancelled' AND ${W()} ORDER BY o.id DESC`).all(tz, r.from, r.to);
+    const t = { purchase: 0, contest: 0, pq: 0, cq: 0, orders: new Set() };
+    const byProduct = new Map(); const byDay = new Map(); const byStaff = new Map();
+    const orders = new Map();
+    for (const x of rows) {
+      t[x.kind === 'contest' ? 'contest' : 'purchase'] += x.cost; t[x.kind === 'contest' ? 'cq' : 'pq'] += x.qty; t.orders.add(x.id);
+      const p = byProduct.get(x.name) || { qty: 0, cost: 0 }; p.qty += x.qty; p.cost += x.cost; byProduct.set(x.name, p);
+      byDay.set(x.day, (byDay.get(x.day) || 0) + x.cost);
+      byStaff.set(x.created_by || '—', (byStaff.get(x.created_by || '—') || 0) + x.cost);
+      const o = orders.get(x.id) || { ...x, items: [], total: 0 }; o.items.push(`${esc(x.name)} ×${x.qty}${x.kind === 'contest' ? ' 🏆' : ''}`); o.total += x.cost; orders.set(x.id, o);
+    }
+    const total = t.purchase + t.contest;
+    const sales = pl(r.from, r.to);
+    const series = []; for (let d = r.from; d <= r.to; d = addDays(d, 1)) series.push({ label: d.slice(5), value: byDay.get(d) || 0 });
+    const body = `${tabs('gifts', r)}${picker('/reports/gifts', r)}
+${C.kpis([
+  { label: 'Gift spending', value: total, money: true, cls: 'bad', sub: sales.revenue > 0 ? `<b>${pct(total, sales.revenue)}%</b> of revenue` : '' },
+  { label: '🎁 Order gifts', value: t.purchase, money: true, sub: `${t.pq} pcs` },
+  { label: '🏆 Contest gifts', value: t.contest, money: true, sub: `${t.cq} pcs` },
+  { label: 'Orders with gifts', value: t.orders.size, sub: t.orders.size ? `avg ${tk(Math.round(total / t.orders.size))} per order` : '' },
+])}
+${rows.length ? `${r.len > 1 ? `<section class="card"><h2>Gift spending per day</h2>${C.bars(series, { showLabels: series.length <= 31 })}</section>` : ''}
+<div class="grid2 wide-left">
+<section class="card flush"><h2 class="pad">Gift orders</h2><table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Gifts</th><th class="r">Cost</th></tr></thead><tbody>
+${[...orders.values()].map((o) => `<tr><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a></td><td>${esc(o.day)}</td><td><a href="/reports/customer?phone=${encodeURIComponent(o.customer_phone)}">${esc(o.customer_name || o.customer_phone)}</a><br><small class="muted">${esc(o.customer_phone)} · ${esc(o.created_by || '')}</small></td><td><small>${o.items.join(', ')}</small></td><td class="r"><b>${tk(o.total)}</b></td></tr>`).join('')}
+</tbody><tfoot><tr class="due"><td colspan="4"><b>Total</b></td><td class="r"><b>${tk(total)}</b></td></tr></tfoot></table></section>
+<div><section class="card flush"><h2 class="pad">By product</h2><table><thead><tr><th>Product</th><th class="r">Pcs</th><th class="r">Cost</th></tr></thead><tbody>
+${[...byProduct].sort((a, b) => b[1].cost - a[1].cost).map(([n, p]) => `<tr><td>${esc(n)}</td><td class="r">${p.qty}</td><td class="r">${tk(p.cost)}</td></tr>`).join('')}</tbody></table></section>
+<section class="card flush"><h2 class="pad">By staff</h2><table><tbody>
+${[...byStaff].sort((a, b) => b[1] - a[1]).map(([n, v]) => `<tr><td>${esc(n)}</td><td class="r">${tk(v)}</td></tr>`).join('')}</tbody></table></section></div>
+</div>` : '<section class="card"><p class="muted empty">No gifts in this period.</p></section>'}`;
+    page(req, res, 'Gift report', body, { active: 'reports' });
+  }, { perm: 'reports.pl:view' });
 
   on('GET', '/reports/pl', (req, res) => {
     const r = range(req);
@@ -277,10 +377,15 @@ ${rows.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${x.pid ? `<a href=
         SUM(o.status IN ${DONE}) AS delivered, SUM(o.status = 'returned') AS returned, COALESCE(SUM(CASE WHEN o.status IN ${DONE} THEN o.total ELSE 0 END),0) AS spent,
         (SELECT MIN(created_at) FROM orders x WHERE x.customer_phone = o.customer_phone) AS first_at, MAX(o.customer_address) AS address
       FROM orders o WHERE o.status != 'cancelled' AND ${W()} GROUP BY o.customer_phone`).all(r.from, r.to);
-    const isNew = (c) => { const d = new Date(Date.parse(`${c.first_at.replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 10); return d >= r.from; };
+    // imported history from the old system (customers.old_orders / old_amount) counts too
+    const oldH = new Map(q('SELECT phone, old_orders, old_amount FROM customers WHERE COALESCE(old_orders,0) > 0 OR COALESCE(old_amount,0) > 0').all().map((c) => [c.phone, c]));
+    for (const c of custs) { const h = oldH.get(c.phone); c.old_orders = h?.old_orders || 0; c.old_amount = h?.old_amount || 0; }
+    const isNew = (c) => { if (c.old_orders) return false; const d = new Date(Date.parse(`${c.first_at.replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 10); return d >= r.from; };
+    const withOld = custs.filter((c) => c.old_orders).length;
     const fresh = custs.filter(isNew).length;
     const repeat = custs.filter((c) => c.orders > 1).length;
     const top = [...custs].sort((a, b) => b.spent - a.spent).slice(0, 15);
+    const oldTotals = q('SELECT COUNT(*) AS n, COALESCE(SUM(old_orders),0) AS o, COALESCE(SUM(old_amount),0) AS a FROM customers WHERE COALESCE(old_orders,0) > 0 OR COALESCE(old_amount,0) > 0').get();
     const risky = custs.filter((c) => c.returned >= 1).sort((a, b) => b.returned - a.returned).slice(0, 10);
     const ids = new Map(q('SELECT id, phone FROM customers').all().map((c) => [c.phone, c.id]));
     const link = (c) => (ids.get(c.phone) ? `<a href="/customers/${ids.get(c.phone)}">${esc(c.name)}</a>` : esc(c.name));
@@ -288,13 +393,14 @@ ${rows.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${x.pid ? `<a href=
 ${C.kpis([
   { label: 'Customers', value: custs.length },
   { label: 'New customers', value: fresh, sub: custs.length ? `${pct(fresh, custs.length)}% of buyers` : '' },
-  { label: 'Returning', value: custs.length - fresh },
+  { label: 'Returning', value: custs.length - fresh, sub: withOld ? `${withOld} with old imported history` : '' },
   { label: 'Repeat in period', value: repeat, sub: 'ordered 2+ times' },
   { label: 'Avg spend', value: custs.length ? Math.round(custs.reduce((t, c) => t + c.spent, 0) / custs.length) : 0, money: true },
+  ...(oldTotals.n ? [{ label: 'Imported history', value: oldTotals.o, sub: `${oldTotals.n} customers · ${tk(oldTotals.a)} (old system)` }] : []),
 ])}
 <div class="grid2 wide-left">
 <section class="card flush"><h2 class="pad">Top customers</h2>${top.length ? `<table><thead><tr><th>Customer</th><th class="r">Orders</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th></tr></thead><tbody>
-${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · ${esc(detectDistrict(c.address) || '')}</small></td><td class="r">${c.orders}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : 'muted'}">${c.returned}</td><td class="r"><b>${tk(c.spent)}</b></td></tr>`).join('')}
+${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · ${esc(detectDistrict(c.address) || '')}</small></td><td class="r">${c.orders}${c.old_orders ? `<br><small class="muted" title="Imported from the old system">+${c.old_orders} old</small>` : ''}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : 'muted'}">${c.returned}</td><td class="r"><b>${tk(c.spent)}</b>${c.old_amount ? `<br><small class="muted" title="Imported from the old system">+${tk(c.old_amount)} old</small>` : ''}<br><a class="muted" href="/reports/customer?phone=${encodeURIComponent(c.phone)}"><small>profit →</small></a></td></tr>`).join('')}
 </tbody></table>` : '<p class="muted empty">No customers in this period.</p>'}</section>
 <div><section class="card"><h2>New vs returning</h2>${C.donut([{ label: 'New', value: fresh, color: '#5b8def' }, { label: 'Returning', value: custs.length - fresh, color: '#2f7d4f' }], { center: String(custs.length), sub: 'customers' })}</section>
 <section class="card"><h2>Returns by customer</h2>${C.hbars(risky.map((c) => ({ label: `${c.name} · ${c.phone}`, value: c.returned, color: '#d9644a', sub: `${c.orders} orders` })))}</section></div>

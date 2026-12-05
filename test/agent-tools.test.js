@@ -463,3 +463,34 @@ describe('product search boxes refresh by themselves', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('customer profit, gift report, overview %', () => {
+  test('search a number: total and per-order profit; gifts report with spending; customers report shows imported history', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const db = app.ctx.db;
+      const P = app.repo.saveProduct({ name: 'Cust Gel', sku: '7881', price: 1000, cost: 600, stock: 20, active: 1 });
+      const G = app.repo.saveProduct({ name: 'Free Balm', sku: '7882', price: 300, cost: 80, stock: 20, active: 1 });
+      const ph = '01755500777';
+      const mk = () => app.repo.createOrder({ customer_name: 'Rina', customer_phone: ph, customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }], delivery_charge: 0 }, { name: 'Admin' });
+      const a = mk(); db.prepare("UPDATE orders SET status = 'delivered', delivery_charge = 0, discount = 0, courier_charge = 100 WHERE id = ?").run(a);
+      db.prepare('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, gift_kind) VALUES (?,?,?,?,?,?,?)').run(a, G, 'Free Balm', 0, 80, 1, 'purchase');
+      const b = mk(); db.prepare("UPDATE orders SET status = 'returned', courier_charge = 60 WHERE id = ?").run(b);
+      db.prepare("INSERT INTO customers (phone, name) VALUES (?, 'Rina') ON CONFLICT(phone) DO NOTHING").run(ph);
+      db.prepare('UPDATE customers SET old_orders = 4, old_amount = 5200 WHERE phone = ?').run(ph);
+      const pg = await admin.text(`/reports/customer?phone=${encodeURIComponent('+৮৮০১৭৫৫৫০০৭৭৭')}`);
+      // delivered: 1000 − 600 − 80 (gift) − 100 fee = 220 · returned: −60 fee → total 160, 16% of ৳1,000
+      assert.match(pg, /Total profit[^]*?৳160[^]*?<b>16%<\/b> of revenue/);
+      assert.match(pg, /<b><span class="">৳220<\/span><\/b><\/td><td class="r">22%/, 'per-order profit');
+      assert.match(pg, /<b><span class="error-text">−৳60<\/span><\/b>/, 'returned order loses the courier fee');
+      assert.match(pg, /Old imported history: <b>4 orders<\/b> · ৳5,200/);
+      assert.match(await admin.text('/reports/customer?phone=123'), /Not a valid mobile number/);
+      const gifts = await admin.text('/reports/gifts?from=2020-01-01&to=2030-12-31');
+      assert.match(gifts, /Gift spending[^]*?৳80/); assert.match(gifts, /Free Balm ×1/);
+      const cr = await admin.text('/reports/customers?from=2020-01-01&to=2030-12-31');
+      assert.match(cr, /\+4 old/); assert.match(cr, /\+৳5,200 old/); assert.match(cr, /Imported history/);
+      const ov = await admin.text('/reports?from=2020-01-01&to=2030-12-31');
+      assert.match(ov, /Gross profit<\/span><strong>[^<]+<\/strong><small><b>-?\d+%<\/b> of revenue/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
