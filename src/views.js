@@ -64,6 +64,7 @@ export function layout({ title, body, shop, user, flash, active = '', bare = fal
 <link rel="stylesheet" href="/public/style.css?v=${ASSET_V}">
 <link rel="stylesheet" href="/auditor/style.css?v=${ASSET_V}">
 <link rel="icon" href="/public/favicon.svg" type="image/svg+xml">
+${active === 'reports' ? `<link rel="manifest" href="/reports/manifest.webmanifest"><meta name="theme-color" content="#16241c"><link rel="apple-touch-icon" href="/public/app/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><meta name="apple-mobile-web-app-title" content="Reports">` : ''}
 </head><body>
 ${user && !bare ? `<header class="top">
   <a class="brand" href="/">${shop.logoUrl ? `<img src="${esc(shop.logoUrl)}" alt="">` : ''}${esc(shop.name)}</a>
@@ -886,7 +887,7 @@ export function reportsPage({ r, series, from, to, est = null, picker = '' }) {
   const gp = rev > 0 ? Math.round((r.grossProfit / rev) * 100) : null;
   const erev = rev + (est ? Math.round((est.openValue || 0) * (est.rate / 100)) : 0);
   const ep = est && erev > 0 ? Math.round(((r.grossProfit + est.est) / erev) * 100) : null;
-  return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
+  return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><span><button type="button" class="btn ghost" data-reports-app hidden>📱 Add to Home Screen</button> <a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></span></div>
 ${picker}
 <div class="tiles">
   ${metric('Orders placed', r.placed, `${tk(r.gross)} gross`)}

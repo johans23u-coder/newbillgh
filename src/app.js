@@ -941,6 +941,20 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'inventory.products:edit' });
 
   // ================================================================ reports
+  // Reports as a home-screen app (iPhone: Safari → Share → Add to Home Screen). Opens straight on /reports, full screen.
+  on('GET', '/reports/manifest.webmanifest', (req, res) => {
+    const name = S().shop?.name || 'Reports';
+    send(res, 200, JSON.stringify({
+      id: '/reports', name: `${name} — Reports`, short_name: 'Reports',
+      start_url: '/reports', scope: '/', display: 'standalone',
+      background_color: '#f4f3ee', theme_color: '#16241c',
+      icons: [
+        { src: '/public/app/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/public/app/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/public/app/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    }), { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  }, { auth: false });
   on('GET', '/reports', (req, res) => {
     const rr = ctx.reports.range(req); // same date filter as every report
     const { from, to } = rr;
