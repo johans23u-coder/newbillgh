@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRepo, UserError, normalizePhone, daysAgo, STATUSES, ordinal, shortageText } from './db.js';
-import { parseAgentMessage } from './agentmsg.js';
+import { parseAgentMessage, learnFromOrder, learnedIndex } from './agentmsg.js';
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
 import * as V from './views.js';
@@ -330,8 +330,22 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // New order: paste the message an agent copied (🧾 Create order) → order details to fill in
   on('POST', '/orders/agent-message', async (req, res) => {
     const b = await formBody(req);
-    json(res, 200, parseAgentMessage(String(b.get('text') || '').slice(0, 20000), repo.listProducts(), S()));
+    json(res, 200, parseAgentMessage(String(b.get('text') || '').slice(0, 20000), repo.listProducts(), S(), learned()));
   }, { perm: 'orders.create:edit' });
+  const learned = () => learnedIndex(ctx.db.prepare('SELECT kind, key, value FROM paste_learn').all());
+  /** After an order made from a pasted message is saved: keep the message on the order and learn from what staff did. */
+  const keepPasted = (id, values, user) => {
+    const text = String(values.agent_msg || '').slice(0, 20000).trim();
+    if (!text) return;
+    ctx.db.prepare('UPDATE orders SET agent_msg = ? WHERE id = ?').run(text, id);
+    try {
+      const o = repo.getOrder(id);
+      const rows = learnFromOrder(text, { items: o.items, customer_name: o.customer_name, customer_address: o.customer_address, customer_phone: o.customer_phone }, repo.listProducts(), S(), learned());
+      const up = ctx.db.prepare("INSERT INTO paste_learn (kind, key, value) VALUES (?,?,?) ON CONFLICT(kind, key) DO UPDATE SET value = excluded.value, n = n + 1, updated_at = datetime('now')");
+      for (const r of rows) if (r.key && r.key.length <= 200) up.run(r.kind, r.key, r.value);
+      if (rows.length) repo.addEvent(id, 'note', `📋 Pasted message: learned ${rows.length} thing${rows.length === 1 ? '' : 's'} for next time`, user?.name);
+    } catch { /* learning is best-effort */ }
+  };
 
   on('GET', '/orders/new', (req, res) => {
     const sp = req.url_.searchParams;
@@ -393,6 +407,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       newOrderRules(values);
       giftRule(values.items);
       const id = repo.createOrder(values, req.user);
+      keepPasted(id, values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
       runHooks('orderCreated', id, req.user);

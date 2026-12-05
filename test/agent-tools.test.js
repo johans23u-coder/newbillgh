@@ -2,8 +2,8 @@
 // Staff: big "this is the Xth order" only on milestone numbers; paste an agent's order message into New order.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { startMock, startApp, browser, makeOrder, idFrom } from './helpers.js';
-import { parseAgentMessage } from '../src/agentmsg.js';
+import { startMock, startApp, browser, makeOrder, idFrom, orderForm } from './helpers.js';
+import { parseAgentMessage, learnFromOrder, learnedIndex } from '../src/agentmsg.js';
 
 const ST = { deliveryInside: 60, deliverySuburban: 100, deliveryOutside: 120 };
 const PRODUCTS = [{ id: 1, name: 'Rose Toner' }, { id: 2, name: 'Snail Cream 50ml' }, { id: 3, name: 'Old Gel', deleted_at: '2026-01-01' }];
@@ -36,17 +36,53 @@ describe('agent order message → order details', () => {
     assert.equal(d.paid, 0); assert.equal(d.bill, 2670); assert.equal(d.zone, 'outside');
     assert.equal(d.name, ''); assert.equal(d.address, 'Sylhet sadar, near the jame mosque, house 12');
   });
-  test('anything not in the agent format is refused', () => {
-    const bad = (t, re) => { const d = parseAgentMessage(t, PRODUCTS, ST); assert.equal(d.ok, false); assert.match(d.error, re); };
-    bad('Rose Toner 2 pcs, 01712345678, Mirpur', /isn’t an agent order message/);
-    bad(msg().replace('মোবাইল: 01712345678\n', ''), /মোবাইল/);
-    bad(msg({ items: ['1) Rose Toner X 2 = ৳1,600', '3) Snail Cream 50ml X 1 = ৳950'] }), /out of order/);
-    bad(msg({ items: ['1) Mystery Serum X 1 = ৳2,550'] }), /isn’t in the product list/);
-    bad(msg({ items: ['1) Old Gel X 1 = ৳2,550'] }), /isn’t in the product list/); // deleted product
-    bad(msg({ total: '2,700' }), /don’t add up/);
-    bad(msg({ adv: ['💵Advance : ৳200', '', '✅Bill Amount: ৳2,000'] }), /don’t add up/);
-    bad(msg().replace('ডেলিভারি চার্জ: ৳60\n', ''), /ডেলিভারি চার্জ/);
-    bad(`${msg()}\nextra note`, /unexpected line/);
+  test('agent format: every line understood, nothing to check', () => {
+    const d = parseAgentMessage(msg(), PRODUCTS, ST);
+    assert.equal(d.exact, true);
+    assert.ok(d.lines.every((l) => !l.warn && l.kind !== 'unknown'));
+    assert.deepEqual(d.lines.filter((l) => l.kind !== 'skip').map((l) => l.kind), ['phone', 'name', 'address', 'item', 'item', 'dc', 'total', 'adv', 'bill']);
+  });
+  test('messy message: extra text ignored, number and name found, guesses marked, unknown lines underlined', () => {
+    const P = [...PRODUCTS, { id: 4, name: 'Anua Heartleaf 77% Soothing Toner 250ml', price: 1800 }];
+    const d = parseAgentMessage(['Assalamu alaikum apu', 'নাম: রহিমা আক্তার', '০১৭১২-৩৪৫৬৭৮', 'ঠিকানা: বাসা ৫, রোড ৩, মিরপুর ১০, ঢাকা', 'Anua heartleaf toner 250ml x 2', 'Snail Cream 50ml', 'delivery charge 60', 'Please deliver tomorrow'].join('\n'), P, ST);
+    assert.equal(d.ok, true);
+    assert.equal(d.phone, '01712345678'); assert.equal(d.name, 'রহিমা আক্তার'); assert.equal(d.address, 'বাসা 5, রোড 3, মিরপুর 10, ঢাকা');
+    assert.deepEqual(d.items.map((x) => [x.product_id, x.qty]), [[4, 2], [2, 1]]);
+    assert.equal(d.delivery_charge, 60); assert.equal(d.total, 3660); // 2 × ৳1,800 + Snail Cream (no price in this list) + ৳60
+    const k = (t) => d.lines.find((l) => l.text === t);
+    assert.equal(k('Assalamu alaikum apu').kind, 'skip');
+    assert.match(k('Anua heartleaf toner 250ml x 2').warn, /Product guessed/);
+    assert.match(k('Snail Cream 50ml').warn, /No quantity/);
+    assert.equal(k('Please deliver tomorrow').kind, 'unknown');
+    // name on the number line, total without delivery line
+    const e = parseAgentMessage('Rahima 01712345678\nMirpur 10 Dhaka\nrose toner X 1 = 900\nTotal: 960', PRODUCTS, ST);
+    assert.deepEqual([e.phone, e.name, e.address, e.delivery_charge, e.total], ['01712345678', 'Rahima', 'Mirpur 10 Dhaka', 60, 960]);
+    assert.match(e.lines[0].warn, /Name taken from the number line/);
+    // wrong numbers are marked, not refused
+    const f = parseAgentMessage(msg({ total: '2,700' }), PRODUCTS, ST);
+    assert.equal(f.ok, true); assert.match(f.lines.find((l) => l.kind === 'total').warn, /don’t add up/);
+    assert.equal(parseAgentMessage('hello there', PRODUCTS, ST).ok, false);
+  });
+  test('learns from staff: product spelling, label, lines to leave out', () => {
+    const P = [...PRODUCTS, { id: 5, name: 'Medicube PDRN Pink Peptide Serum 30ml', price: 2500 }];
+    const text = 'Customer: Rahima\n01712345678\nMirpur 10 Dhaka\nPink serum x 1\nPlease deliver tomorrow';
+    const d = parseAgentMessage(text, P, ST);
+    assert.equal(d.lines[0].kind, 'name', 'short line in the address part is taken as the name (marked)');
+    assert.match(d.lines.find((l) => l.text === 'Pink serum x 1').warn, /Product guessed/);
+    const rows = learnFromOrder(text, { items: [{ product_id: 5 }], customer_name: 'Rahima', customer_address: 'Mirpur 10 Dhaka', customer_phone: '01712345678' }, P, ST);
+    assert.deepEqual(rows.map((r) => r.kind).sort(), ['alias', 'ignore']);
+    const L = learnedIndex(rows);
+    const again = parseAgentMessage(text, P, ST, L);
+    assert.deepEqual(again.items.map((x) => [x.product_id, x.qty]), [[5, 1]]);
+    assert.equal(again.lines.find((l) => l.text === 'Pink serum x 1').warn, '');
+    assert.equal(again.lines.find((l) => l.text === 'Please deliver tomorrow').kind, 'ignored');
+    // a label staff used: "Customer: <name>" after it was not understood
+    const t2 = '01712345678\nHouse 5 Mirpur 10\nRose Toner x 1\nক্রেতা: Karim';
+    assert.equal(parseAgentMessage(t2, P, ST).lines[3].kind, 'unknown');
+    const r2 = learnFromOrder(t2, { items: [{ product_id: 1 }], customer_name: 'Karim', customer_address: 'House 5 Mirpur 10', customer_phone: '01712345678' }, P, ST);
+    assert.deepEqual(r2, [{ kind: 'name_label', key: 'ক্রেতা', value: '' }]);
+    const t3 = parseAgentMessage('ক্রেতা: Selim\n01812345678\nRose Toner x 2', P, ST, learnedIndex(r2));
+    assert.equal(t3.name, 'Selim'); assert.equal(t3.lines[0].field, 'name (learned label)');
   });
 });
 
@@ -677,6 +713,28 @@ describe('orders list: Order details pop-up', () => {
       assert.match(await admin.text('/orders'), new RegExp(`<a class="mi" href="/orders/${id}" data-od-pop>📄 Order details</a>`));
       const js = await (await admin.get('/public/app.js')).text();
       assert.match(js, /a\[data-od-pop\][^]*od-modal[^]*Open full page/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('pasted agent message on the order', () => {
+  test('saved with the order, shown on the order page, learned for next time', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Medicube PDRN Pink Peptide Serum 30ml', sku: '7811', price: 2500, cost: 1400, stock: 9, active: 1 });
+      const text = 'Rahima\n01755500811\nHouse 5, Mirpur 10, Dhaka\nPDRN serum 30 x 1\nPlease deliver tomorrow';
+      const d = await (await admin.post('/orders/agent-message', { text })).json();
+      assert.equal(d.ok, true);
+      const r = await admin.post('/orders', orderForm({ customer_name: 'Rahima', customer_phone: '01755500811', customer_address: 'House 5, Mirpur 10, Dhaka', agent_msg: text }, [[P, 1]]));
+      assert.equal(r.status, 303);
+      const id = app.ctx.db.prepare('SELECT id FROM orders WHERE customer_phone = ?').get('01755500811').id;
+      const pg = await admin.text(`/orders/${id}`);
+      assert.match(pg, /📋 Pasted agent message[^]*<pre>Rahima\n01755500811[^]*Please deliver tomorrow<\/pre>/);
+      const learned = app.ctx.db.prepare('SELECT kind, key, value FROM paste_learn ORDER BY kind').all();
+      assert.ok(learned.some((x) => x.kind === 'ignore' && x.key === 'please deliver tomorrow'));
+      const again = await (await admin.post('/orders/agent-message', { text: text.replace('01755500811', '01755500812') })).json();
+      assert.equal(again.lines.find((l) => l.text === 'Please deliver tomorrow').kind, 'ignored');
+      assert.match(await admin.text('/orders/new'), /id="agent-lines"[^]*name="agent_msg"/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });

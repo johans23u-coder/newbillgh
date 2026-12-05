@@ -386,6 +386,9 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
       <summary>📋 Paste agent’s order message</summary>
       <textarea id="agent-msg" rows="5" placeholder="Paste the message the agent copied from 🧾 Create order — number, address, products, advance and bill are filled in automatically"></textarea>
       <div class="agent-paste-row"><button type="button" class="btn sm" id="agent-fill">Fill order</button><span class="agent-paste-out" id="agent-out" aria-live="polite"></span></div>
+      <ol class="paste-lines" id="agent-lines" hidden></ol>
+      <ul class="paste-warns" id="agent-warns" hidden></ul>
+      <input type="hidden" name="agent_msg" id="agent-msg-keep" value="${esc(values?.agent_msg || '')}">
     </details>`}
     <div class="grid2">
       <label>Mobile number <input name="customer_phone" value="${v('customer_phone')}" placeholder="01XXXXXXXXX" required inputmode="numeric" autocomplete="off" data-lookup ${edit ? '' : 'autofocus'}></label>
@@ -600,6 +603,7 @@ ${can(user, 'admin') && o.status !== 'cancelled' ? `<section class="card danger-
 </section>` : ''}
 ${o.force_cancelled_at ? `<p class="warn">⛔ Force-cancelled ${fmtDate(o.force_cancelled_at)} — courier updates no longer change this order.</p>` : ''}
 ${productSourceCard(o)}
+${o.agent_msg ? `<section class="card pasted-msg"><details open><summary><h2>📋 Pasted agent message</h2></summary><pre>${esc(o.agent_msg)}</pre></details></section>` : ''}
 <section class="card"><h2>History</h2>
   <ul class="events">${o.events.map((e) => `<li class="ev-${esc(e.kind)}"><time title="${fmtDate(e.created_at)}">${fmtDate(e.created_at)}</time> ${esc(e.message)}${e.user_name ? ` <small class="muted">— ${esc(e.user_name)}</small>` : ''}</li>`).join('')}</ul>
 </section>

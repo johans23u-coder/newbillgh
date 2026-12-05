@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS order_items (
   qty        INTEGER NOT NULL
 );
 
+-- New order → 📋 paste agent message: what staff did with lines that weren't understood (product spellings, labels, lines to ignore)
+CREATE TABLE IF NOT EXISTS paste_learn (
+  kind       TEXT    NOT NULL,
+  key        TEXT    NOT NULL,
+  value      TEXT    NOT NULL DEFAULT '',
+  n          INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS order_events (
   id         INTEGER PRIMARY KEY,
   order_id   INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -183,6 +193,7 @@ const MIGRATIONS = [
   ['orders', 'tags', 'TEXT'],
   ['orders', 'status_tags', 'TEXT'],
   ['orders', 'printed_at', 'TEXT'],
+  ['orders', 'agent_msg', 'TEXT'], // the agent message staff pasted on New order (shown on the order page)
   ['products', 'image_url', 'TEXT'],
   ['users', 'perms', 'TEXT'],
   ['users', 'phone', 'TEXT'], // staff mobile for task SMS
