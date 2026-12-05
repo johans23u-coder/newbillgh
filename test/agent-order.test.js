@@ -175,3 +175,23 @@ describe('highlight box for agents and product sizes on the Products page', () =
     assert.match(await admin.text('/inventory/agent?q=Rose'), /<b class="pname">Rose Toner <b class="sz sz-red">30 ML<\/b><\/b>/);
   });
 });
+
+describe('price list works on older phone browsers', () => {
+  test('every script the agents get parses as ES2019 (no ?? or ?.), and a broken saved order cannot block Create order', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const { createRequire } = await import('node:module');
+      let acorn = null; try { acorn = createRequire(import.meta.url)('/opt/npm-tools/node_modules/acorn/dist/acorn.js'); } catch { /* no parser here */ }
+      app.repo.saveProduct({ name: 'Old Phone Gel', sku: '5991', price: 500, cost: 200, stock: 3, active: 1 });
+      const h = await admin.text('/prices');
+      const inline = [...h.matchAll(/<script>([^]*?)<\/script>/g)].map((m) => m[1]);
+      const files = await Promise.all(['agent-order.js', 'agent-news.js'].map(async (f) => (await admin.get(`/public/${f}`)).text()));
+      for (const src of [...inline, ...files]) {
+        assert.doesNotMatch(src, /\?\?|[\w)\]]\?\.[\w([]/, 'no ?? / ?. (Chrome before 80 stops the whole script)');
+        if (acorn) assert.doesNotThrow(() => acorn.parse(src, { ecmaVersion: 2019 }));
+      }
+      assert.match(files[0], /if \(!Array\.isArray\(st\.items\)\) st\.items = \[\];/);
+      assert.match(files[0], /broken saved order → start fresh/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

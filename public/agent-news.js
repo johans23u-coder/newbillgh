@@ -3,9 +3,9 @@
 // until they press "Understood". Red = stock out, green = back in stock.
 (() => {
   const box = document.getElementById('nw');
-  let list; try { list = JSON.parse(document.getElementById('nw-data').textContent) || []; } catch { return; }
+  let list; try { list = JSON.parse(document.getElementById('nw-data').textContent) || []; } catch (_e) { return; }
   if (!box) return;
-  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const tk = (n) => `৳${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
   const when = (t) => { const d = new Date(`${String(t).replace(' ', 'T')}Z`); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
   let i = 0; let showing = false; let lastCheck = Date.now();
@@ -25,7 +25,7 @@
     const ok = document.getElementById('nw-ok'); ok.focus();
     ok.addEventListener('click', async (e) => {
       e.stopPropagation(); ok.disabled = true;
-      try { await fetch(`/prices/news/${n.id}/seen`, { method: 'POST', headers: { Accept: 'application/json' } }); } catch { /* shown again next time if it didn't save */ }
+      try { await fetch(`/prices/news/${n.id}/seen`, { method: 'POST', headers: { Accept: 'application/json' } }); } catch (_e) { /* shown again next time if it didn't save */ }
       i += 1;
       if (i < list.length) show(); else close();
     });
@@ -40,7 +40,7 @@
       const d = await r.json();
       const known = new Set(list.map((x) => x.id));
       for (const n of d.news || []) if (!known.has(n.id)) list.push(n);
-    } catch { /* offline */ }
+    } catch (_e) { /* offline */ }
   };
   // the news opens when the agent taps the page; that first tap only opens the news
   document.addEventListener('pointerdown', async (e) => {
