@@ -265,36 +265,71 @@ function pickBatch({ title, sub = '', options }) {
     if (msg) { e.preventDefault(); e.stopImmediatePropagation(); window.giftPop?.(msg); }
   }, true);
 
-  // 📋 agent's copied order message → fill the form (only when it is exactly in the agent message format)
+  // 📋 agent's order message → fill the form. Every line is shown: understood (green), guessed (yellow, staff ticks
+  // "Fixed" after checking), not understood (red underline). The order can't be saved until every guess is ticked.
   const agentMsg = document.getElementById('agent-msg');
   if (agentMsg) {
     const out = document.getElementById('agent-out');
     const btn = document.getElementById('agent-fill');
+    const linesEl = document.getElementById('agent-lines'); const warnsEl = document.getElementById('agent-warns');
+    const keepEl = document.getElementById('agent-msg-keep');
     const setF = (name, val) => { const f = form.elements[name]; if (f && val !== undefined && val !== null && val !== '') { f.value = val; f.dispatchEvent(new Event('input', { bubbles: true })); f.dispatchEvent(new Event('change', { bubbles: true })); } };
+    const KIND = { phone: 'ok', name: 'ok', address: 'ok', item: 'ok', dc: 'ok', total: 'ok', adv: 'ok', bill: 'ok', ignored: 'skip', skip: 'skip', unknown: 'bad' };
+    const showLines = (d) => {
+      linesEl.innerHTML = ''; warnsEl.innerHTML = '';
+      (d.lines || []).forEach((l, i) => {
+        if (!l.text) return;
+        const li = document.createElement('li'); li.className = `pl ${l.warn ? 'warn' : KIND[l.kind] || 'skip'}`;
+        const tx = document.createElement('span'); tx.className = 'pl-t'; tx.textContent = l.text;
+        li.append(tx);
+        if (l.field && l.kind !== 'skip') { const tg = document.createElement('small'); tg.className = 'pl-f'; tg.textContent = l.field; li.append(tg); }
+        if (l.warn) {
+          const w = document.createElement('small'); w.className = 'pl-w'; w.textContent = `⚠ ${l.warn}`;
+          const lab = document.createElement('label'); lab.className = 'pl-fix'; lab.innerHTML = '<input type="checkbox" data-fix> Fixed';
+          li.append(w, lab);
+        } else if (l.kind === 'unknown') { li.title = 'Not understood — fill this in yourself; it is learned for next time'; }
+        linesEl.append(li);
+      });
+      (d.warnings || []).forEach((w) => { const li = document.createElement('li'); li.textContent = `⚠ ${w}`; warnsEl.append(li); });
+      linesEl.hidden = !linesEl.children.length; warnsEl.hidden = !warnsEl.children.length;
+    };
     const fill = async () => {
       const text = agentMsg.value.trim();
-      if (!text) { out.className = 'agent-paste-out'; out.textContent = ''; return; }
+      if (!text) { out.className = 'agent-paste-out'; out.textContent = ''; linesEl.hidden = true; warnsEl.hidden = true; keepEl.value = ''; return; }
       btn.disabled = true; out.className = 'agent-paste-out'; out.textContent = 'Reading…';
       try {
         const r = await fetch('/orders/agent-message', { method: 'POST', body: new URLSearchParams({ text }), headers: { Accept: 'application/json' } });
         const d = await r.json();
-        if (!d.ok) { out.className = 'agent-paste-out bad'; out.textContent = `✕ ${d.error || 'Not an agent order message'} — nothing filled.`; return; }
-        $$('tr', tbody).forEach((tr) => tr.remove()); // the message is the whole order
-        d.items.forEach((it) => addRow({ product_id: it.product_id, qty: it.qty, price: it.price }));
+        showLines(d);
+        if (!d.ok) { out.className = 'agent-paste-out bad'; out.textContent = `✕ ${d.error || 'Not an order message'}`; keepEl.value = ''; return; }
+        if (d.items.length) { $$('tr', tbody).forEach((tr) => tr.remove()); d.items.forEach((it) => addRow({ product_id: it.product_id, qty: it.qty, price: it.price })); }
         if (d.zone) setF('delivery_zone', d.zone);
         setF('delivery_charge', d.delivery_charge);
         form.elements.paid.value = d.paid || 0;
         setF('customer_address', d.address);
         if (d.name) setF('customer_name', d.name);
-        setF('customer_phone', d.phone); // last: the customer lookup runs on the number
+        if (d.phone) setF('customer_phone', d.phone); // last: the customer lookup runs on the number
         recalc();
-        const shown = ($('#total').textContent || '').replace(/[^\d]/g, '');
-        out.className = 'agent-paste-out ok';
-        out.textContent = `✓ Filled: ${d.phone} · ${d.items.length} product${d.items.length > 1 ? 's' : ''} (${d.pcs} pcs) · total ৳${d.total.toLocaleString('en-IN')}${d.paid ? ` · advance ৳${d.paid.toLocaleString('en-IN')} · bill ৳${d.bill.toLocaleString('en-IN')}` : ''}${d.name ? '' : ' · type the customer name'}${shown && Number(shown) !== d.total ? ' ⚠ total on the form differs — check the discount' : ''}`;
+        keepEl.value = text;
+        const marks = linesEl.querySelectorAll('[data-fix]').length; const bad = linesEl.querySelectorAll('.pl.bad').length;
+        out.className = `agent-paste-out ${marks || bad || (d.warnings || []).length ? 'warn' : 'ok'}`;
+        out.textContent = `✓ Filled: ${d.phone || 'no number'} · ${d.items.length} product${d.items.length === 1 ? '' : 's'} (${d.pcs} pcs) · total ৳${d.total.toLocaleString('en-IN')}${d.paid ? ` · advance ৳${d.paid.toLocaleString('en-IN')} · bill ৳${d.bill.toLocaleString('en-IN')}` : ''}${marks ? ` · ${marks} to check (tick ✓ Fixed)` : ''}${bad ? ` · ${bad} line${bad === 1 ? '' : 's'} not understood (underlined)` : ''}`;
       } catch { out.className = 'agent-paste-out bad'; out.textContent = 'Couldn’t read the message — try again.'; } finally { btn.disabled = false; }
     };
     btn.addEventListener('click', fill);
     agentMsg.addEventListener('paste', () => setTimeout(fill, 0));
+    linesEl.addEventListener('change', (e) => { const c = e.target.closest('[data-fix]'); if (c) c.closest('.pl').classList.toggle('fixed', c.checked); });
+    // can't save while a guessed line isn't ticked "Fixed"
+    form.addEventListener('submit', (e) => {
+      if (linesEl.hidden) return;
+      const open = [...linesEl.querySelectorAll('[data-fix]')].filter((c) => !c.checked);
+      if (!open.length) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      document.getElementById('agent-paste').open = true;
+      open[0].closest('.pl').scrollIntoView({ block: 'center', behavior: 'smooth' });
+      open.forEach((c) => { const li = c.closest('.pl'); li.classList.remove('nudge'); void li.offsetWidth; li.classList.add('nudge'); });
+      out.className = 'agent-paste-out bad'; out.textContent = `✕ Check the ${open.length} marked line${open.length === 1 ? '' : 's'} and tick ✓ Fixed before saving.`;
+    }, true);
   }
 
   tbody.addEventListener('click', (e) => {

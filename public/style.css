@@ -1503,3 +1503,27 @@ body.od-open { overflow: hidden; }
 .c-print .reprint { color: #c62828; font-weight: 700; }
 th.th-print a.reprint-ic { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: #c62828; color: #fff !important; font-size: .72rem; font-weight: 800; text-decoration: none; vertical-align: middle; }
 th.th-print a.reprint-ic:hover { background: #a31f1f; }
+/* New order → 📋 pasted agent message: what was understood, guessed, not understood */
+.paste-lines { list-style: none; margin: 10px 0 0; padding: 8px; border: 1px solid #e6e3da; border-radius: 12px; background: #fff; display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow-y: auto; font-size: .88rem; }
+.paste-lines .pl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 4px 8px; border-radius: 8px; border-left: 3px solid transparent; }
+.paste-lines .pl.ok { border-left-color: #2f7d4f; }
+.paste-lines .pl.skip { color: #9a9d98; }
+.paste-lines .pl.bad .pl-t { text-decoration: underline wavy #c62828; text-underline-offset: 4px; }
+.paste-lines .pl.bad { border-left-color: #c62828; background: #fdf3f2; }
+.paste-lines .pl.warn { border-left-color: #d99a00; background: #fff8e5; }
+.paste-lines .pl.warn.fixed { background: #eef8f1; border-left-color: #2f7d4f; }
+.paste-lines .pl-f { color: #2f7d4f; font-weight: 600; font-size: .74rem; background: #e7f3ec; border-radius: 999px; padding: 0 7px; }
+.paste-lines .pl.bad .pl-f { color: #c62828; background: #fbe2df; }
+.paste-lines .pl.skip .pl-f { color: #8a8d88; background: #f1f0ec; }
+.paste-lines .pl-w { flex-basis: 100%; color: #8a5a00; font-weight: 600; }
+.paste-lines .pl.fixed .pl-w { color: #2f7d4f; text-decoration: line-through; }
+.paste-lines .pl-fix { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; font-size: .8rem; color: #8a5a00; cursor: pointer; }
+.paste-lines .pl.fixed .pl-fix { color: #2f7d4f; }
+.paste-lines .pl-fix input { width: auto; margin: 0; }
+.paste-lines .pl.nudge { animation: pl-nudge .5s ease 2; }
+@keyframes pl-nudge { 50% { box-shadow: 0 0 0 3px rgba(217,154,0,.45); } }
+.paste-warns { margin: 6px 0 0; padding-left: 18px; color: #8a5a00; font-size: .84rem; }
+.agent-paste-out.warn { color: #8a5a00; }
+.pasted-msg summary { cursor: pointer; list-style: none; }
+.pasted-msg summary h2 { display: inline; }
+.pasted-msg pre { white-space: pre-wrap; font: inherit; font-size: .9rem; margin: 10px 0 0; padding: 10px 12px; background: #f7f6f1; border-radius: 10px; max-height: 360px; overflow-y: auto; }
