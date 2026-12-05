@@ -1476,3 +1476,10 @@ form.corr-form .btn { margin: 0; }
 /* gift kind under a ৳0 price: tap to change */
 .it-list.gift-text { display: inline-block; margin-top: 4px; padding: 2px 8px; border-radius: 999px; background: #fff4d6; border: 1px solid #f0c25a; }
 .it-list.gift-text.gk-contest { color: #6b3fa0; background: #f3ecfb; border-color: #c9b0ea; }
+/* purchase correction: quantity + unit cost + "change stock too" */
+form.corr-form { align-items: flex-end; gap: 8px; }
+.corr-form .cf-f { display: inline-flex; flex-direction: column; gap: 2px; }
+.corr-form .cf-f small { color: var(--muted, #6b6b6b); font-size: 11px; }
+.corr-form input.cf-qty { width: 80px; }
+.corr-form .cf-stock { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted, #6b6b6b); white-space: nowrap; padding-bottom: 8px; }
+.corr-form .cf-stock input { width: auto; }
