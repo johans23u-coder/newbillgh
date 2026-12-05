@@ -197,7 +197,7 @@ const MIGRATIONS = [
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
   ['order_items', 'lot_key', 'TEXT'],
-  ['order_items', 'gift_kind', 'TEXT'], // a ৳0 line: 'purchase' (normal gift, max 10%) or 'contest' (contest prize, no limit)
+  ['order_items', 'gift_kind', 'TEXT'], // a ৳0 line: 'purchase' (order count gift, max 10%) or 'contest' (contest prize, no limit)
   ['products', 'checked_at', 'TEXT'], // NULL = newly added, not checked yet (Inventory → Products → New added) // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],

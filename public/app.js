@@ -157,7 +157,7 @@ function pickBatch({ title, sub = '', options }) {
       }
       const gift = Boolean(pin && p && pin.value !== '' && price === 0); // 🎁 price ৳0 = a gift
       const gk = tr.querySelector('[name="gift_kind"]');
-      if (gift && !tr.classList.contains('gift-row') && gk && !gk.value) { // a new gift line: the first is a normal gift; from the second, ask
+      if (gift && !tr.classList.contains('gift-row') && gk && !gk.value) { // a new gift line: the first is an order count gift; from the second, ask which kind
         const others = $$('tr.gift-row', tbody).filter((r) => r !== tr).length;
         gk.value = 'purchase';
         if (others && window.giftAsk) window.giftAsk(p.name, (contest) => { gk.value = contest ? 'contest' : 'purchase'; recalc(); });
@@ -165,7 +165,7 @@ function pickBatch({ title, sub = '', options }) {
       if (!gift && gk) gk.value = '';
       tr.classList.toggle('gift-row', gift);
       tr.classList.toggle('contest-row', gift && gk?.value === 'contest');
-      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = gk?.value === 'contest' ? '🏆 Contest gift' : '🎁 Gift'; lst.className = 'it-list gift-text'; lst.title = 'Tap to change: normal gift or contest gift'; } }
+      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = gk?.value === 'contest' ? '🏆 Contest gift ▾' : '🎁 Order count gift ▾'; lst.className = `it-list gift-text ${gk?.value === 'contest' ? 'gk-contest' : 'gk-count'}`; lst.title = 'Tap to change: order count gift or contest gift'; } }
       tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
@@ -587,14 +587,14 @@ window.giftPop = (msg) => {
   m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Add a gift</h2><p class="gc-msg"></p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products. Contest gifts have no limit.</p><button type="button" class="btn" data-gift-ok>OK</button></div>';
   m.querySelector('.gc-msg').textContent = msg; document.body.append(m); m.querySelector('[data-gift-ok]').focus();
 };
-// a second gift: is it a contest gift? (contest gifts don't count in the 10% limit)
+// a second gift: order count gift or contest gift? (contest gifts don't count in the 10% limit)
 window.giftAsk = (name, done) => {
   document.querySelector('.gift-modal')?.remove();
   const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
-  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🏆</div><h2>Is this a contest gift?</h2><p class="gc-msg"></p><p class="gc-rule">Contest gift: no limit. Normal gift: all normal gifts together up to 10% of the other products.</p><div class="gc-btns"><button type="button" class="btn" data-contest="1">Yes, contest gift</button><button type="button" class="btn ghost" data-contest="0">No, normal gift</button></div></div>';
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Which gift is this?</h2><p class="gc-msg"></p><p class="gc-rule">Order count gift (3rd, 5th, 7th… order): all together up to 10% of the other products. Contest gift: no limit.</p><div class="gc-btns"><button type="button" class="btn" data-contest="0">🎁 Order count gift</button><button type="button" class="btn" data-contest="1">🏆 Contest gift</button></div></div>';
   m.querySelector('.gc-msg').textContent = name;
   m.addEventListener('click', (e) => { const b = e.target.closest('[data-contest]'); if (!b) return; m.remove(); done(b.dataset.contest === '1'); });
-  document.body.append(m); m.querySelector('[data-contest="1"]').focus();
+  document.body.append(m); m.querySelector('[data-contest="0"]').focus();
 };
 (() => {
   const close = () => { const m = document.querySelector('.gift-modal'); if (!m) return; m.remove(); (document.querySelector('.qp-name') || document.getElementById('psearch-input'))?.focus({ preventScroll: true }); };
