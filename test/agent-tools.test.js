@@ -446,7 +446,7 @@ describe('purchase correction', () => {
       const item = Number(pl.match(/action="\/purchases\/correction\/(\d+)"/)[1]);
       assert.match(pl, /<td class="r">4 \/ 6<\/td><td class="r"><b>৳500<\/b>/, 'sold / left and the current cost');
       await admin.post(`/purchases/correction/${item}`, { cost: '400' });
-      assert.match(admin.flash().text, /PO-\d{4}: unit cost ৳500 → ৳400 \(× 10\); 4 sold units in 1 order re-costed — reports changed; average cost of the 6 in stock updated\. Bill and supplier balance updated\./);
+      assert.match(admin.flash().text, /PO-\d{4}: unit cost ৳500 → ৳400 \(× 10\); 4 sold units in 1 order re-costed — reports changed · average cost ৳500 → ৳400\. Bill and supplier balance updated\./);
       assert.equal(app.repo.getOrder(o).items[0].cost, 400, 'sold units re-costed');
       assert.equal(app.repo.getProduct(P).cost, 400, 'average cost follows');
       assert.equal(app.ctx.purchases.purchase(app.ctx.db.prepare('SELECT purchase_id FROM purchase_items WHERE id = ?').get(item).purchase_id).total, 4000);
@@ -590,6 +590,34 @@ describe('purchase correction: quantity', () => {
       assert.ok(sold > 0);
       await admin.post(`/purchases/correction/${item}`, { qty: String(sold - 1), cost: '1400', stock: '1' });
       assert.match(admin.flash().text, new RegExp(`${sold} of this bill's Qty Fix Serum are already sold — the quantity can't be less than ${sold}`));
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('purchase correction: average cost can not stack up', () => {
+  test('qty and cost typed the wrong way round, stock counted, cost changed by hand, then corrected → average = the bill cost', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Swap Serum', sku: '7851', price: 1899, cost: 0, stock: 0, active: 1 });
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Swap Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-03', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 1400], ['cost', 8], ['lot_no', 'FG019'], ['expiry', '2028-03-02']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303); // qty and cost swapped (really 8 × ৳1,400)
+      app.repo.adjustStock(P, -1392, { reason: 'Stock count corrected', user: { name: 'johan' } }); // stock counted: 8
+      app.ctx.db.prepare('UPDATE products SET cost = 1400 WHERE id = ?').run(P); // cost fixed by hand
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500851', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 2 }] }, { name: 'Admin' });
+      app.repo.setStatus(o, 'confirmed');
+      const pl = await admin.text(`/purchases/correction?product=${P}`);
+      const item = Number(pl.match(/action="\/purchases\/correction\/(\d+)"/)[1]);
+      await admin.post(`/purchases/correction/${item}`, { qty: '8', cost: '1400' }); // stock already right → unticked
+      assert.equal(app.repo.getProduct(P).cost, 1400, 'not 1400 + 1392');
+      assert.equal(app.repo.getProduct(P).stock, 6);
+      assert.equal(app.ctx.purchases.supplier(sid).balance, 11200, '8 × ৳1,400');
+      // a product whose average already went wrong: Save again with the same cost puts it right
+      app.ctx.db.prepare('UPDATE products SET cost = 2792 WHERE id = ?').run(P);
+      await admin.post(`/purchases/correction/${item}`, { qty: '8', cost: '1400' });
+      assert.match(admin.flash().text, /PO-\d{4}: average cost ৳2,792 → ৳1,400\.$/);
+      assert.equal(app.repo.getProduct(P).cost, 1400);
     } finally { app.server.close(); mock.server.close(); }
   });
 });
