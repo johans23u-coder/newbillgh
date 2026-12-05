@@ -5,7 +5,12 @@
 (() => {
   const KEY = 'gh-app-asked';
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const ua = navigator.userAgent;
+  const ios = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const ipad = /ipad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // iPhone browsers: Messenger/Facebook/Instagram etc. open links in their own browser, which can't add to the home screen
+  const iosInApp = ios && /FBAN|FBAV|FBIOS|FB_IAB|Messenger|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat|TikTok|musical_ly|GSA\//i.test(ua);
+  const iosOther = ios && !iosInApp && /CriOS|FxiOS|EdgiOS|OPiOS|OPT\//i.test(ua); // Chrome, Firefox, Edge, Opera on iPhone
   let deferred = null;
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/prices/sw.js', { scope: '/prices' }).catch(() => {});
@@ -30,20 +35,36 @@
   window.appBusy = () => Boolean(pop); // don't let the 1-minute refresh close the install card
   function show(auto) {
     close();
-    const steps = ios
-      ? '<ol><li>Tap the <b>Share</b> button <span aria-hidden="true">⬆</span> at the bottom of Safari</li><li>Tap <b>Add to Home Screen</b></li><li>Tap <b>Add</b></li></ol>'
-      : deferred ? '<p>Open the price list straight from your home screen, like an app. No app store needed.</p>'
+    const share = '<b>Share</b> <span aria-hidden="true">⬆</span>';
+    const steps = iosInApp
+      ? '<p>This app\'s browser can\'t install it. Open the price list in <b>Safari</b> first:</p><ol><li>Tap <b>Copy link</b> below</li><li>Open <b>Safari</b>, paste the link in the address bar and go</li><li>Tap ' + share + ', then <b>Add to Home Screen</b> → <b>Add</b></li></ol>'
+      : iosOther
+        ? '<ol><li>Tap ' + share + ' in the address bar (or in the <b>⋯</b> menu)</li><li>Scroll down, tap <b>Add to Home Screen</b></li><li>Tap <b>Add</b></li></ol>'
+        : ios
+          ? '<ol><li>Tap ' + share + (ipad ? ' at the top of Safari' : ' at the bottom of Safari — on newer iPhones it\'s inside the <b>•••</b> menu') + '</li><li>Scroll down, tap <b>Add to Home Screen</b></li><li>Tap <b>Add</b></li></ol>'
+          : deferred ? '<p>Open the price list straight from your home screen, like an app. No app store needed.</p>'
         : '<ol><li>Open the browser menu <b>⋮</b></li><li>Tap <b>Install app</b> or <b>Add to Home screen</b></li></ol>';
     pop = document.createElement('div');
     pop.className = 'app-pop';
     pop.innerHTML = `<div class="app-card" role="dialog" aria-modal="true" aria-label="Install app"><div class="ah"><img src="/public/app/icon-192.png" alt=""><div><b>Install the price list app</b><br><small style="color:#7c857f">${location.host}</small></div></div>${steps}
-<div class="app-row">${deferred ? '<button type="button" class="app-go">⬇ Install</button>' : ''}<button type="button" class="app-no">${deferred ? 'Not now' : 'OK'}</button></div></div>`;
+<div class="app-row">${deferred ? '<button type="button" class="app-go">⬇ Install</button>' : iosInApp ? '<button type="button" class="app-go app-copy">Copy link</button>' : ''}<button type="button" class="app-no">${deferred ? 'Not now' : 'OK'}</button></div></div>`;
     pop.addEventListener('click', (e) => { if (e.target === pop) close(); });
     pop.querySelector('.app-no').addEventListener('click', close);
     const go = pop.querySelector('.app-go');
-    if (go) go.addEventListener('click', install);
+    if (go && !iosInApp) go.addEventListener('click', install);
+    if (go && iosInApp) go.addEventListener('click', () => copyLink(go));
     document.body.appendChild(pop);
     if (auto) try { localStorage.setItem(KEY, '1'); } catch (e) {}
+  }
+  async function copyLink(b) {
+    const url = location.origin + '/prices';
+    let ok = false;
+    try { await navigator.clipboard.writeText(url); ok = true; } catch (e) {
+      const t = document.createElement('textarea'); t.value = url; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(t); t.select(); t.setSelectionRange(0, url.length);
+      try { ok = document.execCommand('copy'); } catch (e2) {} t.remove();
+    }
+    b.textContent = ok ? '✓ Copied' : url;
   }
   async function install() {
     if (!deferred) return show(false);
