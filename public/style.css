@@ -38,13 +38,27 @@ pre { background: #1d2a24; color: #dcefe3; padding: 12px; border-radius: 8px; ov
 .top .who small { color: #8fb39d; }
 .top .link { color: #cfdcd4; }
 .menu-toggle { display: none; margin-left: auto; background: none; border: 1px solid rgba(255,255,255,.25); color: #fff; border-radius: 8px; padding: 4px 10px; font-size: 1.1rem; cursor: pointer; }
-@media (max-width: 900px) {
+/* half-width screens (tablet / half a monitor): every menu item stays visible, wrapped under the shop name */
+@media (max-width: 900px) and (min-width: 561px) {
+  .top { flex-wrap: wrap; row-gap: 6px; padding: 8px 14px; }
+  .top nav { flex-basis: 100%; order: 3; gap: 2px; }
+  .top nav a { padding: 5px 8px; font-size: .92rem; }
+  .top nav .new { margin-left: 0; }
+  .top .bell-wrap { margin-left: auto; }
+  #nav .nav-pill { display: none; } #nav.has-pill a.on { background: rgba(255,255,255,.14); } /* wrapped menu: plain highlight */
+}
+/* phones: the ☰ menu */
+@media (max-width: 560px) {
   .top { flex-wrap: wrap; }
   .menu-toggle { display: block; }
   .top nav { display: none; flex-basis: 100%; flex-direction: column; align-items: stretch; }
   .top nav.open { display: flex; }
   .top nav .new { margin: 6px 0; justify-content: center; }
 }
+/* the bar stays on top while scrolling and gets slimmer */
+.top { transition: padding .2s ease, box-shadow .2s ease; }
+.top.slim { padding-top: 5px; padding-bottom: 5px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.top.slim nav a { padding-top: 4px; padding-bottom: 4px; }
 
 /* ---------- cards & layout ---------- */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; margin-bottom: 16px; box-shadow: var(--shadow); overflow-x: auto; }
@@ -1393,3 +1407,69 @@ tbody tr:nth-child(n+25) { animation: none; }
 /* no ▲▼ increase / decrease arrows on any number box (price, cost, qty, stock …) — just type */
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Orders: duplicates pop next to Apply (only when there are duplicates) */
+.dup-pop { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 6px 12px; border-radius: 999px; background: #fdecea; border: 1.5px solid #e57373; color: #b71c1c; font-weight: 700; font-size: .88rem; text-decoration: none; white-space: nowrap; animation: dup-pulse 2.4s ease-in-out 3; }
+.dup-pop b { background: #c62828; color: #fff; border-radius: 999px; padding: 0 7px; font-size: .8rem; }
+.dup-pop:hover, .dup-pop.on { background: #c62828; color: #fff; text-decoration: none; }
+.dup-pop:hover b, .dup-pop.on b { background: #fff; color: #c62828; }
+@keyframes dup-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(198,40,40,0); } 50% { box-shadow: 0 0 0 5px rgba(198,40,40,.18); } }
+@media (prefers-reduced-motion: reduce) { .dup-pop { animation: none; } }
+
+/* 🎁 gift pop-up card on New order */
+.gift-modal { position: fixed; inset: 0; z-index: 1200; background: rgba(20,28,24,.45); display: grid; place-items: center; padding: 16px; animation: gm-in .2s ease; }
+.gift-card { width: min(340px, 100%); min-height: 420px; background: #fff; border: 3px solid #c62828; border-radius: 20px; box-shadow: 0 24px 60px rgba(0,0,0,.25); padding: 30px 24px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; animation: gc-pop .45s cubic-bezier(.3,1.6,.5,1); }
+.gift-card .gc-ic { font-size: 4rem; line-height: 1; }
+.gift-card h2 { margin: 0; color: #c62828; font-size: 1.6rem; }
+.gift-card .gc-msg { margin: 0; font-size: 1.1rem; font-weight: 600; color: #3a2626; line-height: 1.45; }
+.gift-card .gc-rule { margin: 0; font-size: .88rem; color: #7a5a5a; background: #fff4d6; border-radius: 10px; padding: 8px 10px; }
+.gift-card .btn { margin-top: 8px; min-width: 140px; background: #c62828; border-color: #c62828; }
+@keyframes gm-in { from { opacity: 0; } }
+@keyframes gc-pop { from { opacity: 0; transform: scale(.85); } }
+@media (prefers-reduced-motion: reduce) { .gift-modal, .gift-card { animation: none; } }
+
+/* Products: agents' price list boxes (discount, highlight, note, stock out) — save by themselves */
+.products-table .ag-col { font-size: .72rem; white-space: nowrap; }
+.products-table .ag-cell { min-width: 120px; padding-left: 6px; padding-right: 6px; }
+.ag-in { width: 100%; min-width: 0; padding: 6px 8px; font-size: .85rem; border: 1px solid #e3e0d6; border-radius: 8px; background: #fffef9; transition: border-color .2s, box-shadow .2s; }
+.ag-in:focus { border-color: #2f7d4f; box-shadow: 0 0 0 3px rgba(47,125,79,.12); outline: none; }
+.ag-disc .ag-in { width: 100px; }
+.ag-on { display: inline-flex; align-items: center; gap: 3px; font-size: .75rem; margin: 0; white-space: nowrap; } .ag-on input { width: auto; margin: 0; }
+.ag-out { border: 1px solid #b9dfc5; background: #eefaf1; color: #2f7d4f; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: .78rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ag-out.on { border-color: #e57373; background: #fdecea; color: #c62828; }
+.ag-ok { border-color: #7bc596 !important; } .ag-bad { border-color: #e57373 !important; background: #fff5f5; } .ag-busy { opacity: .6; }
+.ag-msg { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 1300; max-width: 90vw; }
+
+/* Products: one big ✓ for all products — agents see the discount price or the regular price */
+.inv-totals > form.disc-tick { display: flex; }
+.dt-btn { display: flex; align-items: center; gap: 14px; padding: 10px 18px 10px 12px; border: 2px solid #cfd8d2; border-radius: 12px; background: #fff; cursor: pointer; font: inherit; text-align: left; transition: border-color .2s, background .2s; }
+.dt-btn:hover { border-color: #2f7d4f; }
+.dt-box { width: 44px; height: 44px; border-radius: 10px; border: 2.5px solid #9fb3a7; display: grid; place-items: center; font-size: 1.9rem; font-weight: 900; color: #fff; background: #fff; transition: background .2s, border-color .2s, transform .2s; }
+.dt-btn.on { border-color: #2f7d4f; background: #eefaf1; }
+.dt-btn.on .dt-box { background: #2f7d4f; border-color: #2f7d4f; transform: scale(1.04); }
+.dt-txt { display: flex; flex-direction: column; gap: 2px; }
+.dt-txt b { font-size: 1rem !important; color: #22382c; }
+.dt-txt small { font-size: .78rem; color: #5f6b64; }
+.inv-totals .dt-btn .dt-box { font-size: 1.9rem; color: #fff; line-height: 1; }
+.inv-totals .dt-btn .dt-txt { font-size: inherit; color: inherit; }
+
+/* Products: the agent discount box is blue */
+.ag-in[data-field="discount_price"] { background: #eaf3ff; border-color: #9cc3f5; color: #0d47a1; font-weight: 700; }
+.ag-in[data-field="discount_price"]::placeholder { color: #7fa7d9; font-weight: 400; }
+.ag-in[data-field="discount_price"]:focus { border-color: #1565c0; box-shadow: 0 0 0 3px rgba(21,101,192,.15); }
+
+/* contest gift */
+.gift-card .gc-btns { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 6px; }
+.gift-card .gc-btns .btn { width: 100%; margin: 0; }
+.gift-card .gc-btns .btn.ghost { background: #fff; color: #c62828; border-color: #e0b4b4; }
+tr.contest-row td { background: #f3efff; }
+.it-list.gift-text { cursor: pointer; }
+
+/* Purchases → Correction */
+.corr-found { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.corr-found a { display: block; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; }
+.corr-found a:hover { border-color: #2f7d4f; background: #f4faf6; }
+.corr-form { display: inline-flex; gap: 6px; align-items: center; } .corr-form input { width: 100px; }
+table.corr tr:target td { background: #fff8e1; }
+form.corr-form { display: inline-flex !important; flex-wrap: nowrap; }
+form.corr-form .btn { margin: 0; }

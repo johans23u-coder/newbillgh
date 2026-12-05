@@ -29,6 +29,39 @@ function freshCatalog(scriptId, apply) {
   };
 }
 
+// Live catalogue: New order / New purchase / edit order check every few seconds (and when you come back to the tab or
+// click a product search box) whether products changed; if so the product lists update without reloading the page.
+(() => {
+  const ids = ['catalog', 'p-catalog'].filter((id) => document.getElementById(id));
+  if (!ids.length) return;
+  const pageFor = { catalog: '/orders/new', 'p-catalog': '/purchases/new' };
+  let stamp = null; let busy = false;
+  const pull = async () => {
+    const docOf = async (url) => new DOMParser().parseFromString(await (await fetch(url, { credentials: 'same-origin', headers: { Accept: 'text/html' } })).text(), 'text/html');
+    let doc = await docOf(location.href);
+    for (const id of ids) {
+      let el = doc.getElementById(id);
+      if (!el) { doc = await docOf(pageFor[id]); el = doc.getElementById(id); }
+      if (!el) continue;
+      try { document.dispatchEvent(new CustomEvent('catalog:fresh', { detail: { id, list: JSON.parse(el.textContent || '[]') } })); } catch { /* ignore */ }
+    }
+  };
+  const check = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const d = await (await fetch('/products/stamp', { credentials: 'same-origin', headers: { Accept: 'application/json' } })).json();
+      if (stamp !== null && d.v !== stamp) await pull();
+      stamp = d.v;
+    } catch { /* offline: try again later */ } finally { busy = false; }
+  };
+  check();
+  setInterval(check, 6000);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  document.addEventListener('focusin', (e) => { if (e.target.closest?.('[data-qpick], #psearch')) check(); });
+})();
+
 /** Fill a search dropdown 20 rows at a time; the next rows load as you scroll down (or arrow past the last one). */
 function lazyFill(list, items, row, heads = {}, step = 20) {
   let shown = 0;
@@ -98,13 +131,15 @@ function pickBatch({ title, sub = '', options }) {
   try { catalog = JSON.parse(document.getElementById('catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const byId = new Map(catalog.map((p) => [String(p.id), p]));
   // new products added in another tab appear here without reloading
-  const refreshCatalog = freshCatalog('catalog', (fresh) => {
+  const applyCatalog = (fresh) => {
     if (!Array.isArray(fresh)) return false;
     const before = JSON.stringify(catalog);
     catalog.splice(0, catalog.length, ...fresh);
     byId.clear(); for (const p of catalog) byId.set(String(p.id), p);
     return JSON.stringify(catalog) !== before;
-  });
+  };
+  const refreshCatalog = freshCatalog('catalog', applyCatalog);
+  document.addEventListener('catalog:fresh', (e) => { if (e.detail.id === 'catalog') applyCatalog(e.detail.list); });
   const escH = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function recalc() {
@@ -121,8 +156,16 @@ function pickBatch({ title, sub = '', options }) {
         tr.classList.toggle('price-cut', diff < 0);
       }
       const gift = Boolean(pin && p && pin.value !== '' && price === 0); // 🎁 price ৳0 = a gift
+      const gk = tr.querySelector('[name="gift_kind"]');
+      if (gift && !tr.classList.contains('gift-row') && gk && !gk.value) { // a new gift line: the first is a normal gift; from the second, ask
+        const others = $$('tr.gift-row', tbody).filter((r) => r !== tr).length;
+        gk.value = 'purchase';
+        if (others && window.giftAsk) window.giftAsk(p.name, (contest) => { gk.value = contest ? 'contest' : 'purchase'; recalc(); });
+      }
+      if (!gift && gk) gk.value = '';
       tr.classList.toggle('gift-row', gift);
-      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = '🎁 Gift'; lst.className = 'it-list gift-text'; } }
+      tr.classList.toggle('contest-row', gift && gk?.value === 'contest');
+      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = gk?.value === 'contest' ? '🏆 Contest gift' : '🎁 Gift'; lst.className = 'it-list gift-text'; lst.title = 'Tap to change: normal gift or contest gift'; } }
       tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
@@ -157,6 +200,7 @@ function pickBatch({ title, sub = '', options }) {
     tr.querySelector('[name="product_id"]').value = p.id;
     tr.querySelector('[name="qty"]').value = item.qty || 1;
     const pin = tr.querySelector('[name="price"]'); if (pin) pin.value = item.price !== undefined && item.price !== null && item.price !== '' ? item.price : p.price;
+    const gkIn = tr.querySelector('[name="gift_kind"]'); if (gkIn && item.gift_kind) gkIn.value = item.gift_kind;
     $('.it-img', tr).innerHTML = p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`;
     $('.it-name', tr).textContent = p.name;
     $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${fmt(p.price)} · ${p.stock} in stock`;
@@ -200,6 +244,26 @@ function pickBatch({ title, sub = '', options }) {
   try { items = JSON.parse(form.dataset.items || '[]'); } catch { /* ignore */ }
   items.forEach(addRow);
   recalc();
+
+  tbody.addEventListener('click', (e) => {
+    const lst = e.target.closest('.it-list.gift-text'); if (!lst) return;
+    const tr = lst.closest('tr'); const gk = tr.querySelector('[name="gift_kind"]'); const p = byId.get(tr.querySelector('[name="product_id"]').value);
+    if (gk && window.giftAsk) window.giftAsk(p?.name || 'this product', (contest) => { gk.value = contest ? 'contest' : 'purchase'; recalc(); });
+  });
+  // 🎁 before saving: a gift is needed on the 3rd, 5th, 7th… order, and a gift may be worth at most 10% of the other products
+  form.addEventListener('submit', (e) => {
+    let giftVal = 0; let others = 0; let gifts = 0;
+    $$('tr', tbody).forEach((tr) => {
+      const p = byId.get(tr.querySelector('[name="product_id"]').value); if (!p) return;
+      const qty = Math.max(1, Number(tr.querySelector('[name="qty"]').value) || 1);
+      const pin = tr.querySelector('[name="price"]'); const price = pin && pin.value !== '' ? Number(pin.value) || 0 : p.price;
+      if (pin && pin.value !== '' && price === 0) { gifts++; if (tr.querySelector('[name="gift_kind"]')?.value !== 'contest') giftVal += (p.reg ?? p.price) * qty; } else others += price * qty; // contest gifts: no limit
+    });
+    let msg = '';
+    if (form.dataset.giftNeed && !gifts) msg = form.dataset.giftNeed;
+    else if (giftVal > Math.floor(others * 0.1)) msg = `Gift value ${fmt(giftVal)} is more than 10% of the other products (${fmt(others)}). Choose a gift worth up to ${fmt(Math.floor(others * 0.1))} — or mark it as a contest gift.`;
+    if (msg) { e.preventDefault(); e.stopImmediatePropagation(); window.giftPop?.(msg); }
+  }, true);
 
   // 📋 agent's copied order message → fill the form (only when it is exactly in the agent message format)
   const agentMsg = document.getElementById('agent-msg');
@@ -328,6 +392,7 @@ function pickBatch({ title, sub = '', options }) {
       const r = await fetch(`/customers/lookup?phone=${encodeURIComponent(phone.value)}${editId ? `&order=${editId}` : ''}`, { headers: { Accept: 'application/json' } });
       const d = await r.json();
       info.hidden = false;
+      form.dataset.giftNeed = '';
       if (!d.valid) { info.className = 'customer-info bad'; info.textContent = 'This doesn’t look like a valid BD mobile number.'; blockedBox.hidden = true; return; }
       const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
       // big "8th" badge: which order of this customer this one is
@@ -337,6 +402,7 @@ function pickBatch({ title, sub = '', options }) {
         const num = el('b', null, d.seqText);
         b.append(el('small', null, 'This is the'), num, el('small', null, 'order'));
         if (d.seqBig) b.append(el('span', 'ci-gift', '🎁 Add a gift (price ৳0)'));
+        form.dataset.giftNeed = d.seqBig && !editId ? `This is ${phone.value}'s ${d.seqText} order — add a gift: a product with price ৳0.` : '';
         b.title = 'Old imported orders + orders here (cancelled not counted)';
         return b;
       };
@@ -503,6 +569,67 @@ function pickBatch({ title, sub = '', options }) {
   // 🔎 the separate "Search all statuses" box next to the title searches by itself too
   const af = document.querySelector('form.all-search');
   if (af) { let t2 = null; af.elements.q.addEventListener('input', () => { clearTimeout(t2); t2 = setTimeout(() => { try { sessionStorage.setItem('ordersFocus', 'allq'); } catch { /* ignore */ } af.requestSubmit(); }, 450); }); if (last === 'allq') { const q = af.elements.q; q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
+})();
+
+// ---------- top bar: stays on top, slimmer once the page is scrolled ----------
+(() => {
+  const top = document.querySelector('header.top');
+  if (!top) return;
+  let on = false;
+  const set = () => { const want = window.scrollY > 40; if (want !== on) { on = want; top.classList.toggle('slim', on); document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); } };
+  window.addEventListener('scroll', set, { passive: true }); set();
+})();
+
+// ---------- 🎁 gift pop-up card (New order) ----------
+window.giftPop = (msg) => {
+  document.querySelector('.gift-modal')?.remove();
+  const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Add a gift</h2><p class="gc-msg"></p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products. Contest gifts have no limit.</p><button type="button" class="btn" data-gift-ok>OK</button></div>';
+  m.querySelector('.gc-msg').textContent = msg; document.body.append(m); m.querySelector('[data-gift-ok]').focus();
+};
+// a second gift: is it a contest gift? (contest gifts don't count in the 10% limit)
+window.giftAsk = (name, done) => {
+  document.querySelector('.gift-modal')?.remove();
+  const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🏆</div><h2>Is this a contest gift?</h2><p class="gc-msg"></p><p class="gc-rule">Contest gift: no limit. Normal gift: all normal gifts together up to 10% of the other products.</p><div class="gc-btns"><button type="button" class="btn" data-contest="1">Yes, contest gift</button><button type="button" class="btn ghost" data-contest="0">No, normal gift</button></div></div>';
+  m.querySelector('.gc-msg').textContent = name;
+  m.addEventListener('click', (e) => { const b = e.target.closest('[data-contest]'); if (!b) return; m.remove(); done(b.dataset.contest === '1'); });
+  document.body.append(m); m.querySelector('[data-contest="1"]').focus();
+};
+(() => {
+  const close = () => { const m = document.querySelector('.gift-modal'); if (!m) return; m.remove(); (document.querySelector('.qp-name') || document.getElementById('psearch-input'))?.focus({ preventScroll: true }); };
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-gift-ok]') || e.target.classList?.contains('gift-modal')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.querySelector('.gift-modal [data-gift-ok]')?.focus();
+})();
+
+// ---------- Products: agents' discount / highlight / note / stock out boxes save by themselves ----------
+(() => {
+  if (!document.querySelector('.ag-in, .ag-out')) return;
+  const save = async (el, data) => {
+    el.classList.remove('ag-ok', 'ag-bad'); el.classList.add('ag-busy');
+    try {
+      const r = await fetch(el.dataset.url, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams(data) });
+      const d = await r.json().catch(() => ({}));
+      el.classList.add(r.ok ? 'ag-ok' : 'ag-bad'); el.title = d.text || '';
+      if (!r.ok && d.text) alertBox(d.text);
+      return r.ok;
+    } catch { el.classList.add('ag-bad'); return false; } finally { el.classList.remove('ag-busy'); }
+  };
+  const alertBox = (t) => { let b = document.getElementById('ag-msg'); if (!b) { b = document.createElement('div'); b.id = 'ag-msg'; b.className = 'flash error ag-msg'; document.body.append(b); } b.textContent = t; b.hidden = false; clearTimeout(b._t); b._t = setTimeout(() => { b.hidden = true; }, 4000); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList?.contains('ag-in')) { e.preventDefault(); e.target.blur(); } });
+  document.addEventListener('change', async (e) => {
+    const el = e.target;
+    if (el.classList?.contains('ag-in')) {
+      const ok = await save(el, { [el.dataset.field]: el.value });
+      void ok; // agents see it while the one switch at the top says "Discount price"
+    }
+  });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('.ag-out'); if (!b) return;
+    const out = b.dataset.out;
+    if (await save(b, { out })) { const now = out === '1'; b.classList.toggle('on', now); b.textContent = now ? 'Stock out' : 'Available'; b.dataset.out = now ? '0' : '1'; }
+  });
 })();
 
 // ---------- number boxes: the mouse wheel scrolls the page, it never changes a price or quantity by accident ----------
@@ -902,13 +1029,15 @@ document.addEventListener('click', (e) => {
   let pcat = [];
   try { pcat = JSON.parse(document.getElementById('p-catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const pById = new Map(pcat.map((p) => [String(p.id), p]));
-  const refreshPcat = freshCatalog('p-catalog', (fresh) => {
+  const applyPcat = (fresh) => {
     if (!Array.isArray(fresh)) return false;
     const before = JSON.stringify(pcat);
     pcat.splice(0, pcat.length, ...fresh);
     pById.clear(); for (const p of pcat) pById.set(String(p.id), p);
     return JSON.stringify(pcat) !== before;
-  });
+  };
+  const refreshPcat = freshCatalog('p-catalog', applyPcat);
+  document.addEventListener('catalog:fresh', (e) => { if (e.detail.id === 'p-catalog') applyPcat(e.detail.list); });
   const escP = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const emptyP = document.getElementById('p-items-empty');
   const syncEmpty = () => { if (emptyP) emptyP.hidden = tbody.children.length > 0; };
@@ -1713,7 +1842,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   let all = []; let drawn = 0;
   const itemHtml = (p, inBill) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}${inBill.has(String(p.id)) ? ' qp-added' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
       <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
-      <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
+      <span class="qp-info"><b class="qp-nm">${p.nh || escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
         <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
       <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`;
   const more = () => {
@@ -1746,6 +1875,15 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   });
   list.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const it = e.target.closest('[data-qp]'); if (it) { e.preventDefault(); addIt(it.dataset.qp, it); } } });
   if (rowsBox) new MutationObserver(() => { const inBill = added(); list.querySelectorAll('[data-qp]').forEach((el) => el.classList.toggle('qp-added', inBill.has(el.dataset.qp))); }).observe(rowsBox, { childList: true });
+  // a product added / changed in another tab shows up here by itself (see the live catalogue watcher)
+  document.addEventListener('catalog:fresh', (e) => {
+    if (e.detail.id !== box.dataset.catalog) return;
+    const sig = (l) => JSON.stringify(l.map(({ _n, _k, ...p }) => p));
+    if (sig(e.detail.list) === sig(cat)) return;
+    const top = list.scrollTop; cat = e.detail.list.map((p) => ({ ...p })); draw();
+    while (list.scrollHeight < top + list.clientHeight && drawn < all.length) more();
+    list.scrollTop = top;
+  });
   favBtn.addEventListener('click', () => { favOnly = !favOnly; favBtn.setAttribute('aria-pressed', String(favOnly)); favBtn.classList.toggle('on', favOnly); draw(); });
   let t = null;
   const later = () => { clearTimeout(t); t = setTimeout(draw, 90); };

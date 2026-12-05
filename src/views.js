@@ -340,7 +340,7 @@ export function ordersPage({ rows, total, amount, f, page, pageSize, sources, us
     ${can(user, 'courier.cod:edit') ? '<option value="cod_received">Mark COD received</option>' : ''}
     ${can(user, 'orders.status:edit') ? '<option value="cancel">Cancel orders</option>' : ''}
   </select>
-  <button class="btn sm">Apply</button>
+  <button class="btn sm">Apply</button>${dupCount ? `<a class="dup-pop${f.cod === 'duplicate' ? ' on' : ''}" href="/orders${qs({ cod: 'duplicate' })}" title="Same phone with more than one open order — click to see them">⚠ Duplicates <b>${dupCount}</b></a>` : ''}
   ${perNav}
 </form>
 ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed yet. <a href="/orders/needed" target="_blank">🛒 Print the products-needed list</a> to see what to buy.</p>' : ''}
@@ -354,23 +354,26 @@ ${f.cod === 'short' ? '<p class="warn">These pending orders can’t be confirmed
 }
 
 // ---------------------------------------------------------------- order form
+/** 🎁 gift needed / gift too big: a pop-up card over the New order page */
+const giftPop = (msg) => `<div class="gift-modal" role="dialog" aria-modal="true" aria-labelledby="gift-pop-h"><div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2 id="gift-pop-h">Add a gift</h2><p class="gc-msg">${esc(msg)}</p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products. Contest gifts have no limit.</p><button type="button" class="btn" data-gift-ok>OK</button></div></div>`;
 export function orderFormPage({ mode, order, products, values = {}, error, settings, sources }) {
   const edit = mode === 'edit';
   const src = edit && !Object.keys(values).length ? order : values;
   const v = (k, d = '') => esc(src[k] ?? d);
   const zone = src.delivery_zone || 'inside';
-  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '', price: i.price })) : values.items || [];
+  const items = edit && !values.items ? order.items.map((i) => ({ product_id: i.product_id, qty: i.qty, lot_key: i.lot_key || '', price: i.price, gift_kind: i.gift_kind || '' })) : values.items || [];
   // For a confirmed order being edited, the stock it already holds is available to it.
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
-    id: p.id, name: p.name, sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
+    // nh: the name with sizes bold + coloured, as on the agents' list
+    id: p.id, name: p.name, nh: markSizes(p.name, esc, p.size_color), sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
     lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0, s30: p.s30 || 0, fav: p.favorite ? 1 : 0,
     // more than one batch in stock → the batch is chosen when the product is added
     batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
   const allSources = [...new Set([...settings.sources, ...sources])];
   return `<div class="row"><h1>${edit ? `Edit ${esc(order.invoice_no)}` : 'New order'}</h1>${edit ? `<a href="/orders/${order.id}">← Back</a>` : ''}</div>
-${error ? `<p class="error">${esc(error)}</p>` : ''}
+${error && error.startsWith('🎁') ? giftPop(error.replace(/^🎁\s*/, '')) : error ? `<p class="error">${esc(error)}</p>` : ''}
 ${products.length ? '' : '<p class="warn">Add products first on the <a href="/products">Products</a> page.</p>'}
 <form method="post" action="${edit ? `/orders/${order.id}/edit` : '/orders'}" class="order-form" id="order-form"
   data-items='${esc(JSON.stringify(items))}' data-inside="${settings.deliveryInside}" data-suburban="${settings.deliverySuburban}" data-outside="${settings.deliveryOutside}">
@@ -413,7 +416,7 @@ ${products.length ? '' : '<p class="warn">Add products first on the <a href="/pr
     <table class="items" id="items"><thead><tr><th>Product</th><th class="w-qty">Qty</th><th class="w-price">Price</th><th class="r w-amt">Amount</th><th class="w1"></th></tr></thead><tbody></tbody></table>
     <p class="muted items-empty" id="items-empty">No items yet — search above and press Enter to add.</p>
     <template id="item-row"><tr>
-      <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
+      <td class="it-prod"><input type="hidden" name="product_id"><input type="hidden" name="lot_key" value=""><input type="hidden" name="gift_kind" value=""><span class="it-img"></span><span><b class="it-name"></b><small class="muted it-meta"></small><small class="lot-line it-lot"></small></span></td>
       <td><input name="qty" type="number" min="1" value="1" required></td>
       <td class="it-pr"><span class="money"><input name="price" type="number" min="0" step="1" class="in-price" aria-label="Selling price (৳)"></span><small class="it-list"></small></td>
       <td class="r line">৳0</td><td><button type="button" class="link remove" aria-label="Remove item">✕</button></td>
@@ -678,7 +681,7 @@ export function printPage(orders, type, shop, layout = 'a4') {
 }
 
 // ---------------------------------------------------------------- products
-const SORT_LABELS = [['', 'Default order'], ['price_asc', 'Price: low → high'], ['price_desc', 'Price: high → low'], ['stock_asc', 'Stock: low → high'], ['stock_desc', 'Stock: high → low'], ['cost_asc', 'Cost: low → high'], ['cost_desc', 'Cost: high → low'], ['name_asc', 'Name: A → Z'], ['name_desc', 'Name: Z → A']];
+const SORT_LABELS = [['', 'Default order'], ['price_asc', 'Price: low → high'], ['price_desc', 'Price: high → low'], ['stock_asc', 'Stock: low → high'], ['stock_desc', 'Stock: high → low'], ['cost_asc', 'Cost: low → high'], ['cost_desc', 'Cost: high → low'], ['name_asc', 'Name: A → Z'], ['name_desc', 'Name: Z → A'], ['disc_asc', 'Agent discount: low → high'], ['disc_desc', 'Agent discount: high → low']];
 // clickable column header that flips asc/desc
 const sortTh = (label, key, sort, search) => {
   const cur = sort === `${key}_asc` ? 'asc' : sort === `${key}_desc` ? 'desc' : '';
@@ -699,7 +702,7 @@ export function expPick(value = '') {
 }
 
 export const PRODUCT_FILTERS = [['', 'All'], ['new', '🆕 New added'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' , sizeColor = new Map()}) {
+export function productsPage({ discountOn = false, products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' , sizeColor = new Map()}) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -719,6 +722,18 @@ export function productsPage({ products, edit, error, categories, search, sort =
   </div></details>`;
   // admin: click price / cost / stock, type, and it saves by itself
   const inlineOk = can(user, 'admin');
+  // agents' price list settings right here (saved by themselves): discount price + on, highlight, note, stock out
+  const agentCols = editable;
+  // one big ✓ for every product: agents see the discount price (where set) or the regular price
+  const discTick = `<form method="post" action="/inventory/agent/discount-all" class="disc-tick"><input type="hidden" name="on" value="${discountOn ? 0 : 1}"><button class="dt-btn${discountOn ? ' on' : ''}" aria-pressed="${discountOn ? 'true' : 'false'}" title="Tap to ${discountOn ? 'show agents the regular price' : 'show agents the discount price'}"><span class="dt-box" aria-hidden="true">${discountOn ? '✓' : ''}</span><span class="dt-txt"><b>Agents see discount price</b><small>${discountOn ? 'On — the discount price where one is set' : 'Off — agents see regular prices'}</small></span></button></form>`;
+  const agentCells = (p) => {
+    if (p.deleted_at) return '<td class="ag-cell muted">—</td><td class="ag-cell"></td><td class="ag-cell"></td><td class="ag-cell"></td>';
+    const u = `/inventory/agent/${p.id}`;
+    return `<td class="ag-cell"><div class="ag-disc"><input class="ag-in" type="number" inputmode="numeric" min="1" data-url="${u}/discount" data-field="discount_price" value="${p.discount_price || ''}" placeholder="৳" aria-label="Agent discount price for ${esc(p.name)}"></div></td>
+  <td class="ag-cell"><input class="ag-in" data-url="${u}/highlight" data-field="agent_highlight" maxlength="40" value="${esc(p.agent_highlight || '')}" placeholder="e.g. 30 ML · BIG" aria-label="Highlight for ${esc(p.name)}"></td>
+  <td class="ag-cell"><input class="ag-in" data-url="${u}/note" data-field="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Note for agents" aria-label="Agent note for ${esc(p.name)}"></td>
+  <td class="ag-cell"><button type="button" class="ag-out${p.stock_out ? ' on' : ''}" data-url="${u}/stockout" data-out="${p.stock_out ? 0 : 1}" title="Agents see this product as stock out">${p.stock_out ? 'Stock out' : 'Available'}</button></td>`;
+  };
   const ie = (p, field, html) => (inlineOk && !p.deleted_at ? `<button type="button" class="ie" data-ie="${field}" data-id="${p.id}" data-v="${p[field] ?? 0}" title="Click to change ${field}">${html}</button>` : html);
   const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${!p.active && !p.deleted_at ? 'row-inactive' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
@@ -729,6 +744,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
   ${showCost ? `<td class="r">${ie(p, 'cost', p.cost ? tk(p.cost) : '<span class="muted">—</span>')}</td><td class="r c-margin">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
   <td class="r">${ie(p, 'stock', `<span class="stock-pill ${stockCls(p)}">${p.stock}</span>`)}</td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
+  ${agentCols ? agentCells(p) : ''}
   <td class="r nowrap">${editable && !p.deleted_at && !p.checked_at ? `<form method="post" action="/products/${p.id}/checked" class="inline"><button class="chk-btn" title="Price and details checked — remove from New added">✓ Checked</button></form> ` : ''}${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
@@ -737,7 +753,7 @@ ${notesCard}
   <div class="actions">
     <details class="bc-pop"><summary class="btn ghost">▥ Print barcodes</summary><form method="get" action="/products/barcodes" target="_blank" class="pop"><label>Copies of each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn sm">Print all SKU barcodes</button></form></details>
   </div></div>
-${can(user, 'admin') ? `<div class="inv-totals" id="inv-totals"><div><span>Total inventory cost</span><b>${tk(stockCost)}</b><small>stock × cost price, all products</small></div><div><span>Total inventory price</span><b>${tk(stockPrice)}</b><small>stock × selling price, all products</small></div></div>` : ''}
+${can(user, 'admin') || agentCols ? `<div class="inv-totals" id="inv-totals">${can(user, 'admin') ? `<div><span>Total inventory cost</span><b>${tk(stockCost)}</b><small>stock × cost price, all products</small></div><div><span>Total inventory price</span><b>${tk(stockPrice)}</b><small>stock × selling price, all products</small></div>` : ''}${agentCols ? discTick : ''}</div>` : ''}
 <p class="muted hint">Stock is changed only by <a href="/purchases/new">purchases</a> (and automatically by orders and returns). Pending orders don’t take stock until confirmed; “Waiting” shows what they need.</p>
 ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 <section class="card flush ptable-card" data-live-results>
@@ -750,7 +766,7 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 </form>
 ${filter === 'new' ? `<p class="new-hint">Products added since they were last checked. Check each one’s price and details, then press <b>✓ Checked</b> and it leaves this list.${editable && counts.new ? ` <form method="post" action="/products/checked-all" class="inline"><button class="btn ghost sm" data-confirm="Mark all ${counts.new} new products as checked?">Mark all checked</button></form>` : ''}</p>` : ''}
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${agentCols ? '' + sortTh('Agent discount', 'disc', sort, search).replace('class="r sortable', 'class="ag-col sortable') + '<th class="ag-col" title="Box next to the price on the agents’ list">Highlight</th><th class="ag-col">Agent note</th><th class="ag-col">For agents</th>' : ''}<th class="r w1"></th></tr></thead><tbody>
 ${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>
@@ -860,6 +876,11 @@ export function customerPage({ c, stats, orders }) {
 // ---------------------------------------------------------------- reports
 export function reportsPage({ r, series, from, to, est = null, picker = '' }) {
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  // profit as % of the delivered orders' revenue (estimated: + the orders on the way expected to be delivered)
+  const rev = r.productRevenue - r.discounts + r.deliveryCollected;
+  const gp = rev > 0 ? Math.round((r.grossProfit / rev) * 100) : null;
+  const erev = rev + (est ? Math.round((est.openValue || 0) * (est.rate / 100)) : 0);
+  const ep = est && erev > 0 ? Math.round(((r.grossProfit + est.est) / erev) * 100) : null;
   return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
 ${picker}
 <div class="tiles">
@@ -870,8 +891,8 @@ ${picker}
   ${metric('Delivery success', pct(r.successRate), 'delivered ÷ (delivered + returned)')}
   ${metric('With courier now', r.withCourier)}
   ${metric('COD received', tk(r.codReceived))}
-  ${metric('Gross profit', tk(r.grossProfit), 'delivered orders, after product cost, discounts & courier fees')}
-  ${est ? metric('Estimated gross profit', tk(r.grossProfit + est.est), `+ ${est.open} orders on the way at ${est.rate}% delivery success`) : ''}
+  ${metric('Gross profit', tk(r.grossProfit), `${gp === null ? '' : `<b>${gp}%</b> of revenue · `}delivered orders, after product cost, discounts & courier fees`)}
+  ${est ? metric('Estimated gross profit', tk(r.grossProfit + est.est), `${ep === null ? '' : `<b>${ep}%</b> of revenue · `}+ ${est.open} orders on the way at ${est.rate}% delivery success`) : ''}
 </div>
 <section class="card"><h2>Daily sales</h2>${barChart(series)}</section>
 <div class="grid2">
@@ -888,7 +909,7 @@ ${r.staff.map((s) => `<tr><td>${esc(s.who)}</td><td class="r">${s.n}</td><td cla
 <tr><td>− Discounts</td><td class="r">${tk(r.discounts)}</td></tr>
 <tr><td>+ Delivery charged to customers</td><td class="r">${tk(r.deliveryCollected)}</td></tr>
 <tr><td>− Steadfast delivery fees</td><td class="r">${tk(r.courierCost)}</td></tr>
-<tr class="due"><td><b>Gross profit</b></td><td class="r"><b>${tk(r.grossProfit)}</b></td></tr></table>
+<tr class="due"><td><b>Gross profit</b>${gp === null ? '' : ` <small class="muted">${gp}% of revenue</small>`}</td><td class="r"><b>${tk(r.grossProfit)}</b></td></tr></table>
 <p class="muted">Set cost prices on products for accurate profit. Steadfast fees come in through the webhook.</p></section>`;
 }
 
@@ -1390,5 +1411,5 @@ export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a clas
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 export const reportTabs = (on, keep = null) => `<div class="row"><h1>Reports</h1></div>
-<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['calc', '/reports/calc', '🧮 Calculation'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
-  .map(([k, href, t]) => `<a href="${href}${keep && k !== 'business' ? qs(keep) : ''}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['calc', '/reports/calc', '🧮 Calculation'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['customer', '/reports/customer', '👤 Customer profit'], ['gifts', '/reports/gifts', '🎁 Gifts'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
+  .map(([k, href, t]) => `<a href="${href}${keep && k !== 'business' && k !== 'customer' ? qs(keep) : ''}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;

@@ -316,7 +316,9 @@ describe('agent price list (Inventory → Agent prices, gh.etechs.net/prices)', 
   test('controls live on their own Inventory tab, not on Products', async () => {
     const A = app.repo.saveProduct({ name: 'Rose Serum', sku: 'RS9', price: 1500, cost: 700, stock: 9, active: 1 });
     const prod = await admin.text('/products');
-    assert.ok(!prod.includes('so-btn') && !prod.includes('Agent link') && !prod.includes('discount_price'), 'products page unchanged');
+    assert.ok(!prod.includes('so-btn') && !prod.includes('Agent link'), 'agent link settings stay on their own tab');
+    // the agents' discount / highlight / note / stock out boxes are on Products too (save by themselves)
+    assert.match(prod, /data-field="discount_price"[^]*data-field="agent_highlight"[^]*data-field="agent_note"[^]*class="ag-out"/);
     assert.match(prod, /href="\/inventory\/agent"[^>]*>Agent prices</);
     const page = await admin.text('/inventory/agent');
     assert.match(page, /value="https:\/\/gh\.etechs\.net\/prices"/);
@@ -713,7 +715,7 @@ describe('stay on New order after create; inventory totals for admin', () => {
     await admin.post('/users', { name: 'MgrInv', username: 'mgrinv', password: 'manager-pass', role: 'manager' });
     const mgr = browser(app.base); await mgr.login('mgrinv', 'manager-pass');
     const m = await mgr.text('/products');
-    assert.ok(!m.includes('inv-totals') && !m.includes('Total inventory cost'));
+    assert.ok(!m.includes('Total inventory cost') && !m.includes('Total inventory price'), 'no totals for others (the agents’ discount ✓ may show)');
   });
 });
 

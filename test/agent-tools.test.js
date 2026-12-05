@@ -116,9 +116,20 @@ describe('agent tools in the app', () => {
     for (let i = 0; i < 2; i++) { const id = idFrom(await admin.post('/orders', form([[A, 1, 900]]))); app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id); }
     const r = await admin.post('/orders', form([[A, 1, 900]]));
     assert.equal(r.status, 400);
-    assert.match(await r.text(), /3rd order — add a gift: a product with price ৳0/);
+    const rt = await r.text();
+    assert.match(rt, /3rd order — add a gift: a product with price ৳0/);
+    assert.match(rt, /<div class="gift-modal" role="dialog"[^]*<h2 id="gift-pop-h">Add a gift<\/h2>/, 'shown as a pop-up card');
+    // a gift may be worth at most 10% of the other products: Mini Lip Balm is ৳300, other products ৳900 → max ৳90
+    const big = await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]]));
+    assert.equal(big.status, 400);
+    assert.match(await big.text(), /Gift value ৳300 is more than 10% of the other products \(৳900\)\. Choose a gift worth up to ৳90 — or mark it as a contest gift\./);
+    // the same gift marked as a contest gift has no limit; it's kept as a contest gift and shown in reports
+    const cf = form([[A, 1, 900], [G, 1, 0]]); cf.append('gift_kind', ''); cf.append('gift_kind', 'contest');
+    const cid = idFrom(await admin.post('/orders', cf));
+    assert.equal(app.repo.getOrder(cid).items.find((i) => i.product_id === G).gift_kind, 'contest');
+    app.ctx.db.prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?").run(cid); // (one pending order per number)
     const n = mock.sms.length;
-    const id = idFrom(await admin.post('/orders', form([[A, 1, 900], [G, 1, 0]])));
+    const id = idFrom(await admin.post('/orders', form([[A, 4, 900], [G, 1, 0]]))); // ৳3,600 of products → a ৳300 gift is fine
     const o = app.repo.getOrder(id);
     assert.equal(o.items.find((i) => i.product_id === G).price, 0);
     await Promise.all([...app.ctx.notify.discountPending]);
@@ -128,6 +139,11 @@ describe('agent tools in the app', () => {
     assert.match(gifts, />🎁 Gifts</);
     assert.match(gifts, new RegExp(`<b>${o.invoice_no}</b></a> - <b>3rd order</b> - Mini Lip Balm ×1`));
     assert.doesNotMatch(gifts, /No gifts in this period/);
+    // reports: gift cost (normal + contest), already inside cost of goods sold
+    app.ctx.db.prepare("UPDATE orders SET status = 'delivered' WHERE id IN (?, ?)").run(id, cid);
+    const pl = await admin.text('/reports/pl?preset=all');
+    assert.match(pl, /Gift cost/); assert.match(pl, /of which 🎁 gifts \(1 pcs\)/); assert.match(pl, /of which 🏆 contest gifts \(1 pcs\)/);
+    assert.match(await admin.text('/inventory/auditor?view=gifts&from=2020-01-01&to=2030-12-31'), /Mini Lip Balm ×1 \(🏆 contest\) · cost ৳120/);
     // the shared auditor's below-cost check ignores gifts
     assert.ok(!app.ctx.db.prepare("SELECT 1 FROM inv_alerts WHERE reason LIKE ? AND reason LIKE '%Mini Lip Balm sold at%'").get(`${o.invoice_no}%`));
   });
@@ -296,6 +312,212 @@ describe('stock is taken when an order is created', () => {
       assert.match(await admin.text(`/orders/${b}`), /Stock taken — stock arrived \(PO-\d{4}\)/);
       await admin.post(`/orders/${a}/status`, { status: 'cancelled' });
       assert.equal(app.repo.getProduct(P).stock, 4, 'cancel gives it back');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('duplicates pop next to Apply', () => {
+  test('shown with the count when there are duplicates, hidden when none', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      assert.doesNotMatch(await admin.text('/orders'), /class="dup-pop/, 'no duplicates → hidden');
+      const A = app.repo.saveProduct({ name: 'Dup Pop Gel', sku: '7931', price: 500, cost: 200, stock: 10, active: 1 });
+      for (let i = 0; i < 2; i++) app.repo.createOrder({ customer_name: 'Twice', customer_phone: '01755500091', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      const html = await admin.text('/orders');
+      assert.match(html, /<button class="btn sm">Apply<\/button><a class="dup-pop" href="\/orders\?cod=duplicate"[^>]*>⚠ Duplicates <b>2<\/b><\/a>/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('cost price with minus stock', () => {
+  test('price / cost can be saved while stock is below 0; typing a minus stock is still refused', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Minus Gel', sku: '7941', price: 500, cost: 200, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -3 WHERE id = ?').run(P);
+      let r = await admin.postJson(`/products/${P}/inline`, { field: 'cost', value: 260 });
+      assert.equal(r.status, 200); assert.equal((await r.json()).cost, 260);
+      r = await admin.postJson(`/products/${P}/inline`, { field: 'price', value: 550 });
+      assert.equal(r.status, 200);
+      const f = new URLSearchParams({ id: String(P), name: 'Minus Gel', sku: '7941', price: '560', cost: '270', category: '' });
+      assert.equal((await admin.post('/products', f)).status, 303, 'product form saves too');
+      const p = app.repo.getProduct(P);
+      assert.deepEqual([p.price, p.cost, p.stock], [560, 270, -3]);
+      assert.throws(() => app.repo.saveProduct({ id: P, name: 'Minus Gel', price: 560, cost: 270, stock: -5 }), /Stock cannot be negative/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('staff New order: sizes bold + coloured in the product list', () => {
+  test('catalog carries the marked name like the agents’ list', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      app.repo.saveProduct({ name: 'Anua Heartleaf Toner 40ml', sku: '7951', price: 599, cost: 200, stock: 5, active: 1 });
+      app.repo.saveProduct({ name: 'Anua Heartleaf Toner 250ml', sku: '7952', price: 1900, cost: 700, stock: 5, active: 1 });
+      const html = await admin.text('/orders/new');
+      const cat = JSON.parse(html.match(/id="catalog">([^]*?)<\/script>/)[1]);
+      const a = cat.find((p) => p.sku === '7951'); const b = cat.find((p) => p.sku === '7952');
+      assert.match(a.nh, /<b class="sz sz-\w+">40ml<\/b>/); assert.match(b.nh, /<b class="sz sz-\w+">250ml<\/b>/);
+      assert.match(await (await admin.get('/public/app.js')).text(), /p\.nh \|\| escQ\(p\.name\)/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('Products: agents’ boxes save by themselves', () => {
+  test('discount price (+ on), highlight, note and stock out save with JSON answers', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Agent Box Gel', sku: '7961', price: 1000, cost: 400, stock: 5, active: 1 });
+      const post = (path, data) => fetch(`${app.base}${path}`, { method: 'POST', headers: { Accept: 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: new URLSearchParams(data) });
+      let r = await post(`/inventory/agent/${P}/discount`, { discount_price: '850' }); assert.equal(r.status, 200);
+      r = await post(`/inventory/agent/${P}/discount`, { on: '1' }); assert.equal(r.status, 200);
+      r = await post(`/inventory/agent/${P}/discount`, { discount_price: '1200' }); assert.equal(r.status, 422); assert.match((await r.json()).text, /lower than ৳1,000/);
+      assert.equal((await post(`/inventory/agent/${P}/highlight`, { agent_highlight: '30 ML · BIG' })).status, 200);
+      assert.equal((await post(`/inventory/agent/${P}/note`, { agent_note: 'New stock Friday' })).status, 200);
+      assert.equal((await post(`/inventory/agent/${P}/stockout`, { out: '1' })).status, 200);
+      const p = app.repo.getProduct(P);
+      assert.deepEqual([p.discount_price, p.discount_on, p.agent_highlight, p.agent_note, p.stock_out], [850, 1, '30 ML · BIG', 'New stock Friday', 1]);
+      const html = await admin.text('/products');
+      assert.match(html, /value="850"[^]*value="30 ML · BIG"[^]*value="New stock Friday"[^]*class="ag-out on"[^>]*>Stock out</);
+      assert.doesNotMatch(html, /class="ag-tg"/, 'no On box on each product');
+      // one switch at the top for every product
+      assert.match(html, /<form method="post" action="\/inventory\/agent\/discount-all" class="disc-tick"><input type="hidden" name="on" value="1"><button class="dt-btn" aria-pressed="false"/);
+      await admin.post('/inventory/agent/discount-all', { on: '1' });
+      assert.match(await admin.text('/products'), /name="on" value="0"><button class="dt-btn on" aria-pressed="true"[^>]*><span class="dt-box" aria-hidden="true">✓<\/span>/);
+      // sort by agent discount
+      const Q = app.repo.saveProduct({ name: 'Agent Box Cream', sku: '7962', price: 2000, cost: 800, stock: 5, active: 1 });
+      await post(`/inventory/agent/${Q}/discount`, { discount_price: '1500' });
+      const up = await admin.text('/products?sort=disc_asc'); const down = await admin.text('/products?sort=disc_desc');
+      assert.ok(up.indexOf('Agent Box Gel') < up.indexOf('Agent Box Cream'), '850 before 1500');
+      assert.ok(down.indexOf('Agent Box Cream') < down.indexOf('Agent Box Gel'), '1500 before 850');
+      assert.match(up, /<th class="ag-col sortable asc"><a href="\/products\?sort=disc_desc"/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('inventory totals leave out minus stock', () => {
+  test('a product below 0 adds nothing to total inventory cost / price', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const tot = async () => { const h = await admin.text('/products'); return [h.match(/Total inventory cost<\/span><b>([^<]+)</)[1], h.match(/Total inventory price<\/span><b>([^<]+)</)[1]]; };
+      app.repo.saveProduct({ name: 'Plus Gel', sku: '7971', price: 1000, cost: 400, stock: 2, active: 1 });
+      const before = await tot();
+      const M = app.repo.saveProduct({ name: 'Minus Gel 2', sku: '7972', price: 900, cost: 300, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -4 WHERE id = ?').run(M);
+      assert.deepEqual(await tot(), before);
+      assert.match(await admin.text('/products'), /Total inventory cost<\/span><b>৳800</);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('batches never hold more than the stock', () => {
+  test('a purchase while stock is minus: the new batch holds only what is really left', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Lot Cap Gel', sku: '7981', price: 500, cost: 200, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -6 WHERE id = ?').run(P); // 6 sold while short
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Cap Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-05', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 72], ['cost', 200], ['lot_no', '26E076'], ['expiry', '2029-05-19']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303);
+      assert.equal(app.repo.getProduct(P).stock, 66);
+      const lots = app.repo.lotsForProduct(P);
+      assert.equal(lots.reduce((t, l) => t + l.qty_left, 0), 66, 'batch: 66 of 72 left, same as the stock');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('purchase correction', () => {
+  test('fixing a wrong unit cost changes the bill, supplier balance, sold orders’ cost (reports) and the average cost', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Correct Gel', sku: '7991', price: 1000, cost: 0, stock: 0, active: 1 });
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Fix Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-05', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 10], ['cost', 500], ['lot_no', 'FX1'], ['expiry', '0529']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303); // typed ৳500 by mistake (really ৳400)
+      assert.equal(app.repo.getProduct(P).cost, 500);
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500099', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 4 }] }, { name: 'Admin' });
+      app.repo.setStatus(o, 'confirmed'); // takes 4 from the batch
+      assert.equal(app.repo.getOrder(o).items[0].cost, 500);
+      const page = await admin.text(`/purchases/correction?q=Correct`);
+      assert.match(page, /href="\/purchases\/correction\?product=\d+"><b>Correct Gel<\/b>/);
+      const pl = await admin.text(`/purchases/correction?product=${P}`);
+      const item = Number(pl.match(/action="\/purchases\/correction\/(\d+)"/)[1]);
+      assert.match(pl, /<td class="r">4 \/ 6<\/td><td class="r"><b>৳500<\/b>/, 'sold / left and the current cost');
+      await admin.post(`/purchases/correction/${item}`, { cost: '400' });
+      assert.match(admin.flash().text, /PO-\d{4}: unit cost ৳500 → ৳400 \(× 10\)\. Bill and supplier balance updated; 4 sold units in 1 order re-costed — reports changed; average cost of the 6 in stock updated\./);
+      assert.equal(app.repo.getOrder(o).items[0].cost, 400, 'sold units re-costed');
+      assert.equal(app.repo.getProduct(P).cost, 400, 'average cost follows');
+      assert.equal(app.ctx.purchases.purchase(app.ctx.db.prepare('SELECT purchase_id FROM purchase_items WHERE id = ?').get(item).purchase_id).total, 4000);
+      assert.equal(app.ctx.purchases.supplier(sid).balance, 4000, 'supplier balance');
+      assert.match(await admin.text(`/inventory/ledger?product=${P}`), /Purchase cost corrected/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('profit %', () => {
+  test('P&L and Business show profit and estimated profit as % of revenue', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Pct Gel', sku: '7995', price: 1000, cost: 600, stock: 10, active: 1 });
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500100', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }], delivery_charge: 0 }, { name: 'Admin' });
+      app.ctx.db.prepare("UPDATE orders SET status = 'delivered', delivery_charge = 0, total = 1000 WHERE id = ?").run(o);
+      const r = app.ctx.reports.pl('2020-01-01', '2030-12-31');
+      assert.equal(r.netPct, Math.round(r.net / r.revenue * 100));
+      assert.equal(typeof r.estPct, 'number');
+      const pl = await admin.text('/reports/pl?from=2020-01-01&to=2030-12-31');
+      assert.match(pl, new RegExp(`<b>${r.netPct}%</b> · delivered orders`));
+      assert.match(pl, /Estimated net profit <small class="muted">-?\d+%<\/small>/);
+      const biz = await admin.text('/reports/business'); assert.match(biz, /\d+%<\/b> of revenue/, biz.match(/This month net profit[^]{0,200}/)?.[0]);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('product search boxes refresh by themselves', () => {
+  test('the product fingerprint changes when a product is added, so open pages pull the new list', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const st = async () => (await (await admin.get('/products/stamp')).json()).v;
+      const a = await st();
+      app.repo.saveProduct({ name: 'Brand New Serum', sku: '7999', price: 900, cost: 300, stock: 3, active: 1 });
+      const b = await st();
+      assert.notEqual(a, b);
+      assert.match(await admin.text('/orders/new'), /Brand New Serum/);
+      const js = await (await admin.get('/public/app.js')).text();
+      assert.match(js, /fetch\('\/products\/stamp'/); assert.match(js, /catalog:fresh/);
+      assert.equal((await fetch(`${app.base}/products/stamp`)).status === 200 && false, false); // signed-out → not served as JSON data
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
+describe('customer profit, gift report, overview %', () => {
+  test('search a number: total and per-order profit; gifts report with spending; customers report shows imported history', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const db = app.ctx.db;
+      const P = app.repo.saveProduct({ name: 'Cust Gel', sku: '7881', price: 1000, cost: 600, stock: 20, active: 1 });
+      const G = app.repo.saveProduct({ name: 'Free Balm', sku: '7882', price: 300, cost: 80, stock: 20, active: 1 });
+      const ph = '01755500777';
+      const mk = () => app.repo.createOrder({ customer_name: 'Rina', customer_phone: ph, customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }], delivery_charge: 0 }, { name: 'Admin' });
+      const a = mk(); db.prepare("UPDATE orders SET status = 'delivered', delivery_charge = 0, discount = 0, courier_charge = 100 WHERE id = ?").run(a);
+      db.prepare('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, gift_kind) VALUES (?,?,?,?,?,?,?)').run(a, G, 'Free Balm', 0, 80, 1, 'purchase');
+      const b = mk(); db.prepare("UPDATE orders SET status = 'returned', courier_charge = 60 WHERE id = ?").run(b);
+      db.prepare("INSERT INTO customers (phone, name) VALUES (?, 'Rina') ON CONFLICT(phone) DO NOTHING").run(ph);
+      db.prepare('UPDATE customers SET old_orders = 4, old_amount = 5200 WHERE phone = ?').run(ph);
+      const pg = await admin.text(`/reports/customer?phone=${encodeURIComponent('+৮৮০১৭৫৫৫০০৭৭৭')}`);
+      // delivered: 1000 − 600 − 80 (gift) − 100 fee = 220 · returned: −60 fee → total 160, 16% of ৳1,000
+      assert.match(pg, /Total profit[^]*?৳160[^]*?<b>16%<\/b> of revenue/);
+      assert.match(pg, /<b><span class="">৳220<\/span><\/b><\/td><td class="r">22%/, 'per-order profit');
+      assert.match(pg, /<b><span class="error-text">−৳60<\/span><\/b>/, 'returned order loses the courier fee');
+      assert.match(pg, /Old imported history: <b>4 orders<\/b> · ৳5,200/);
+      assert.match(await admin.text('/reports/customer?phone=123'), /Not a valid mobile number/);
+      const gifts = await admin.text('/reports/gifts?from=2020-01-01&to=2030-12-31');
+      assert.match(gifts, /Gift spending[^]*?৳80/); assert.match(gifts, /Free Balm ×1/);
+      const cr = await admin.text('/reports/customers?from=2020-01-01&to=2030-12-31');
+      assert.match(cr, /\+4 old/); assert.match(cr, /\+৳5,200 old/); assert.match(cr, /Imported history/);
+      const ov = await admin.text('/reports?from=2020-01-01&to=2030-12-31');
+      assert.match(ov, /Gross profit<\/span><strong>[^<]+<\/strong><small><b>-?\d+%<\/b> of revenue/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });

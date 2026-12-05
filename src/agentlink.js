@@ -120,33 +120,35 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 
   // -------- billing: Inventory → Agent prices --------
   const editPerm = 'inventory.products:edit';
+  // the Products page saves these boxes by itself (fetch with Accept: application/json) → answer with JSON instead of a redirect
+  const answer = (req, res, to, flash) => ((req.headers.accept || '').includes('application/json') ? ctx.json(res, flash.type === 'error' ? 422 : 200, flash) : redirect(res, to, flash));
   on('POST', '/inventory/agent/:id/stockout', async (req, res, { id }) => {
     const b = await formBody(req);
     const p = repo.getProduct(id);
-    if (!p || p.deleted_at) return redirect(res, back(req, '/inventory/agent'), { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, back(req, '/inventory/agent'), { type: 'error', text: 'Product not found' });
     const out = b.get('out') === '1';
     q('UPDATE products SET stock_out = ? WHERE id = ?').run(out ? 1 : 0, id);
     if (Boolean(p.stock_out) !== out) addNews(p.id, out, req.user?.name); // agents see it full screen
-    redirect(res, back(req, '/inventory/agent'), { type: 'ok', text: `${p.name}: ${out ? 'Stock out' : 'Available'} for agents` });
+    answer(req, res, back(req, '/inventory/agent'), { type: 'ok', text: `${p.name}: ${out ? 'Stock out' : 'Available'} for agents` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/:id/discount', async (req, res, { id }) => {
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     if (b.has('discount_price')) { // save the discount price
       const v = String(b.get('discount_price') || '').trim();
-      if (v === '') { q('UPDATE products SET discount_price = NULL, discount_on = 0 WHERE id = ?').run(id); return redirect(res, to, { type: 'ok', text: `${p.name}: discount removed` }); }
+      if (v === '') { q('UPDATE products SET discount_price = NULL, discount_on = 0 WHERE id = ?').run(id); return answer(req, res, to, { type: 'ok', text: `${p.name}: discount removed` }); }
       const n = Math.round(Number(v));
-      if (!(n > 0 && n < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: discount price must be above 0 and lower than ${tk(p.price)}` });
+      if (!(n > 0 && n < p.price)) return answer(req, res, to, { type: 'error', text: `${p.name}: discount price must be above 0 and lower than ${tk(p.price)}` });
       q('UPDATE products SET discount_price = ? WHERE id = ?').run(n, id);
-      return redirect(res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${discOn() ? ' (shown to agents)' : ' — turn Discount on at the top to show agents'}` });
+      return answer(req, res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${discOn() ? ' (shown to agents)' : ' — turn Discount on at the top to show agents'}` });
     }
     const turnOn = b.get('on') === '1'; // on / off switch
-    if (turnOn && !(p.discount_price > 0 && p.discount_price < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: enter a discount price first` });
+    if (turnOn && !(p.discount_price > 0 && p.discount_price < p.price)) return answer(req, res, to, { type: 'error', text: `${p.name}: enter a discount price first` });
     q('UPDATE products SET discount_on = ? WHERE id = ?').run(turnOn ? 1 : 0, id);
-    redirect(res, to, { type: 'ok', text: `${p.name}: discount ${turnOn ? `on (${tk(p.discount_price)})` : 'off'}` });
+    answer(req, res, to, { type: 'ok', text: `${p.name}: discount ${turnOn ? `on (${tk(p.discount_price)})` : 'off'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/discount-all', async (req, res) => {
@@ -168,11 +170,11 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     const note = String(b.get('agent_note') || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     q('UPDATE products SET agent_note = ? WHERE id = ?').run(note || null, id);
     const flagged = ctx.auditor ? ctx.auditor.agentNoteSaved(p, req.user) : [];
-    redirect(res, to, flagged.length
+    answer(req, res, to, flagged.length
       ? { type: 'warn', text: `${p.name}: note saved. 🛡 Check: ${flagged[0].reason}` }
       : { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
   }, { perm: editPerm });
@@ -182,10 +184,10 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     const hl = String(b.get('agent_highlight') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     q('UPDATE products SET agent_highlight = ? WHERE id = ?').run(hl || null, id);
-    redirect(res, to, { type: 'ok', text: `${p.name}: ${hl ? `highlight “${hl}” saved — agents see it next to the price` : 'highlight removed'}` });
+    answer(req, res, to, { type: 'ok', text: `${p.name}: ${hl ? `highlight “${hl}” saved — agents see it next to the price` : 'highlight removed'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/settings', async (req, res) => {
@@ -636,7 +638,7 @@ ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-l
         <ul class="ob-cart" id="ob-cart"></ul><p class="ob-hint" id="ob-cart-empty">Search and tap a product to add it.</p></section>
       <section class="ob-sec"><label class="ob-l" for="ob-cust">2 · Customer number, name &amp; address</label>
         <textarea id="ob-cust" rows="4" placeholder="01XXXXXXXXX&#10;Name&#10;House, road, area, district"></textarea>
-        <p class="ob-hint" id="ob-phone"></p></section>
+        <p class="ob-hint" id="ob-phone"></p><div class="ob-risk" id="ob-risk" aria-live="polite"></div></section>
       <section class="ob-sec"><span class="ob-l">3 · Delivery charge</span>
         <div class="ob-zones" id="ob-zones">${[['inside', 'Inside Dhaka', del.inside], ['suburban', 'Sub-urban', del.suburban], ['outside', 'Outside Dhaka', del.outside]].filter(([, , v]) => v != null).map(([k, l, v]) => `<button type="button" data-z="${k}" data-v="${Number(v) || 0}">${l}<b>${tk(v)}</b></button>`).join('')}</div>
         <label class="ob-dc">Delivery ৳ <input type="number" id="ob-dc" inputmode="numeric" min="0" step="1"></label></section>
@@ -722,6 +724,9 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-res,.ob-cart{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .ob-res li button{width:100%;display:grid;grid-template-columns:36px 1fr auto;gap:10px;align-items:center;text-align:left;border:1px solid #e6e3da;background:#fbfaf7;border-radius:10px;padding:8px;font:inherit;cursor:pointer;color:inherit}
 .ob-res li button:disabled{opacity:.55;cursor:not-allowed}.ob-res img,.ob-res .ph{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-size:.7rem;font-weight:700;color:#7c857f}
+.ob-risk{font-size:.78rem;line-height:1.45;margin-top:4px;padding:6px 9px;border-radius:8px;background:#f4f6f5;color:#46524b}.ob-risk:empty{display:none}.ob-risk b{font-weight:700}
+.ob-risk.low{background:#e8f5ec}.ob-risk.medium{background:#fff4d6}.ob-risk.high{background:#fdecea}.ob-risk .lv{font-weight:800}.ob-risk.low .lv{color:#1f6b3d}.ob-risk.medium .lv{color:#8a5a00}.ob-risk.high .lv{color:#c62828}.ob-risk .x{color:#c62828}.ob-risk .ok{color:#1f6b3d}
+.ob-res li button.sel{border:1px solid #b9dfc5;background:#eefaf1}.ob-res .in{color:#2f7d4f;font-weight:700;font-size:.76rem;white-space:nowrap;background:#d9f2e1;border-radius:999px;padding:2px 9px}
 .ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .ag-hl,.ob-cart .ag-hl{margin:2px 0 0;font-size:.72rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
 .ob-cart li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;border-bottom:1px dashed #e6e3da;padding:8px 0}
 .ob-cart .nm{font-weight:600;line-height:1.25}.ob-cart .nm small{display:block;color:#7c857f;font-weight:400}.ob-pr{display:flex;align-items:center;gap:4px;margin-top:4px;font-weight:600;font-size:.82rem;color:#5d6862}.ob-pr input{width:84px;padding:6px 8px;border:1.5px solid #ddd9cf;border-radius:8px;font:700 15px Inter,system-ui,sans-serif}.ob-pr input:focus{outline:none;border-color:#2f7d4f}

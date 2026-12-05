@@ -325,7 +325,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); const all = repo.listProducts(); const sc = sizeColors(all); return all.map((p) => ({ ...p, size_color: sc.get(p.id), list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   // New order: paste the message an agent copied (🧾 Create order) → order details to fill in
   on('POST', '/orders/agent-message', async (req, res) => {
@@ -352,8 +352,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const qtys = b.getAll('qty');
     const keys = b.getAll('lot_key');
     const prices = b.getAll('price'); // selling price per line — staff can change it
+    const gk = b.getAll('gift_kind'); // ৳0 lines: 'contest' = contest gift (no 10% limit), else a normal (purchase) gift
     const values = Object.fromEntries(b);
-    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '', price: prices.length === pids.length ? prices[i] : undefined }));
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '', price: prices.length === pids.length ? prices[i] : undefined, gift_kind: gk.length === pids.length && gk[i] === 'contest' ? 'contest' : '' }));
     values.prices_from_form = prices.length === pids.length;
     values.allow_blocked = b.get('allow_blocked') === '1';
     return values;
@@ -367,14 +368,30 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const open = repo.pendingOrderFor(phone);
     if (open) throw new UserError(`${phone} already has a pending order (${open.invoice_no}). Add the products to that order instead of creating another one.`);
     const seq = repo.customerSeq(phone);
-    const gift = values.items.some((i) => Number(i.product_id) && i.price !== undefined && String(i.price).trim() !== '' && Number(i.price) === 0);
-    if (SEQ_BIG.includes(seq) && !gift) throw new UserError(`This is ${phone}'s ${ordinal(seq)} order — add a gift: a product with price ৳0.`);
+    const gift = values.items.some(isGift);
+    if (SEQ_BIG.includes(seq) && !gift) throw new UserError(`🎁 This is ${phone}'s ${ordinal(seq)} order — add a gift: a product with price ৳0.`);
+  };
+  // 🎁 a gift (price ৳0) may be worth at most 10% of the other products in the order (gift at its regular price)
+  const isGift = (i) => Number(i.product_id) > 0 && i.price !== undefined && i.price !== null && String(i.price).trim() !== '' && Number(i.price) === 0;
+  const giftRule = (items) => {
+    const gifts = items.filter((i) => isGift(i) && i.gift_kind !== 'contest'); // contest gifts have no limit
+    if (!gifts.length) return;
+    const qty = (i) => Math.max(1, Math.round(Number(i.qty) || 1));
+    const giftValue = gifts.reduce((t, i) => t + (repo.getProduct(Number(i.product_id))?.price || 0) * qty(i), 0);
+    const others = items.filter((i) => Number(i.product_id) > 0 && !isGift(i)).reduce((t, i) => {
+      const p = repo.getProduct(Number(i.product_id));
+      const price = i.price !== undefined && i.price !== null && String(i.price).trim() !== '' ? Number(i.price) || 0 : (p ? repo.listPrice(p) : 0);
+      return t + price * qty(i);
+    }, 0);
+    const max = Math.floor(others * 0.1);
+    if (giftValue > max) throw new UserError(`🎁 Gift value ${V.tk(giftValue)} is more than 10% of the other products (${V.tk(others)}). Choose a gift worth up to ${V.tk(max)} — or mark it as a contest gift.`);
   };
 
   on('POST', '/orders', async (req, res) => {
     const values = orderInput(await formBody(req));
     try {
       newOrderRules(values);
+      giftRule(values.items);
       const id = repo.createOrder(values, req.user);
       const o = repo.getOrder(id);
       autoSmsOnCreate(id, req.user, req);
@@ -492,6 +509,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   on('POST', '/orders/:id/edit', async (req, res, { id }) => {
     const values = orderInput(await formBody(req));
     try {
+      giftRule(values.items);
       repo.updateOrder(id, values, req.user);
       runHooks('orderEdited', id, req.user);
       const up = repo.getOrder(id).consignment_id;
@@ -756,19 +774,26 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     counts.deleted = deleted.length;
     const pages = Math.max(1, Math.ceil(list.length / per));
     const pg = Math.min(pages, Math.max(1, Number(sp.get('page')) || 1));
-    return V.productsPage({ sizeColor: sizeColors(everything), products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
+    return V.productsPage({ discountOn: repo.getSettings().agent_discount_on === '1', sizeColor: sizeColors(everything), products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
       // whole inventory (not just the search): stock × cost price and stock × selling price
-      stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
-      stockPrice: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
+      // minus stock (orders taken while short) is left out: only products with stock above 0 count
+      stockCost: everything.filter((p) => p.stock > 0).reduce((s, p) => s + p.stock * (p.cost || 0), 0),
+      stockPrice: everything.filter((p) => p.stock > 0).reduce((s, p) => s + p.stock * (p.price || 0), 0),
       notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : '') + (ctx.auditorBanner ? ctx.auditorBanner(req.user) : ''),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
+  // tiny fingerprint of the product list: product search boxes refresh by themselves when it changes
+  on('GET', '/products/stamp', (req, res) => {
+    const r = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(id),0) AS m, COALESCE(SUM(stock),0) AS s, COALESCE(SUM(price),0) AS p, COALESCE(SUM(cost),0) AS c, COALESCE(SUM(active),0) AS a, COALESCE(SUM(favorite),0) AS f, COALESCE(SUM(LENGTH(name) + LENGTH(COALESCE(sku,'')) + LENGTH(COALESCE(image_url,''))),0) AS t, COALESCE(SUM(COALESCE(discount_price,0)),0) AS d FROM products WHERE deleted_at IS NULL").get();
+    json(res, 200, { v: Object.values(r).join(':') });
+  }); // any signed-in user (it's only a fingerprint)
+
   on('GET', '/products', (req, res) => {
     const sp = req.url_.searchParams;
     const editId = Number(sp.get('edit'));
     const edit = editId ? repo.getProduct(editId) : null;
-    page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products' });
+    page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products', wide: true });
   }, { perm: 'inventory.products:view' });
 
   // Admin: correct a batch's lot no. / expiry (stock unchanged; logged in the stock ledger)
