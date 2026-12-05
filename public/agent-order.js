@@ -1,22 +1,27 @@
 // 🧾 Agent price list → order message builder (mobile first). "Copy message" saves the order for the shop
 // (totals per agent, advance to verify); the order in progress is kept on this device so the refresh doesn't lose it.
 (() => {
-  const data = (() => { try { return JSON.parse(document.getElementById('ob-data').textContent); } catch { return null; } })();
+  const data = (() => { try { return JSON.parse(document.getElementById('ob-data').textContent); } catch (_e) { return null; } })();
   if (!data) return;
   const $ = (id) => document.getElementById(id);
   const box = $('ob'); const q = $('ob-q'); const res = $('ob-res'); const cartEl = $('ob-cart'); const cust = $('ob-cust');
   const dcIn = $('ob-dc'); const msg = $('ob-msg'); const totalEl = $('ob-total'); const fabN = $('ob-fab-n');
   const byId = new Map(data.cat.map((p) => [p.id, p]));
   const tk = (n) => `৳${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
-  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const norm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ঀ-৿]+/g, ' ').trim();
   const KEY = 'ob-cart-v1';
   const newKey = () => `ob${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  let st = { items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0, adv: 0, advNo: '', key: newKey() };
-  try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { /* fresh */ }
-  st.items = (st.items || []).filter((i) => byId.has(i.id) && i.qty > 0);
+  let st = { items: [], cust: '', zone: 'inside', dc: (data.del.inside == null ? 0 : data.del.inside), adv: 0, advNo: '', key: newKey() };
+  try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch (_e) { /* fresh */ }
+  // an order saved on this device that doesn't fit any more (old version, broken data) must never block Create order
+  if (!Array.isArray(st.items)) st.items = [];
+  st.items = st.items.filter((i) => i && byId.has(i.id) && Number(i.qty) > 0).map((i) => ({ ...i, qty: Math.round(Number(i.qty)) }));
+  if (typeof st.cust !== 'string') st.cust = '';
+  if (typeof st.advNo !== 'string') st.advNo = '';
+  if (!Number.isFinite(Number(st.dc))) st.dc = data.del.inside == null ? 0 : data.del.inside;
   if (!st.key) st.key = newKey();
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* private mode */ } };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (_e) { /* private mode */ } };
   window.obBusy = () => !box.hidden || st.items.length > 0; // the price list doesn't reload while an order is open
 
   const phoneOf = (t) => { const m = String(t).replace(/[\s-]/g, '').match(/(?:\+?88)?(01[3-9]\d{8})/); return m ? m[1] : ''; };
@@ -86,7 +91,7 @@
       const r = await fetch('/prices/risk', { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ phone: ph }) });
       const d = await r.json(); if (r.ok) riskCache.set(ph, d);
       if (riskNow === ph) showRisk(r.ok ? d : { valid: false, error: d.error || 'try again' });
-    } catch { if (riskNow === ph) showRisk({ valid: false, error: 'couldn’t check' }); }
+    } catch (_e) { if (riskNow === ph) showRisk({ valid: false, error: 'couldn’t check' }); }
   }
   function search() {
     const qs = norm(q.value); const words = qs.split(' ').filter(Boolean);
@@ -99,7 +104,11 @@
   const add = (id) => { const it = st.items.find((i) => i.id === id); if (it) it.qty += 1; else st.items.push({ id, qty: 1 }); renderCart(); search(); };
 
   // events
-  const open = () => { box.hidden = false; document.body.classList.add('ob-open'); renderCart(); setTimeout(() => (st.items.length ? cust : q).focus({ preventScroll: true }), 50); };
+  const open = () => {
+    box.hidden = false; document.body.classList.add('ob-open');
+    try { renderCart(); } catch (_e) { st = { items: [], cust: '', zone: 'inside', dc: data.del.inside == null ? 0 : data.del.inside, adv: 0, advNo: '', key: newKey() }; save(); renderCart(); } // broken saved order → start fresh
+    setTimeout(() => { try { (st.items.length ? cust : q).focus({ preventScroll: true }); } catch (_e) { (st.items.length ? cust : q).focus(); } }, 50);
+  };
   const close = () => { box.hidden = true; document.body.classList.remove('ob-open'); };
   $('ob-open').addEventListener('click', open); $('ob-close').addEventListener('click', close);
   box.addEventListener('click', (e) => { if (e.target === box) close(); });
@@ -137,17 +146,17 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { say(d.error || 'Couldn’t save the order.', 'bad'); return !d.error; }
       say(`✓ Saved for the shop as order #${d.id}${d.verified ? ' · advance already verified' : ''}`, 'ok');
-    } catch { say('Offline — the message is copied, but the order isn’t saved yet. Copy again when online.', 'bad'); }
+    } catch (_e) { say('Offline — the message is copied, but the order isn’t saved yet. Copy again when online.', 'bad'); }
     return true;
   }
   $('ob-copy').addEventListener('click', async () => {
     const text = message(); if (!text) { q.focus(); return; }
     const btn = $('ob-copy');
     if (!(await saveOrder())) return;
-    try { await navigator.clipboard.writeText(text); } catch { msg.removeAttribute('readonly'); msg.select(); document.execCommand('copy'); msg.setAttribute('readonly', ''); }
+    try { await navigator.clipboard.writeText(text); } catch (_e) { msg.removeAttribute('readonly'); msg.select(); document.execCommand('copy'); msg.setAttribute('readonly', ''); }
     btn.classList.add('done'); btn.textContent = '✓ Copied — paste it in Meta Business Suite';
     setTimeout(() => { btn.classList.remove('done'); btn.textContent = '📋 Copy message'; }, 2500);
   });
-  $('ob-clear').addEventListener('click', () => { if (st.items.length && !confirm('Clear this order?')) return; st = { ...st, items: [], cust: '', zone: 'inside', dc: data.del.inside ?? 0, adv: 0, advNo: '', key: newKey() }; cust.value = ''; advIn.value = ''; advNoIn.value = ''; say('Copying saves the order for the shop. Paste the message in Meta Business Suite and send it to the customer to check.'); q.value = ''; search(); renderCart(); q.focus(); });
-  renderCart();
+  $('ob-clear').addEventListener('click', () => { if (st.items.length && !confirm('Clear this order?')) return; st = { ...st, items: [], cust: '', zone: 'inside', dc: (data.del.inside == null ? 0 : data.del.inside), adv: 0, advNo: '', key: newKey() }; cust.value = ''; advIn.value = ''; advNoIn.value = ''; say('Copying saves the order for the shop. Paste the message in Meta Business Suite and send it to the customer to check.'); q.value = ''; search(); renderCart(); q.focus(); });
+  try { renderCart(); } catch (_e) { st.items = []; save(); }
 })();
