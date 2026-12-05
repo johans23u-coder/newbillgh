@@ -1199,6 +1199,7 @@ export function packingPage({ requirePacking }) {
   <p class="scan-msg" id="keep-msg" hidden></p>
   <div class="keep-sum" id="keep-sum"></div>
   <ul class="keep-list" id="keep-list"></ul>
+  <div class="keep-need" id="keep-need" hidden></div>
   <div class="actions"><button type="button" class="btn big" id="keep-go" disabled>📦 Send others to Packed</button><button type="button" class="btn ghost" id="keep-clear">Clear list</button></div>
 </section>
 <section class="card quick-pack" id="quick-pack" hidden>

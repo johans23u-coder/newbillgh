@@ -681,6 +681,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   }, { perm: 'orders.packing:view' });
   on('POST', '/packing/pack-others', async (req, res) => {
     let body; try { body = JSON.parse(await rawBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    const except = new Set((Array.isArray(body.except) ? body.except : []).map(Number));
+    const short = repo.packablePending().filter((o) => !except.has(o.id) && o.short.length);
+    if (short.length) return json(res, 422, { error: `${short.length} order${short.length === 1 ? '' : 's'} need products that are out of stock (${short.slice(0, 3).map((o) => o.invoice_no).join(', ')}${short.length > 3 ? '…' : ''}) — add the stock or scan them as not packed first` });
     const r = repo.packOthers(Array.isArray(body.except) ? body.except : [], req.user, (id) => {
       const open = ctx.orderTasks ? ctx.orderTasks(id) : [];
       return open.length ? `open task — ${open[0].text}` : null;

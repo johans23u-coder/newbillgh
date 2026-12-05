@@ -625,3 +625,28 @@ describe('purchase correction: average cost can not stack up', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('packing: needed products before Send others to Packed', () => {
+  test('out-of-stock orders are listed with the product; Send is refused until they are fixed or scanned as not packed', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const A = app.repo.saveProduct({ name: 'Pack Have Gel', sku: '7841', price: 500, cost: 200, stock: 5, active: 1 });
+      const Z = app.repo.saveProduct({ name: 'Pack Zero Shampoo', sku: '7842', price: 600, cost: 300, stock: 0, active: 1 });
+      const base = { customer_name: 'P', customer_address: 'House 1, Road 2, Mirpur, Dhaka' };
+      const ok = app.repo.createOrder({ ...base, customer_phone: '01755500841', items: [{ product_id: A, qty: 1 }] }, { name: 'Admin' });
+      const sh = app.repo.createOrder({ ...base, customer_phone: '01755500842', items: [{ product_id: Z, qty: 1 }] }, { name: 'Admin' });
+      const pend = (await (await admin.get('/packing/pending')).json()).orders;
+      assert.deepEqual(pend.find((o) => o.id === sh).short, [{ name: 'Pack Zero Shampoo', have: 0, need: 1 }]);
+      assert.deepEqual(pend.find((o) => o.id === ok).short, []);
+      let r = await admin.postJson('/packing/pack-others', { except: [] });
+      assert.equal(r.status, 422); assert.match((await r.json()).error, /1 order need products that are out of stock \(GH\d+\)/);
+      assert.equal(app.repo.getOrder(ok).packed_at, null, 'nothing packed');
+      r = await admin.postJson('/packing/pack-others', { except: [sh] }); // the out-of-stock parcel scanned as NOT packed
+      assert.equal(r.status, 200); assert.equal((await r.json()).packed, 1);
+      assert.ok(app.repo.getOrder(ok).packed_at);
+      const js = await (await admin.get('/public/app.js')).text();
+      assert.match(js, /Needed products — out of stock in the system/); assert.match(js, /go\.disabled = others <= 0 \|\| need\.size > 0/);
+      assert.doesNotMatch(js, /form\.elements\.customer_name\.value = d\.name/, 'New order: name is not filled in from the customer history');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

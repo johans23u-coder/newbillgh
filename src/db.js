@@ -1496,7 +1496,7 @@ export function createRepo(db, opts) {
     },
     /** Pending tab orders that can still be packed (not packed yet; pre book orders not due yet are left out). */
     packablePending() {
-      return repo.listOrders({ status: 'pending', limit: 5000 }).rows.filter((o) => !o.packed_at).map((o) => ({ id: o.id, invoice_no: o.invoice_no, customer_name: o.customer_name, consignment_id: o.consignment_id }));
+      return repo.listOrders({ status: 'pending', limit: 5000 }).rows.filter((o) => !o.packed_at).map((o) => ({ id: o.id, invoice_no: o.invoice_no, customer_name: o.customer_name, consignment_id: o.consignment_id, short: shortages(o.id) }));
     },
     /** "Send others to Packed": every pending order except the scanned ones goes to Packed (products not scanned). */
     packOthers(exceptIds = [], user = null, skip = () => null) {
