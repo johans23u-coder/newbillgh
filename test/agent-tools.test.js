@@ -341,7 +341,12 @@ describe('Products: agents’ boxes save by themselves', () => {
       const p = app.repo.getProduct(P);
       assert.deepEqual([p.discount_price, p.discount_on, p.agent_highlight, p.agent_note, p.stock_out], [850, 1, '30 ML · BIG', 'New stock Friday', 1]);
       const html = await admin.text('/products');
-      assert.match(html, /value="850"[^]*class="ag-tg"[^>]*checked[^]*value="30 ML · BIG"[^]*value="New stock Friday"[^]*class="ag-out on"[^>]*>Stock out</);
+      assert.match(html, /value="850"[^]*value="30 ML · BIG"[^]*value="New stock Friday"[^]*class="ag-out on"[^>]*>Stock out</);
+      assert.doesNotMatch(html, /class="ag-tg"/, 'no On box on each product');
+      // one switch at the top for every product
+      assert.match(html, /<form method="post" action="\/inventory\/agent\/discount-all" class="inline disc-master"[^>]*><input type="hidden" name="on" value="1">/);
+      await admin.post('/inventory/agent/discount-all', { on: '1' });
+      assert.match(await admin.text('/products'), /name="on" value="0"><span>Agents see<\/span><button class="dm-switch on" aria-pressed="true"><span class="act">Discount price/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });

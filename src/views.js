@@ -702,7 +702,7 @@ export function expPick(value = '') {
 }
 
 export const PRODUCT_FILTERS = [['', 'All'], ['new', '🆕 New added'], ['active', 'Active'], ['inactive', 'Inactive'], ['low', 'Low stock'], ['out', 'Out of stock'], ['deleted', 'Deleted']];
-export function productsPage({ products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' , sizeColor = new Map()}) {
+export function productsPage({ discountOn = false, products, edit, error, categories, search, sort = '', user, lowStock, filter = '', per = 20, page = 1, total = products.length, counts = {}, stockValue = 0, stockCost = 0, stockPrice = 0, openForm = false, lots = [], notesCard = '' , sizeColor = new Map()}) {
   const e = edit || {};
   const editable = can(user, 'inventory.products:edit');
   const showCost = can(user, 'products');
@@ -727,7 +727,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
   const agentCells = (p) => {
     if (p.deleted_at) return '<td class="ag-cell muted">—</td><td class="ag-cell"></td><td class="ag-cell"></td><td class="ag-cell"></td>';
     const u = `/inventory/agent/${p.id}`;
-    return `<td class="ag-cell"><div class="ag-disc"><input class="ag-in" type="number" inputmode="numeric" min="1" data-url="${u}/discount" data-field="discount_price" value="${p.discount_price || ''}" placeholder="৳" aria-label="Agent discount price for ${esc(p.name)}"><label class="ag-on" title="Show this discount to agents"><input type="checkbox" class="ag-tg" data-url="${u}/discount" ${p.discount_on ? 'checked' : ''}> On</label></div></td>
+    return `<td class="ag-cell"><div class="ag-disc"><input class="ag-in" type="number" inputmode="numeric" min="1" data-url="${u}/discount" data-field="discount_price" value="${p.discount_price || ''}" placeholder="৳" aria-label="Agent discount price for ${esc(p.name)}"></div></td>
   <td class="ag-cell"><input class="ag-in" data-url="${u}/highlight" data-field="agent_highlight" maxlength="40" value="${esc(p.agent_highlight || '')}" placeholder="e.g. 30 ML · BIG" aria-label="Highlight for ${esc(p.name)}"></td>
   <td class="ag-cell"><input class="ag-in" data-url="${u}/note" data-field="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Note for agents" aria-label="Agent note for ${esc(p.name)}"></td>
   <td class="ag-cell"><button type="button" class="ag-out${p.stock_out ? ' on' : ''}" data-url="${u}/stockout" data-out="${p.stock_out ? 0 : 1}" title="Agents see this product as stock out">${p.stock_out ? 'Stock out' : 'Available'}</button></td>`;
@@ -749,6 +749,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
 ${notesCard}
 <div class="row phead"><h2>Products <small class="muted">${counts.all ?? total}${can(user, 'admin') ? '' : ` · stock value ${tk(stockValue)}`}</small></h2>
   <div class="actions">
+    ${agentCols ? `<form method="post" action="/inventory/agent/discount-all" class="inline disc-master" title="One switch for every product: agents see the discount price (where one is set) or the regular price"><input type="hidden" name="on" value="${discountOn ? 0 : 1}"><span>Agents see</span><button class="dm-switch ${discountOn ? 'on' : ''}" aria-pressed="${discountOn ? 'true' : 'false'}"><span class="${discountOn ? 'act' : ''}">Discount price</span><span class="${discountOn ? '' : 'act'}">Regular price</span></button></form>` : ''}
     <details class="bc-pop"><summary class="btn ghost">▥ Print barcodes</summary><form method="get" action="/products/barcodes" target="_blank" class="pop"><label>Copies of each <input type="number" name="copies" value="1" min="1" max="200"></label><button class="btn sm">Print all SKU barcodes</button></form></details>
   </div></div>
 ${can(user, 'admin') ? `<div class="inv-totals" id="inv-totals"><div><span>Total inventory cost</span><b>${tk(stockCost)}</b><small>stock × cost price, all products</small></div><div><span>Total inventory price</span><b>${tk(stockPrice)}</b><small>stock × selling price, all products</small></div></div>` : ''}
@@ -764,7 +765,7 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 </form>
 ${filter === 'new' ? `<p class="new-hint">Products added since they were last checked. Check each one’s price and details, then press <b>✓ Checked</b> and it leaves this list.${editable && counts.new ? ` <form method="post" action="/products/checked-all" class="inline"><button class="btn ghost sm" data-confirm="Mark all ${counts.new} new products as checked?">Mark all checked</button></form>` : ''}</p>` : ''}
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${agentCols ? '<th class="ag-col" title="Discount price agents see (tick On to show it)">Agent discount</th><th class="ag-col" title="Box next to the price on the agents’ list">Highlight</th><th class="ag-col">Agent note</th><th class="ag-col">For agents</th>' : ''}<th class="r w1"></th></tr></thead><tbody>
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${agentCols ? '<th class="ag-col" title="Discount price agents see while “Agents see: Discount price” is on (top)">Agent discount</th><th class="ag-col" title="Box next to the price on the agents’ list">Highlight</th><th class="ag-col">Agent note</th><th class="ag-col">For agents</th>' : ''}<th class="r w1"></th></tr></thead><tbody>
 ${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>
