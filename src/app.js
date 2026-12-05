@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createRepo, UserError, normalizePhone, daysAgo, STATUSES, ordinal } from './db.js';
+import { createRepo, UserError, normalizePhone, daysAgo, STATUSES, ordinal, shortageText } from './db.js';
 import { parseAgentMessage } from './agentmsg.js';
 import { can, verifyPassword, safeEqual, newToken } from './auth.js';
 import { steadfastClient, sendOrder, refreshOrder, applyCourierStatus, pollAll } from './steadfast.js';
@@ -512,8 +512,10 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       giftRule(values.items);
       repo.updateOrder(id, values, req.user);
       runHooks('orderEdited', id, req.user);
-      const up = repo.getOrder(id).consignment_id;
-      redirect(res, `/orders/${id}`, { type: 'ok', text: up ? 'Order updated — it’s already uploaded to Steadfast, so change the parcel there too if needed' : 'Order updated' });
+      const after = repo.getOrder(id); const up = after.consignment_id;
+      const short = after.status === 'pending' && !after.stock_held ? repo.stockShortages(id) : [];
+      const waits = short.length ? ` — ${shortageText(short)}, so it’s Pending and waits for stock (takes it when the purchase arrives)` : '';
+      redirect(res, `/orders/${id}`, { type: waits ? 'warn' : 'ok', text: `${up ? 'Order updated — it’s already uploaded to Steadfast, so change the parcel there too if needed' : 'Order updated'}${waits}` });
     } catch (e) {
       if (!(e instanceof UserError)) throw e;
       const o = repo.getOrder(id);

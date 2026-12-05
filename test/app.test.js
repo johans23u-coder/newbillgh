@@ -330,15 +330,13 @@ describe('main app', () => {
     assert.equal(o.customer_name, 'Karim Uddin');
     assert.equal(o.total, 650 + 400 + 120);
     assert.equal(app.repo.getProduct(gb.id).stock, stockBefore + 1);
-    const bad = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'K', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[hp.id, 999]]));
-    assert.equal(bad.status, 400, 'confirmed order cannot be edited beyond stock');
-    assert.match(await bad.text(), /not enough stock for Herb Pack/);
-    assert.equal(app.repo.getOrder(id).total, 1170, 'failed edit changes nothing');
     const s = app.repo.getProduct(hp.id).stock;
-    await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
-    assert.equal(app.repo.getProduct(hp.id).stock, s + 2);
-    app.repo.setStatus(id, 'confirmed');
-    assert.equal(app.repo.getProduct(hp.id).stock, s, 'reopening takes stock again');
+    const s2 = await admin.post(`/orders/${id}/edit`, orderForm({ customer_name: 'K', customer_phone: '01812345678', customer_address: 'Agrabad, Chattogram' }, [[hp.id, 999]]));
+    assert.equal(s2.status, 303, 'a confirmed order can be edited beyond stock: it goes back to Pending and waits');
+    o = app.repo.getOrder(id);
+    assert.deepEqual([o.status, o.stock_held], ['pending', 0]);
+    assert.equal(app.repo.getProduct(hp.id).stock, s + 2, 'old items back, nothing taken');
+    assert.equal(app.repo.getProduct(gb.id).stock, stockBefore + 2);
   });
 
   test('customer import (Name, number, order count, total amount) and order history on New order', async () => {
