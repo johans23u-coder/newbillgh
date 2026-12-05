@@ -524,3 +524,26 @@ describe('customer profit, gift report, overview %', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('edit a bill without stock', () => {
+  test('a pending or confirmed order can be edited past the stock: it stays / goes back to Pending and waits', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Edit Short Gel', sku: '7871', price: 500, cost: 200, stock: 2, active: 1 });
+      const base = { customer_name: 'Edit', customer_address: 'House 1, Road 2, Mirpur, Dhaka' };
+      const o = app.repo.createOrder({ ...base, customer_phone: '01755500871', items: [{ product_id: P, qty: 1 }] }, { name: 'Admin' });
+      app.repo.setStatus(o, 'confirmed');
+      const f = new URLSearchParams([['customer_name', 'Edit'], ['customer_phone', '01755500871'], ['customer_address', base.customer_address], ['product_id', String(P)], ['qty', '5']]);
+      assert.equal((await admin.post(`/orders/${o}/edit`, f)).status, 303);
+      assert.match(admin.flash().text, /Order updated — not enough stock for Edit Short Gel \(have 2, need 5\), so it’s Pending and waits for stock/);
+      const g = app.repo.getOrder(o);
+      assert.deepEqual([g.status, g.stock_held, g.items[0].qty], ['pending', 0, 5]);
+      assert.equal(app.repo.getProduct(P).stock, 2, 'old item went back, nothing taken');
+      assert.match(await admin.text(`/orders/${o}`), /confirmed → pending — not enough stock/);
+      // pending order edited past the stock: saved, waits
+      const p2 = app.repo.createOrder({ ...base, customer_phone: '01755500872', items: [{ product_id: P, qty: 1 }] }, { name: 'Admin' });
+      app.repo.updateOrder(p2, { ...base, customer_phone: '01755500872', items: [{ product_id: P, qty: 9 }] });
+      assert.equal(app.repo.getOrder(p2).items[0].qty, 9);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

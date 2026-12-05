@@ -992,16 +992,28 @@ export function createRepo(db, opts) {
         // a packed pending order holds stock: give it back for the edit, take it again below if it stays packed
         const packedHeld = o.status === 'pending' && Boolean(o.stock_held);
         if (packedHeld) { restock(id, +1, 'Order edited (packed items back)', user); q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id); }
-        const held = Boolean(o.stock_held) && !packedHeld;
+        let held = Boolean(o.stock_held) && !packedHeld;
         const credit = new Map();
         if (held) {
           for (const it of q('SELECT * FROM order_items WHERE order_id = ?').all(id)) {
             if (it.product_id) credit.set(it.product_id, (credit.get(it.product_id) || 0) + it.qty);
           }
         }
-        const { lines, subtotal } = resolveItems(d.items, { check: held, credit, prices: Boolean(d.prices_from_form) });
+        // not enough stock for the edited products: the bill is still saved — the order goes back to Pending and waits for stock
+        let backToPending = null;
+        let r;
+        try { r = resolveItems(d.items, { check: held, credit, prices: Boolean(d.prices_from_form) }); } catch (e) {
+          if (!held || !/^not enough stock/.test(e.message)) throw e;
+          r = resolveItems(d.items, { check: false, prices: Boolean(d.prices_from_form) }); backToPending = e.message;
+        }
+        const { lines, subtotal } = r;
         const m = money(d, subtotal);
         if (held) restock(id, +1, 'Order edited (old items back)', user);
+        if (backToPending) {
+          held = false;
+          q("UPDATE orders SET status = 'pending', stock_held = 0 WHERE id = ?").run(id);
+          addEvent(id, 'status', `${o.status} → pending — ${backToPending}; waits for stock`, user?.name);
+        }
         const itemSig = () => q('SELECT product_id, qty FROM order_items WHERE order_id = ? ORDER BY product_id, qty').all(id).map((r) => `${r.product_id}x${r.qty}`).join(',');
         const before = itemSig();
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
@@ -1026,7 +1038,7 @@ export function createRepo(db, opts) {
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
           addEvent(id, 'packing', `Packing reset — products changed, scan it again${packedHeld ? ' (stock given back)' : ''}`, user?.name);
         } else if (packedHeld && o.packed_at) takeOnPack(id, user); // still packed → stock out again
-        if (o.status === 'pending') takeIfAvailable(id, user, 'Order edited'); // a pending order holds its stock again (or waits if short)
+        if (o.status === 'pending' || backToPending) takeIfAvailable(id, user, 'Order edited'); // a pending order holds its stock again (or waits if short)
         return id;
       });
     },
