@@ -344,9 +344,16 @@ describe('Products: agents’ boxes save by themselves', () => {
       assert.match(html, /value="850"[^]*value="30 ML · BIG"[^]*value="New stock Friday"[^]*class="ag-out on"[^>]*>Stock out</);
       assert.doesNotMatch(html, /class="ag-tg"/, 'no On box on each product');
       // one switch at the top for every product
-      assert.match(html, /<form method="post" action="\/inventory\/agent\/discount-all" class="inline disc-master"[^>]*><input type="hidden" name="on" value="1">/);
+      assert.match(html, /<form method="post" action="\/inventory\/agent\/discount-all" class="disc-tick"><input type="hidden" name="on" value="1"><button class="dt-btn" aria-pressed="false"/);
       await admin.post('/inventory/agent/discount-all', { on: '1' });
-      assert.match(await admin.text('/products'), /name="on" value="0"><span>Agents see<\/span><button class="dm-switch on" aria-pressed="true"><span class="act">Discount price/);
+      assert.match(await admin.text('/products'), /name="on" value="0"><button class="dt-btn on" aria-pressed="true"[^>]*><span class="dt-box" aria-hidden="true">✓<\/span>/);
+      // sort by agent discount
+      const Q = app.repo.saveProduct({ name: 'Agent Box Cream', sku: '7962', price: 2000, cost: 800, stock: 5, active: 1 });
+      await post(`/inventory/agent/${Q}/discount`, { discount_price: '1500' });
+      const up = await admin.text('/products?sort=disc_asc'); const down = await admin.text('/products?sort=disc_desc');
+      assert.ok(up.indexOf('Agent Box Gel') < up.indexOf('Agent Box Cream'), '850 before 1500');
+      assert.ok(down.indexOf('Agent Box Cream') < down.indexOf('Agent Box Gel'), '1500 before 850');
+      assert.match(up, /<th class="ag-col sortable asc"><a href="\/products\?sort=disc_desc"/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });
