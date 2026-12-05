@@ -542,6 +542,26 @@ ${rows.map((o) => `<tr><td>${o.id}<br><small class="muted">${esc(when(o.created_
   });
   ctx.riskLog = riskLog;
 
+  // -------- price list as an installable app (home-screen shortcut) --------
+  on('GET', '/prices/manifest.webmanifest', (req, res) => {
+    const name = S().shop?.name || 'Price list';
+    send(res, 200, JSON.stringify({
+      id: '/prices', name: `${name} — Price list`, short_name: name.length > 12 ? 'Price list' : name,
+      start_url: '/prices', scope: '/prices', display: 'standalone', orientation: 'portrait',
+      background_color: '#f4f3ee', theme_color: '#16241c',
+      icons: [
+        { src: '/public/app/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/public/app/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/public/app/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    }), { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  }, { auth: false });
+
+  // Always the live page (prices change); only a short message when the phone is offline. Nothing is cached.
+  const SW = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch',(e)=>{if(e.request.mode!=='navigate')return;e.respondWith(fetch(e.request).catch(()=>new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:16px system-ui;text-align:center;padding:60px 20px;background:#f4f3ee;color:#18241e"><h2>No internet</h2><p>The price list needs internet to show live prices.</p><button onclick="location.reload()" style="padding:12px 22px;border:0;border-radius:12px;background:#2f7d4f;color:#fff;font:700 1rem system-ui">Try again</button>',{headers:{'Content-Type':'text/html; charset=utf-8'}})));});`;
+  on('GET', '/prices/sw.js', (req, res) => send(res, 200, SW, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/prices' }), { auth: false });
+
   on('GET', '/prices', (req, res) => {
     const c = cfg();
     if (!c.on) return send(res, 404, shell(S().shop, '<p class="ag-empty">The price list is turned off.</p>'), headers);
@@ -661,10 +681,11 @@ ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-l
     const now = new Date(Date.now() + Number(String(ctx.tz).match(/-?\d+/)?.[0] || 6) * 3600e3).toISOString().slice(11, 16);
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>${esc(shop.name)} — price list</title>
+<link rel="manifest" href="/prices/manifest.webmanifest"><meta name="theme-color" content="#16241c"><link rel="icon" href="/public/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/public/app/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Price list">
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f3ee;color:#18241e}
 header{position:sticky;top:0;z-index:5;background:#16241c;color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px}
-header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:0 auto;padding:14px}
+header b{font-size:1.05rem}header small{opacity:.7}.hd-r{display:flex;align-items:center;gap:10px}.app-dl{flex:none;width:30px;height:30px;border-radius:9px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0}.app-dl:hover{background:rgba(255,255,255,.2)}.app-dl[hidden]{display:none}.wrap{max-width:860px;margin:0 auto;padding:14px}
 .ag-who{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.85rem;color:#5d6862;margin-bottom:8px}.ag-who form{margin:0}
 .ag-link{background:none;border:0;color:#2f7d4f;font:600 .85rem inherit;cursor:pointer;padding:4px}
 .ag-tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;position:sticky;top:56px;z-index:4;background:#f4f3ee;padding:6px 0}
@@ -766,7 +787,7 @@ body.ob-open{overflow:hidden}
 body.nw-open{overflow:hidden}.wrap{padding-bottom:90px}
 @media(max-width:560px){.ag-list li{grid-template-columns:42px 1fr auto;}.ag-badge{grid-column:2/4;justify-self:start}.ag-list img,.ag-ph{width:42px;height:42px}}
 </style></head><body>
-<header><b>${esc(shop.name)} · Price list</b>${list ? `<small>updated ${now} · refreshes every minute</small>` : ''}</header>
+<header><b>${esc(shop.name)} · Price list</b><span class="hd-r">${list ? `<small>updated ${now} · refreshes every minute</small><button type="button" id="app-dl" class="app-dl" title="Install app" aria-label="Install app" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` : ''}</span></header>
 <main class="wrap">${body}</main>
 ${list ? `<script>
 (()=>{const f=document.getElementById('ag-risk');if(!f)return;const out=document.getElementById('ag-risk-out');const btn=f.querySelector('button');
@@ -798,7 +819,7 @@ items.forEach(li=>{const ok=(!words.length||words.every(w=>li._s.includes(w))||l
 document.getElementById('ag-none').hidden=n>0;cnt.textContent=words.length||f||(cat&&cat.value)?n+' of '+items.length+' products':'';document.querySelectorAll('.ag-filters button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));
 try{sessionStorage.setItem(key,JSON.stringify({q:q.value,f,c:cat?cat.value:''}));}catch(e){}};
 q.addEventListener('input',later);q.addEventListener('search',later);q.addEventListener('keydown',(ev)=>{if(ev.key==='Escape'){q.value='';apply();}else if(ev.key==='Enter'){ev.preventDefault();q.blur();}});cat&&cat.addEventListener('change',apply);document.querySelectorAll('.ag-filters button').forEach(b=>b.addEventListener('click',()=>{f=b.dataset.f;apply();}));apply();
-setInterval(()=>{if((window.obBusy&&window.obBusy())||(window.nwBusy&&window.nwBusy()))return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
-</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-news.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
+setInterval(()=>{if((window.obBusy&&window.obBusy())||(window.nwBusy&&window.nwBusy())||(window.appBusy&&window.appBusy()))return;if(document.activeElement!==q||!q.value)location.reload();},60000);})();
+</script><script src="/public/agent-order.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-news.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script><script src="/public/agent-app.js?v=${Date.now().toString(36).slice(0, 5)}" defer></script>` : ''}</body></html>`;
   }
 }
