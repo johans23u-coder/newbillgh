@@ -1489,3 +1489,7 @@ form.corr-form { align-items: flex-end; gap: 8px; }
 .keep-need > small { display: block; margin: 2px 0 6px; }
 .keep-need ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 .keep-need li small { color: #6b6b6b; }
+/* print count: printed more than once */
+.c-print .reprint { color: #c62828; font-weight: 700; }
+th.th-print a.reprint-ic { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: #c62828; color: #fff !important; font-size: .72rem; font-weight: 800; text-decoration: none; vertical-align: middle; }
+th.th-print a.reprint-ic:hover { background: #a31f1f; }
