@@ -310,3 +310,18 @@ describe('cost price with minus stock', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('staff New order: sizes bold + coloured in the product list', () => {
+  test('catalog carries the marked name like the agents’ list', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      app.repo.saveProduct({ name: 'Anua Heartleaf Toner 40ml', sku: '7951', price: 599, cost: 200, stock: 5, active: 1 });
+      app.repo.saveProduct({ name: 'Anua Heartleaf Toner 250ml', sku: '7952', price: 1900, cost: 700, stock: 5, active: 1 });
+      const html = await admin.text('/orders/new');
+      const cat = JSON.parse(html.match(/id="catalog">([^]*?)<\/script>/)[1]);
+      const a = cat.find((p) => p.sku === '7951'); const b = cat.find((p) => p.sku === '7952');
+      assert.match(a.nh, /<b class="sz sz-\w+">40ml<\/b>/); assert.match(b.nh, /<b class="sz sz-\w+">250ml<\/b>/);
+      assert.match(await (await admin.get('/public/app.js')).text(), /p\.nh \|\| escQ\(p\.name\)/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

@@ -1753,7 +1753,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   let all = []; let drawn = 0;
   const itemHtml = (p, inBill) => `<div class="qp-item${p.stock <= 0 ? ' out' : ''}${inBill.has(String(p.id)) ? ' qp-added' : ''}" data-qp="${p.id}" role="listitem" tabindex="0">
       <span class="qp-img">${p.img ? `<img src="${escQ(p.img)}" alt="" loading="lazy">` : '<span class="qp-noimg">No image</span>'}</span>
-      <span class="qp-info"><b class="qp-nm">${escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
+      <span class="qp-info"><b class="qp-nm">${p.nh || escQ(p.name)}</b><span class="qp-sk">SKU: ${escQ(p.sku || '—')}${kind === 'purchase' && p.lot ? ` <span class="qp-lot">· Last batch <b>${escQ(p.lot)}</b>${p.exp ? ` · Exp <b>${escQ(String(p.exp).replace(/-00$/, ''))}</b>` : ''}</span>` : ''}</span>
         <span class="qp-meta"><span>${kind === 'order' ? `Price: ${money(p.price)}` : `Purchase price: ${money(p.cost)}`}</span><span>Stock: ${p.stock}</span></span></span>
       <button type="button" class="qp-star${p.fav ? ' on' : ''}" data-fav="${p.id}" aria-label="${p.fav ? 'Remove from' : 'Add to'} favourites" title="Favourite">${p.fav ? '★' : '☆'}</button></div>`;
   const more = () => {
