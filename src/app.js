@@ -325,7 +325,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
 
   const formPage = (req, res, { mode = 'new', order, values, error, status = 200 }) =>
     page(req, res, mode === 'edit' ? `Edit ${order.invoice_no}` : 'New order',
-      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); return repo.listProducts().map((p) => ({ ...p, list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
+      V.orderFormPage({ mode, order, values, error, products: (() => { const sold = repo.soldQtyByProduct(); const s30 = repo.soldRecent(30); const all = repo.listProducts(); const sc = sizeColors(all); return all.map((p) => ({ ...p, size_color: sc.get(p.id), list_price: repo.listPrice(p), next_lot: repo.nextLot(p.id), sold: sold.get(p.id) || 0, s30: s30.get(p.id) || 0, batches: repo.batches(p.id, mode === 'edit' ? order.id : null) })); })(), settings: S(), sources: repo.orderSources() }), { status, active: 'orders' });
 
   // New order: paste the message an agent copied (🧾 Create order) → order details to fill in
   on('POST', '/orders/agent-message', async (req, res) => {

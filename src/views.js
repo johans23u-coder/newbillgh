@@ -366,7 +366,8 @@ export function orderFormPage({ mode, order, products, values = {}, error, setti
   const heldQty = (pid) => (edit && order.stock_held ? order.items.filter((i) => i.product_id === pid).reduce((t, i) => t + i.qty, 0) : 0);
   // Product catalogue for the search box (any part of the name / SKU), with the lot that FIFO will use next
   const catalog = products.map((p) => ({
-    id: p.id, name: p.name, sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
+    // nh: the name with sizes bold + coloured, as on the agents' list
+    id: p.id, name: p.name, nh: markSizes(p.name, esc, p.size_color), sku: p.sku || '', price: p.list_price ?? p.price, reg: p.price, stock: p.stock + heldQty(p.id), img: p.image_url || '', cat: p.category || '',
     lot: p.next_lot ? lotText(p.next_lot) : '', off: p.active || items.some((i) => Number(i.product_id) === p.id) ? 0 : 1, sold: p.sold || 0, s30: p.s30 || 0, fav: p.favorite ? 1 : 0,
     // more than one batch in stock → the batch is chosen when the product is added
     batches: (p.batches || []).length > 1 ? p.batches.map((b) => ({ k: b.key, label: lotText(b) || 'No batch (older stock)', qty: b.qty, exp: b.expired ? 1 : 0 })) : [] }));
