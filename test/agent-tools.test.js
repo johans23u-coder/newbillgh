@@ -399,3 +399,32 @@ describe('batches never hold more than the stock', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('purchase correction', () => {
+  test('fixing a wrong unit cost changes the bill, supplier balance, sold orders’ cost (reports) and the average cost', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Correct Gel', sku: '7991', price: 1000, cost: 0, stock: 0, active: 1 });
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Fix Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-05', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 10], ['cost', 500], ['lot_no', 'FX1'], ['expiry', '0529']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303); // typed ৳500 by mistake (really ৳400)
+      assert.equal(app.repo.getProduct(P).cost, 500);
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500099', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 4 }] }, { name: 'Admin' });
+      app.repo.setStatus(o, 'confirmed'); // takes 4 from the batch
+      assert.equal(app.repo.getOrder(o).items[0].cost, 500);
+      const page = await admin.text(`/purchases/correction?q=Correct`);
+      assert.match(page, /href="\/purchases\/correction\?product=\d+"><b>Correct Gel<\/b>/);
+      const pl = await admin.text(`/purchases/correction?product=${P}`);
+      const item = Number(pl.match(/action="\/purchases\/correction\/(\d+)"/)[1]);
+      assert.match(pl, /<td class="r">4 \/ 6<\/td><td class="r"><b>৳500<\/b>/, 'sold / left and the current cost');
+      await admin.post(`/purchases/correction/${item}`, { cost: '400' });
+      assert.match(admin.flash().text, /PO-\d{4}: unit cost ৳500 → ৳400 \(× 10\)\. Bill and supplier balance updated; 4 sold units in 1 order re-costed — reports changed; average cost of the 6 in stock updated\./);
+      assert.equal(app.repo.getOrder(o).items[0].cost, 400, 'sold units re-costed');
+      assert.equal(app.repo.getProduct(P).cost, 400, 'average cost follows');
+      assert.equal(app.ctx.purchases.purchase(app.ctx.db.prepare('SELECT purchase_id FROM purchase_items WHERE id = ?').get(item).purchase_id).total, 4000);
+      assert.equal(app.ctx.purchases.supplier(sid).balance, 4000, 'supplier balance');
+      assert.match(await admin.text(`/inventory/ledger?product=${P}`), /Purchase cost corrected/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

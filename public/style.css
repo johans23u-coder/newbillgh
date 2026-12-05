@@ -1464,3 +1464,12 @@ input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-i
 .gift-card .gc-btns .btn.ghost { background: #fff; color: #c62828; border-color: #e0b4b4; }
 tr.contest-row td { background: #f3efff; }
 .it-list.gift-text { cursor: pointer; }
+
+/* Purchases → Correction */
+.corr-found { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.corr-found a { display: block; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; }
+.corr-found a:hover { border-color: #2f7d4f; background: #f4faf6; }
+.corr-form { display: inline-flex; gap: 6px; align-items: center; } .corr-form input { width: 100px; }
+table.corr tr:target td { background: #fff8e1; }
+form.corr-form { display: inline-flex !important; flex-wrap: nowrap; }
+form.corr-form .btn { margin: 0; }
