@@ -41,7 +41,7 @@ describe('returns', () => {
     assert.equal(app.repo.getOrder(id).status, 'returned');
     // ledger shows the round trip
     const moves = app.repo.stockMoves({ productId: A }).rows.map((m) => [m.reason, m.delta, m.balance]);
-    assert.deepEqual(moves.slice(0, 2), [['Return received', 2, 20], ['Order confirmed', -2, 18]]);
+    assert.deepEqual(moves.slice(0, 2), [['Return received', 2, 20], ['Order created', -2, 18]]); // stock is taken when the order is created
     // manual status change afterwards does not double count
     await admin.post(`/orders/${id}/status`, { status: 'cancelled' });
     assert.equal(stock(A), 20);

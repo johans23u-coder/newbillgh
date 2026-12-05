@@ -663,6 +663,17 @@ export function createRepo(db, opts) {
     q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
     addEvent(id, 'stock', `Stock taken — order packed${short.length ? ` (stock went negative: ${shortageText(short)})` : ''}`, user?.name);
   }
+  /** A pending order takes its products from stock as soon as every product has enough (on create, after an edit, when a purchase arrives).
+   *  If something is short it waits (Need stock) and takes the stock later — when the purchase arrives or at packing. */
+  function takeIfAvailable(id, user, why = 'Order created') {
+    const o = q('SELECT id, status, stock_held FROM orders WHERE id = ?').get(id);
+    if (!o || o.status !== 'pending' || o.stock_held || shortages(id).length) return false;
+    if (!q('SELECT 1 FROM order_items WHERE order_id = ? AND product_id IS NOT NULL LIMIT 1').get(id)) return false;
+    restock(id, -1, why, user);
+    q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
+    addEvent(id, 'stock', `Stock taken — ${why[0].toLowerCase()}${why.slice(1)}`, user?.name);
+    return true;
+  }
   function releaseOnUnpack(id, user, why = 'Packing undone') {
     const o = q('SELECT id, status, stock_held FROM orders WHERE id = ?').get(id);
     if (!o || o.status !== 'pending' || !o.stock_held) return;
@@ -699,7 +710,7 @@ export function createRepo(db, opts) {
       if (search) { where.push('(name LIKE ? OR sku LIKE ? OR category LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
       // pending qty: one pass over the (few) pending orders instead of one search per product
       return q(`SELECT p.*, COALESCE(pq.n, 0) AS pending_qty
-        FROM products p LEFT JOIN (SELECT i.product_id, SUM(i.qty) AS n FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.status = 'pending' GROUP BY i.product_id) pq ON pq.product_id = p.id
+        FROM products p LEFT JOIN (SELECT i.product_id, SUM(i.qty) AS n FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.status = 'pending' AND o.stock_held = 0 GROUP BY i.product_id) pq ON pq.product_id = p.id
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${PRODUCT_SORTS[sort] || 'active DESC, category, name'}`).all(...args);
     },
     getProduct(id) { return q('SELECT * FROM products WHERE id = ?').get(id); },
@@ -966,6 +977,7 @@ export function createRepo(db, opts) {
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
         if (pb.date) addEvent(id, 'prebook', `Pre book: ${pb.kind} on ${pb.date}`, user?.name);
+        takeIfAvailable(id, user, 'Order created'); // short → waits in Need stock and takes stock later
         return id;
       });
     },
@@ -1013,7 +1025,8 @@ export function createRepo(db, opts) {
         if (o.packed_at && itemSig() !== before) { // products or quantities changed → the packed parcel is different, scan it again
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
           addEvent(id, 'packing', `Packing reset — products changed, scan it again${packedHeld ? ' (stock given back)' : ''}`, user?.name);
-        } else if (packedHeld) takeOnPack(id, user); // still packed → stock out again
+        } else if (packedHeld && o.packed_at) takeOnPack(id, user); // still packed → stock out again
+        if (o.status === 'pending') takeIfAvailable(id, user, 'Order edited'); // a pending order holds its stock again (or waits if short)
         return id;
       });
     },
@@ -1124,11 +1137,12 @@ export function createRepo(db, opts) {
           restock(id, -1, `Order ${status.replace(/_/g, ' ')}`, user || (source !== 'admin' ? source : null));
           q('UPDATE orders SET stock_held = 1 WHERE id = ?').run(id);
           if (short.length) addEvent(id, 'stock', `Stock went negative on courier update — ${shortageText(short)}`);
-        } else if (!hold && o.stock_held) {
+        } else if (!hold && o.stock_held && status !== 'pending') { // back to pending: the order keeps its stock (pending orders hold stock)
           restock(id, +1, `Order ${status.replace(/_/g, ' ')}`, user || (source !== 'admin' ? source : null));
           q('UPDATE orders SET stock_held = 0 WHERE id = ?').run(id);
         }
         q("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+        if (status === 'pending' && !o.stock_held) takeIfAvailable(id, user, 'Back to pending'); // reopened: takes stock if there is enough, else waits
         if (COURIER_SIDE.includes(status)) q("UPDATE orders SET shipped_at = COALESCE(shipped_at, datetime('now')) WHERE id = ?").run(id);
         if (o.packed_at && ['pending', 'cancelled', 'returned'].includes(status)) {
           q('UPDATE orders SET packed_at = NULL, packed_by = NULL WHERE id = ?').run(id);
@@ -1260,7 +1274,7 @@ export function createRepo(db, opts) {
     lowStockProducts() {
       const g = S().lowStock;
       return q(`SELECT p.*, COALESCE(p.reorder_level, ?) AS level,
-          COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'pending'), 0) AS pending_qty,
+          COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'pending' AND o.stock_held = 0), 0) AS pending_qty,
           COALESCE((SELECT -SUM(m.delta) FROM stock_moves m WHERE m.product_id = p.id AND m.delta < 0 AND m.reason LIKE 'Order%' AND m.created_at >= datetime('now', '-30 days')), 0) AS sold_30d
         FROM products p WHERE p.active = 1 AND p.stock <= COALESCE(p.reorder_level, ?) ORDER BY p.stock, p.name`).all(g, g)
         .map((p) => ({ ...p, days_left: p.sold_30d > 0 ? Math.floor(p.stock / (p.sold_30d / 30)) : null, suggest: Math.max(0, p.level * 2 + p.pending_qty - p.stock) }));
@@ -1291,7 +1305,7 @@ export function createRepo(db, opts) {
       return q(`SELECT p.id, p.name, p.sku, p.stock, p.cost, SUM(i.qty) AS needed, COUNT(DISTINCT o.id) AS orders,
           GROUP_CONCAT(o.invoice_no, ', ') AS invoices
         FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id
-        WHERE o.status = 'pending' GROUP BY p.id ORDER BY (SUM(i.qty) - p.stock) DESC, p.name`).all()
+        WHERE o.status = 'pending' AND o.stock_held = 0 GROUP BY p.id ORDER BY (SUM(i.qty) - p.stock) DESC, p.name`).all() // orders still waiting for stock
         .map((r) => ({ ...r, short: Math.max(0, r.needed - Math.max(0, r.stock)) }));
     },
 
@@ -1506,8 +1520,7 @@ export function createRepo(db, opts) {
       if (to === 'unpack') {
         if (o.status !== 'pending' || !o.packed_at) throw new UserError(`${o.invoice_no} isn't packed`);
         tx(db, () => {
-          q("UPDATE orders SET packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
-          releaseOnUnpack(id, user);
+          q("UPDATE orders SET packed_at = NULL, packed_by = NULL, updated_at = datetime('now') WHERE id = ?").run(id); // stock stays with the order (taken when it was created)
         });
         addEvent(id, 'status', 'Packed → pending (packing undone)', user?.name);
         return true;
@@ -1593,6 +1606,12 @@ export function createRepo(db, opts) {
         AND status IN ('pending','confirmed','shipped','in_transit','on_hold','pending_return') ORDER BY COALESCE(courier_checked_at, '') ASC, id ASC LIMIT ?`).all(limit);
     },
     /** Pending orders packed before "packing takes stock" existed: take their stock now (runs at start, does nothing when none). */
+    /** Pending orders still waiting for stock take it, oldest first, once every product has enough (e.g. a purchase arrived). */
+    takeWaiting(user = { name: 'system' }, why = 'Stock arrived') {
+      let n = 0;
+      for (const o of q("SELECT id FROM orders WHERE status = 'pending' AND stock_held = 0 ORDER BY id").all()) if (tx(db, () => takeIfAvailable(o.id, user, why))) n++;
+      return n;
+    },
     takeStockForPacked() {
       const list = q("SELECT id FROM orders WHERE status = 'pending' AND packed_at IS NOT NULL AND stock_held = 0").all().filter((o) => !shortages(o.id).length); // out of stock ones are left as they are
       for (const o of list) tx(db, () => takeOnPack(o.id, { name: 'system' }));
@@ -1770,6 +1789,7 @@ export function createRepo(db, opts) {
   repo.takeStockForPacked();
   // batches that hold more than the product's stock (stock was minus when a purchase came in): cap them to the stock
   for (const r of q('SELECT l.product_id FROM lots l JOIN products p ON p.id = l.product_id GROUP BY l.product_id, p.stock HAVING SUM(l.qty_left) > MAX(p.stock, 0)').all()) trimLots(r.product_id);
+  repo.takeWaiting({ name: 'system' }, 'Stock taken for pending order'); // pending orders hold their stock (from the order, not from packing)
   // orders already with the courier before shipped_at existed: take the day they went to the courier from the status history
   q(`UPDATE orders SET shipped_at = (SELECT MIN(e.created_at) FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'status'
       AND (e.message LIKE '%→ shipped%' OR e.message LIKE '%→ in_transit%' OR e.message LIKE '%→ on_hold%' OR e.message LIKE '%→ delivered%' OR e.message LIKE '%→ partial_delivered%'))
