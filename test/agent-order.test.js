@@ -192,6 +192,10 @@ describe('price list works on older phone browsers', () => {
       }
       assert.match(files[0], /if \(!Array\.isArray\(st\.items\)\) st\.items = \[\];/);
       assert.match(files[0], /broken saved order → start fresh/);
+      // the Create order sheet fits the screen without dvh / inset (older browsers), and its body scrolls
+      assert.match(h, /\.ob\{position:fixed;top:0;right:0;bottom:0;left:0;/);
+      assert.match(h, /\.ob-sheet\{[^}]*height:94vh;height:94dvh;max-height:100%/);
+      assert.match(h, /\.ob-body\{flex:1 1 auto;min-height:0;overflow-y:auto;/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });
