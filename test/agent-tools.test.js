@@ -547,3 +547,15 @@ describe('edit a bill without stock', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('gift kind shown under the ৳0 price', () => {
+  test('label shows Order count gift / Contest gift; the pop-up offers those two', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const js = await (await admin.get('/public/app.js')).text();
+      assert.match(js, /'🏆 Contest gift ▾' : '🎁 Order count gift ▾'/);
+      assert.match(js, /<h2>Which gift is this\?<\/h2>[^]*data-contest="0">🎁 Order count gift<\/button><button type="button" class="btn" data-contest="1">🏆 Contest gift<\/button>/);
+      assert.doesNotMatch(js, /normal gift/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

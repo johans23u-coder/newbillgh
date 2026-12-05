@@ -1473,3 +1473,6 @@ tr.contest-row td { background: #f3efff; }
 table.corr tr:target td { background: #fff8e1; }
 form.corr-form { display: inline-flex !important; flex-wrap: nowrap; }
 form.corr-form .btn { margin: 0; }
+/* gift kind under a ৳0 price: tap to change */
+.it-list.gift-text { display: inline-block; margin-top: 4px; padding: 2px 8px; border-radius: 999px; background: #fff4d6; border: 1px solid #f0c25a; }
+.it-list.gift-text.gk-contest { color: #6b3fa0; background: #f3ecfb; border-color: #c9b0ea; }

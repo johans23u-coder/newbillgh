@@ -212,7 +212,7 @@ ${oldProfit ? `<tr><td colspan="3">📜 Old imported history <small class="muted
     const body = `${tabs('gifts', r)}${picker('/reports/gifts', r)}
 ${C.kpis([
   { label: 'Gift spending', value: total, money: true, cls: 'bad', sub: sales.revenue > 0 ? `<b>${pct(total, sales.revenue)}%</b> of revenue` : '' },
-  { label: '🎁 Order gifts', value: t.purchase, money: true, sub: `${t.pq} pcs` },
+  { label: '🎁 Order count gifts', value: t.purchase, money: true, sub: `${t.pq} pcs` },
   { label: '🏆 Contest gifts', value: t.contest, money: true, sub: `${t.cq} pcs` },
   { label: 'Orders with gifts', value: t.orders.size, sub: t.orders.size ? `avg ${tk(Math.round(total / t.orders.size))} per order` : '' },
 ])}
