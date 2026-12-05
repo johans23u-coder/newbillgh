@@ -876,6 +876,11 @@ export function customerPage({ c, stats, orders }) {
 // ---------------------------------------------------------------- reports
 export function reportsPage({ r, series, from, to, est = null, picker = '' }) {
   const metric = (t, v, sub = '') => `<div class="tile"><span>${t}</span><strong>${v}</strong>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  // profit as % of the delivered orders' revenue (estimated: + the orders on the way expected to be delivered)
+  const rev = r.productRevenue - r.discounts + r.deliveryCollected;
+  const gp = rev > 0 ? Math.round((r.grossProfit / rev) * 100) : null;
+  const erev = rev + (est ? Math.round((est.openValue || 0) * (est.rate / 100)) : 0);
+  const ep = est && erev > 0 ? Math.round(((r.grossProfit + est.est) / erev) * 100) : null;
   return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></div>
 ${picker}
 <div class="tiles">
@@ -886,8 +891,8 @@ ${picker}
   ${metric('Delivery success', pct(r.successRate), 'delivered ÷ (delivered + returned)')}
   ${metric('With courier now', r.withCourier)}
   ${metric('COD received', tk(r.codReceived))}
-  ${metric('Gross profit', tk(r.grossProfit), 'delivered orders, after product cost, discounts & courier fees')}
-  ${est ? metric('Estimated gross profit', tk(r.grossProfit + est.est), `+ ${est.open} orders on the way at ${est.rate}% delivery success`) : ''}
+  ${metric('Gross profit', tk(r.grossProfit), `${gp === null ? '' : `<b>${gp}%</b> of revenue · `}delivered orders, after product cost, discounts & courier fees`)}
+  ${est ? metric('Estimated gross profit', tk(r.grossProfit + est.est), `${ep === null ? '' : `<b>${ep}%</b> of revenue · `}+ ${est.open} orders on the way at ${est.rate}% delivery success`) : ''}
 </div>
 <section class="card"><h2>Daily sales</h2>${barChart(series)}</section>
 <div class="grid2">
@@ -904,7 +909,7 @@ ${r.staff.map((s) => `<tr><td>${esc(s.who)}</td><td class="r">${s.n}</td><td cla
 <tr><td>− Discounts</td><td class="r">${tk(r.discounts)}</td></tr>
 <tr><td>+ Delivery charged to customers</td><td class="r">${tk(r.deliveryCollected)}</td></tr>
 <tr><td>− Steadfast delivery fees</td><td class="r">${tk(r.courierCost)}</td></tr>
-<tr class="due"><td><b>Gross profit</b></td><td class="r"><b>${tk(r.grossProfit)}</b></td></tr></table>
+<tr class="due"><td><b>Gross profit</b>${gp === null ? '' : ` <small class="muted">${gp}% of revenue</small>`}</td><td class="r"><b>${tk(r.grossProfit)}</b></td></tr></table>
 <p class="muted">Set cost prices on products for accurate profit. Steadfast fees come in through the webhook.</p></section>`;
 }
 
@@ -1406,5 +1411,5 @@ export const inventoryTabs = (on) => `<div class="row"><h1>Inventory</h1><a clas
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
 
 export const reportTabs = (on, keep = null) => `<div class="row"><h1>Reports</h1></div>
-<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['calc', '/reports/calc', '🧮 Calculation'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
-  .map(([k, href, t]) => `<a href="${href}${keep && k !== 'business' ? qs(keep) : ''}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
+<nav class="tabs">${[['overview', '/reports', 'Overview'], ['pl', '/reports/pl', 'Profit & loss'], ['calc', '/reports/calc', '🧮 Calculation'], ['orders', '/reports/orders', 'Orders'], ['courier', '/reports/courier', 'Courier'], ['products', '/reports/products', 'Products'], ['customers', '/reports/customers', 'Customers'], ['customer', '/reports/customer', '👤 Customer profit'], ['gifts', '/reports/gifts', '🎁 Gifts'], ['business', '/reports/business', 'Business'], ['areas', '/reports/areas', 'Areas']]
+  .map(([k, href, t]) => `<a href="${href}${keep && k !== 'business' && k !== 'customer' ? qs(keep) : ''}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
