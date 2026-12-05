@@ -29,6 +29,39 @@ function freshCatalog(scriptId, apply) {
   };
 }
 
+// Live catalogue: New order / New purchase / edit order check every few seconds (and when you come back to the tab or
+// click a product search box) whether products changed; if so the product lists update without reloading the page.
+(() => {
+  const ids = ['catalog', 'p-catalog'].filter((id) => document.getElementById(id));
+  if (!ids.length) return;
+  const pageFor = { catalog: '/orders/new', 'p-catalog': '/purchases/new' };
+  let stamp = null; let busy = false;
+  const pull = async () => {
+    const docOf = async (url) => new DOMParser().parseFromString(await (await fetch(url, { credentials: 'same-origin', headers: { Accept: 'text/html' } })).text(), 'text/html');
+    let doc = await docOf(location.href);
+    for (const id of ids) {
+      let el = doc.getElementById(id);
+      if (!el) { doc = await docOf(pageFor[id]); el = doc.getElementById(id); }
+      if (!el) continue;
+      try { document.dispatchEvent(new CustomEvent('catalog:fresh', { detail: { id, list: JSON.parse(el.textContent || '[]') } })); } catch { /* ignore */ }
+    }
+  };
+  const check = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const d = await (await fetch('/products/stamp', { credentials: 'same-origin', headers: { Accept: 'application/json' } })).json();
+      if (stamp !== null && d.v !== stamp) await pull();
+      stamp = d.v;
+    } catch { /* offline: try again later */ } finally { busy = false; }
+  };
+  check();
+  setInterval(check, 6000);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  document.addEventListener('focusin', (e) => { if (e.target.closest?.('[data-qpick], #psearch')) check(); });
+})();
+
 /** Fill a search dropdown 20 rows at a time; the next rows load as you scroll down (or arrow past the last one). */
 function lazyFill(list, items, row, heads = {}, step = 20) {
   let shown = 0;
@@ -98,13 +131,15 @@ function pickBatch({ title, sub = '', options }) {
   try { catalog = JSON.parse(document.getElementById('catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const byId = new Map(catalog.map((p) => [String(p.id), p]));
   // new products added in another tab appear here without reloading
-  const refreshCatalog = freshCatalog('catalog', (fresh) => {
+  const applyCatalog = (fresh) => {
     if (!Array.isArray(fresh)) return false;
     const before = JSON.stringify(catalog);
     catalog.splice(0, catalog.length, ...fresh);
     byId.clear(); for (const p of catalog) byId.set(String(p.id), p);
     return JSON.stringify(catalog) !== before;
-  });
+  };
+  const refreshCatalog = freshCatalog('catalog', applyCatalog);
+  document.addEventListener('catalog:fresh', (e) => { if (e.detail.id === 'catalog') applyCatalog(e.detail.list); });
   const escH = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function recalc() {
@@ -994,13 +1029,15 @@ document.addEventListener('click', (e) => {
   let pcat = [];
   try { pcat = JSON.parse(document.getElementById('p-catalog')?.textContent || '[]'); } catch { /* ignore */ }
   const pById = new Map(pcat.map((p) => [String(p.id), p]));
-  const refreshPcat = freshCatalog('p-catalog', (fresh) => {
+  const applyPcat = (fresh) => {
     if (!Array.isArray(fresh)) return false;
     const before = JSON.stringify(pcat);
     pcat.splice(0, pcat.length, ...fresh);
     pById.clear(); for (const p of pcat) pById.set(String(p.id), p);
     return JSON.stringify(pcat) !== before;
-  });
+  };
+  const refreshPcat = freshCatalog('p-catalog', applyPcat);
+  document.addEventListener('catalog:fresh', (e) => { if (e.detail.id === 'p-catalog') applyPcat(e.detail.list); });
   const escP = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const emptyP = document.getElementById('p-items-empty');
   const syncEmpty = () => { if (emptyP) emptyP.hidden = tbody.children.length > 0; };
@@ -1838,6 +1875,15 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   });
   list.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const it = e.target.closest('[data-qp]'); if (it) { e.preventDefault(); addIt(it.dataset.qp, it); } } });
   if (rowsBox) new MutationObserver(() => { const inBill = added(); list.querySelectorAll('[data-qp]').forEach((el) => el.classList.toggle('qp-added', inBill.has(el.dataset.qp))); }).observe(rowsBox, { childList: true });
+  // a product added / changed in another tab shows up here by itself (see the live catalogue watcher)
+  document.addEventListener('catalog:fresh', (e) => {
+    if (e.detail.id !== box.dataset.catalog) return;
+    const sig = (l) => JSON.stringify(l.map(({ _n, _k, ...p }) => p));
+    if (sig(e.detail.list) === sig(cat)) return;
+    const top = list.scrollTop; cat = e.detail.list.map((p) => ({ ...p })); draw();
+    while (list.scrollHeight < top + list.clientHeight && drawn < all.length) more();
+    list.scrollTop = top;
+  });
   favBtn.addEventListener('click', () => { favOnly = !favOnly; favBtn.setAttribute('aria-pressed', String(favOnly)); favBtn.classList.toggle('on', favOnly); draw(); });
   let t = null;
   const later = () => { clearTimeout(t); t = setTimeout(draw, 90); };
