@@ -112,8 +112,14 @@ export function install(ctx) {
     const gross = revenue - s.cogs - fees;
     const cash = q(`SELECT COALESCE(SUM(paid),0) AS adv, COALESCE(SUM(CASE WHEN status IN ${DONE} THEN COALESCE(cod_collected, total - paid) ELSE 0 END),0) AS cod,
       COALESCE(SUM(CASE WHEN cod_received = 1 THEN total - paid ELSE 0 END),0) AS received FROM orders o WHERE status IN ${SOLD} AND ${W()}`).get(from, to);
+    // 🎁 gifts (৳0 lines) — their cost is already inside cost of goods sold; shown separately
+    const g = q(`SELECT COALESCE(SUM(CASE WHEN COALESCE(i.gift_kind, 'purchase') != 'contest' THEN i.cost * (i.qty - i.returned_qty) ELSE 0 END),0) AS gp,
+        COALESCE(SUM(CASE WHEN i.gift_kind = 'contest' THEN i.cost * (i.qty - i.returned_qty) ELSE 0 END),0) AS gc,
+        COALESCE(SUM(CASE WHEN COALESCE(i.gift_kind, 'purchase') != 'contest' THEN i.qty - i.returned_qty ELSE 0 END),0) AS np,
+        COALESCE(SUM(CASE WHEN i.gift_kind = 'contest' THEN i.qty - i.returned_qty ELSE 0 END),0) AS nc
+      FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.price = 0 AND i.product_id IS NOT NULL AND o.status IN ${DONE} AND ${W()}`).get(from, to);
     const e = estimate(from, to);
-    return { orders: o.n, sales: s.sales, discounts: o.discounts, delivery: o.delivery, revenue, cogs: s.cogs, fees, gross, expenses, exp, net: gross - exp, margin: pct(gross - exp, revenue), cash,
+    return { giftCost: g.gp, contestCost: g.gc, giftQty: g.np, contestQty: g.nc, orders: o.n, sales: s.sales, discounts: o.discounts, delivery: o.delivery, revenue, cogs: s.cogs, fees, gross, expenses, exp, net: gross - exp, margin: pct(gross - exp, revenue), cash,
       est: e.est, estOpen: e.open, estRate: e.rate, estWhy: e.rateWhy, estNet: gross - exp + e.est };
   }
 
@@ -130,13 +136,14 @@ ${C.kpis([
   { label: 'Net profit', value: a.net, money: true, trend: growth(a.net, b.net), cls: a.net < 0 ? 'bad' : 'good', sub: 'delivered orders' },
   { label: 'Estimated net profit', value: a.estNet, money: true, trend: growth(a.estNet, b.estNet), cls: a.estNet < 0 ? 'bad' : 'good', sub: `+ ${a.estOpen} orders on the way at ${a.estRate}%` },
   { label: 'Net margin', html: a.margin === null ? '—' : `${a.margin}%` },
+  { label: 'Gift cost', value: a.giftCost + a.contestCost, money: true, sub: `🎁 ${tk(a.giftCost)} · 🏆 contest ${tk(a.contestCost)}`, href: `/inventory/auditor?view=gifts&from=${r.from}&to=${r.to}` },
 ])}
 <div class="grid2 wide-left">
 <section class="card"><h2>Profit &amp; loss <small class="muted">${r.from} → ${r.to} · delivered orders, by order date · vs previous ${r.len} days</small></h2>
 <table class="pl"><thead><tr><th></th><th class="r">This period</th><th class="r">Previous</th><th class="r">Change</th></tr></thead><tbody>
 ${row('Product sales', a.sales, b.sales)}${row('Discounts given', a.discounts, b.discounts, { neg: true })}${row('Delivery charged to customers', a.delivery, b.delivery)}
 ${row('Revenue', a.revenue, b.revenue, { strong: true })}
-${row('Cost of goods sold', a.cogs, b.cogs, { neg: true })}${row('Courier fees (incl. returns)', a.fees, b.fees, { neg: true })}
+${row('Cost of goods sold', a.cogs, b.cogs, { neg: true })}${a.giftCost || b.giftCost ? row(`&nbsp;&nbsp;↳ of which 🎁 gifts (${a.giftQty} pcs)`, a.giftCost, b.giftCost, { neg: true, cls: 'sub' }) : ''}${a.contestCost || b.contestCost ? row(`&nbsp;&nbsp;↳ of which 🏆 contest gifts (${a.contestQty} pcs)`, a.contestCost, b.contestCost, { neg: true, cls: 'sub' }) : ''}${row('Courier fees (incl. returns)', a.fees, b.fees, { neg: true })}
 ${row('Gross profit', a.gross, b.gross, { strong: true })}
 ${a.expenses.map((e) => row(`Expense: ${esc(e.label)}`, e.value, b.expenses.find((x) => x.label === e.label)?.value || 0, { neg: true })).join('')}
 ${row('Total expenses', a.exp, b.exp, { neg: true })}

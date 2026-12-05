@@ -352,8 +352,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const qtys = b.getAll('qty');
     const keys = b.getAll('lot_key');
     const prices = b.getAll('price'); // selling price per line — staff can change it
+    const gk = b.getAll('gift_kind'); // ৳0 lines: 'contest' = contest gift (no 10% limit), else a normal (purchase) gift
     const values = Object.fromEntries(b);
-    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '', price: prices.length === pids.length ? prices[i] : undefined }));
+    values.items = pids.map((p, i) => ({ product_id: p, qty: qtys[i], lot_key: keys[i] || '', price: prices.length === pids.length ? prices[i] : undefined, gift_kind: gk.length === pids.length && gk[i] === 'contest' ? 'contest' : '' }));
     values.prices_from_form = prices.length === pids.length;
     values.allow_blocked = b.get('allow_blocked') === '1';
     return values;
@@ -373,7 +374,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
   // 🎁 a gift (price ৳0) may be worth at most 10% of the other products in the order (gift at its regular price)
   const isGift = (i) => Number(i.product_id) > 0 && i.price !== undefined && i.price !== null && String(i.price).trim() !== '' && Number(i.price) === 0;
   const giftRule = (items) => {
-    const gifts = items.filter(isGift);
+    const gifts = items.filter((i) => isGift(i) && i.gift_kind !== 'contest'); // contest gifts have no limit
     if (!gifts.length) return;
     const qty = (i) => Math.max(1, Math.round(Number(i.qty) || 1));
     const giftValue = gifts.reduce((t, i) => t + (repo.getProduct(Number(i.product_id))?.price || 0) * qty(i), 0);
@@ -383,7 +384,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       return t + price * qty(i);
     }, 0);
     const max = Math.floor(others * 0.1);
-    if (giftValue > max) throw new UserError(`🎁 Gift value ${V.tk(giftValue)} is more than 10% of the other products (${V.tk(others)}). Choose a gift worth up to ${V.tk(max)}.`);
+    if (giftValue > max) throw new UserError(`🎁 Gift value ${V.tk(giftValue)} is more than 10% of the other products (${V.tk(others)}). Choose a gift worth up to ${V.tk(max)} — or mark it as a contest gift.`);
   };
 
   on('POST', '/orders', async (req, res) => {

@@ -121,8 +121,16 @@ function pickBatch({ title, sub = '', options }) {
         tr.classList.toggle('price-cut', diff < 0);
       }
       const gift = Boolean(pin && p && pin.value !== '' && price === 0); // 🎁 price ৳0 = a gift
+      const gk = tr.querySelector('[name="gift_kind"]');
+      if (gift && !tr.classList.contains('gift-row') && gk && !gk.value) { // a new gift line: the first is a normal gift; from the second, ask
+        const others = $$('tr.gift-row', tbody).filter((r) => r !== tr).length;
+        gk.value = 'purchase';
+        if (others && window.giftAsk) window.giftAsk(p.name, (contest) => { gk.value = contest ? 'contest' : 'purchase'; recalc(); });
+      }
+      if (!gift && gk) gk.value = '';
       tr.classList.toggle('gift-row', gift);
-      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = '🎁 Gift'; lst.className = 'it-list gift-text'; } }
+      tr.classList.toggle('contest-row', gift && gk?.value === 'contest');
+      if (gift) { const lst = tr.querySelector('.it-list'); if (lst) { lst.textContent = gk?.value === 'contest' ? '🏆 Contest gift' : '🎁 Gift'; lst.className = 'it-list gift-text'; lst.title = 'Tap to change: normal gift or contest gift'; } }
       tr.classList.toggle('over', Boolean(p) && qty > p.stock);
       $('.line', tr).textContent = fmt(price * qty);
       subtotal += price * qty;
@@ -157,6 +165,7 @@ function pickBatch({ title, sub = '', options }) {
     tr.querySelector('[name="product_id"]').value = p.id;
     tr.querySelector('[name="qty"]').value = item.qty || 1;
     const pin = tr.querySelector('[name="price"]'); if (pin) pin.value = item.price !== undefined && item.price !== null && item.price !== '' ? item.price : p.price;
+    const gkIn = tr.querySelector('[name="gift_kind"]'); if (gkIn && item.gift_kind) gkIn.value = item.gift_kind;
     $('.it-img', tr).innerHTML = p.img ? `<img src="${escH(p.img)}" alt="">` : `<span class="ph">${escH(p.name.slice(0, 2).toUpperCase())}</span>`;
     $('.it-name', tr).textContent = p.name;
     $('.it-meta', tr).textContent = `${p.sku ? `${p.sku} · ` : ''}${fmt(p.price)} · ${p.stock} in stock`;
@@ -201,6 +210,11 @@ function pickBatch({ title, sub = '', options }) {
   items.forEach(addRow);
   recalc();
 
+  tbody.addEventListener('click', (e) => {
+    const lst = e.target.closest('.it-list.gift-text'); if (!lst) return;
+    const tr = lst.closest('tr'); const gk = tr.querySelector('[name="gift_kind"]'); const p = byId.get(tr.querySelector('[name="product_id"]').value);
+    if (gk && window.giftAsk) window.giftAsk(p?.name || 'this product', (contest) => { gk.value = contest ? 'contest' : 'purchase'; recalc(); });
+  });
   // 🎁 before saving: a gift is needed on the 3rd, 5th, 7th… order, and a gift may be worth at most 10% of the other products
   form.addEventListener('submit', (e) => {
     let giftVal = 0; let others = 0; let gifts = 0;
@@ -208,11 +222,11 @@ function pickBatch({ title, sub = '', options }) {
       const p = byId.get(tr.querySelector('[name="product_id"]').value); if (!p) return;
       const qty = Math.max(1, Number(tr.querySelector('[name="qty"]').value) || 1);
       const pin = tr.querySelector('[name="price"]'); const price = pin && pin.value !== '' ? Number(pin.value) || 0 : p.price;
-      if (pin && pin.value !== '' && price === 0) { gifts++; giftVal += (p.reg ?? p.price) * qty; } else others += price * qty;
+      if (pin && pin.value !== '' && price === 0) { gifts++; if (tr.querySelector('[name="gift_kind"]')?.value !== 'contest') giftVal += (p.reg ?? p.price) * qty; } else others += price * qty; // contest gifts: no limit
     });
     let msg = '';
     if (form.dataset.giftNeed && !gifts) msg = form.dataset.giftNeed;
-    else if (gifts && giftVal > Math.floor(others * 0.1)) msg = `Gift value ${fmt(giftVal)} is more than 10% of the other products (${fmt(others)}). Choose a gift worth up to ${fmt(Math.floor(others * 0.1))}.`;
+    else if (giftVal > Math.floor(others * 0.1)) msg = `Gift value ${fmt(giftVal)} is more than 10% of the other products (${fmt(others)}). Choose a gift worth up to ${fmt(Math.floor(others * 0.1))} — or mark it as a contest gift.`;
     if (msg) { e.preventDefault(); e.stopImmediatePropagation(); window.giftPop?.(msg); }
   }, true);
 
@@ -535,8 +549,17 @@ function pickBatch({ title, sub = '', options }) {
 window.giftPop = (msg) => {
   document.querySelector('.gift-modal')?.remove();
   const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
-  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Add a gift</h2><p class="gc-msg"></p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products.</p><button type="button" class="btn" data-gift-ok>OK</button></div>';
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🎁</div><h2>Add a gift</h2><p class="gc-msg"></p><p class="gc-rule">A gift is a product with price ৳0, worth up to 10% of the other products. Contest gifts have no limit.</p><button type="button" class="btn" data-gift-ok>OK</button></div>';
   m.querySelector('.gc-msg').textContent = msg; document.body.append(m); m.querySelector('[data-gift-ok]').focus();
+};
+// a second gift: is it a contest gift? (contest gifts don't count in the 10% limit)
+window.giftAsk = (name, done) => {
+  document.querySelector('.gift-modal')?.remove();
+  const m = document.createElement('div'); m.className = 'gift-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="gift-card"><div class="gc-ic" aria-hidden="true">🏆</div><h2>Is this a contest gift?</h2><p class="gc-msg"></p><p class="gc-rule">Contest gift: no limit. Normal gift: all normal gifts together up to 10% of the other products.</p><div class="gc-btns"><button type="button" class="btn" data-contest="1">Yes, contest gift</button><button type="button" class="btn ghost" data-contest="0">No, normal gift</button></div></div>';
+  m.querySelector('.gc-msg').textContent = name;
+  m.addEventListener('click', (e) => { const b = e.target.closest('[data-contest]'); if (!b) return; m.remove(); done(b.dataset.contest === '1'); });
+  document.body.append(m); m.querySelector('[data-contest="1"]').focus();
 };
 (() => {
   const close = () => { const m = document.querySelector('.gift-modal'); if (!m) return; m.remove(); (document.querySelector('.qp-name') || document.getElementById('psearch-input'))?.focus({ preventScroll: true }); };

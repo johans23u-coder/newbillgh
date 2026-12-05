@@ -197,6 +197,7 @@ const MIGRATIONS = [
   ['products', 'reorder_level', 'INTEGER'],
   ['order_items', 'returned_qty', 'INTEGER NOT NULL DEFAULT 0'],
   ['order_items', 'lot_key', 'TEXT'],
+  ['order_items', 'gift_kind', 'TEXT'], // a ৳0 line: 'purchase' (normal gift, max 10%) or 'contest' (contest prize, no limit)
   ['products', 'checked_at', 'TEXT'], // NULL = newly added, not checked yet (Inventory → Products → New added) // batch chosen for this line ("lot no|expiry"); NULL = oldest first
   ['orders', 'cod_collected', 'INTEGER'],
   ['orders', 'return_received_at', 'TEXT'],
@@ -419,7 +420,8 @@ export function createRepo(db, opts) {
       const list = listPrice(p);
       const typed = prices && i.price !== undefined && i.price !== null && String(i.price).trim() !== '' ? toInt(i.price) : null; // staff may change the selling price
       if (typed !== null && typed < 0) throw new UserError(`${p.name}: price can't be negative`);
-      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty, key: prev?.key || cleanKey(i.lot_key), list, price: prev ? prev.price : (typed ?? list) });
+      const price = prev ? prev.price : (typed ?? list);
+      merged.set(p.id, { p, qty: (prev?.qty || 0) + qty, key: prev?.key || cleanKey(i.lot_key), list, price, gift: price === 0 ? (prev?.gift === 'contest' || i.gift_kind === 'contest' ? 'contest' : 'purchase') : null });
     }
     if (!merged.size) throw new UserError('Add at least one product');
     let subtotal = 0;
@@ -891,10 +893,10 @@ export function createRepo(db, opts) {
       const w = ["o.status != 'cancelled'", 'date(o.created_at, ?) BETWEEN ? AND ?']; const args = [tz, from, to];
       if (staff) { w.push('o.created_by = ?'); args.push(staff); }
       if (search) { w.push('(o.invoice_no LIKE ? OR o.customer_phone LIKE ? OR i.name LIKE ?)'); args.push(`%${search}%`, `%${search}%`, `%${search}%`); }
-      return q(`SELECT o.id, o.invoice_no, o.customer_phone, o.created_by, date(o.created_at, ?) AS day, group_concat(i.name || ' ×' || i.qty, ', ') AS gifts
+      return q(`SELECT o.id, o.invoice_no, o.customer_phone, o.created_by, date(o.created_at, ?) AS day, group_concat(i.name || ' ×' || i.qty || CASE WHEN i.gift_kind = 'contest' THEN ' (🏆 contest)' ELSE '' END, ', ') AS gifts, SUM(i.cost * i.qty) AS gift_cost
         FROM orders o JOIN order_items i ON i.order_id = o.id AND i.price = 0 AND i.product_id IS NOT NULL
         WHERE ${w.join(' AND ')} GROUP BY o.id ORDER BY o.id DESC LIMIT 500`).all(tz, ...args)
-        .map((r) => { const seq = repo.customerSeq(r.customer_phone, r.id); return { id: r.id, href: `/orders/${r.id}`, invoice: r.invoice_no, seq, seqText: ordinal(seq), gifts: r.gifts, date: r.day, by: r.created_by }; });
+        .map((r) => { const seq = repo.customerSeq(r.customer_phone, r.id); return { id: r.id, href: `/orders/${r.id}`, invoice: r.invoice_no, seq, seqText: ordinal(seq), gifts: `${r.gifts} · cost ৳${(r.gift_cost || 0).toLocaleString('en-IN')}`, date: r.day, by: r.created_by }; });
     },
     /** Last orders of a number for the New order page (newest first). */
     customerHistory(phone, limit = 10) {
@@ -958,8 +960,8 @@ export function createRepo(db, opts) {
             source, m.zone, subtotal, m.dc, m.disc, m.total, m.paid, user?.name || d.created_by || null).lastInsertRowid);
         q('UPDATE orders SET invoice_no = ? WHERE id = ?').run(`${s.invoicePrefix}${String(id).padStart(5, '0')}`, id);
         if (pb.date) q('UPDATE orders SET prebook_date = ?, prebook_kind = ? WHERE id = ?').run(pb.date, pb.kind, id);
-        for (const { p, qty, key, price } of lines) {
-          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key);
+        for (const { p, qty, key, price, gift } of lines) {
+          q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key, gift_kind) VALUES (?,?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key, gift);
         }
         upsertCustomer(phone, customer_name, customer_address);
         addEvent(id, 'created', `Order created${source ? ` from ${source}` : ''} — total ৳${m.total}`, user?.name);
@@ -992,8 +994,8 @@ export function createRepo(db, opts) {
         const before = itemSig();
         q('DELETE FROM order_items WHERE order_id = ?').run(id);
         q('DELETE FROM lot_allocations WHERE order_id = ?').run(id); // all released above
-        for (const { p, qty, key, price } of lines) {
-          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key) VALUES (?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key).lastInsertRowid);
+        for (const { p, qty, key, price, gift } of lines) {
+          const itemId = Number(q('INSERT INTO order_items (order_id, product_id, name, price, cost, qty, lot_key, gift_kind) VALUES (?,?,?,?,?,?,?,?)').run(id, p.id, p.name, price, p.cost || 0, qty, key, gift).lastInsertRowid);
           if (held) allocateLots(id, itemId, p.id, qty, key);
           if (held) moveStock(p.id, -qty, 'Order edited (new items out)', { refType: 'order', refId: id, note: o.invoice_no, user });
         }

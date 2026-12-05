@@ -1457,3 +1457,10 @@ input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-i
 .ag-in[data-field="discount_price"] { background: #eaf3ff; border-color: #9cc3f5; color: #0d47a1; font-weight: 700; }
 .ag-in[data-field="discount_price"]::placeholder { color: #7fa7d9; font-weight: 400; }
 .ag-in[data-field="discount_price"]:focus { border-color: #1565c0; box-shadow: 0 0 0 3px rgba(21,101,192,.15); }
+
+/* contest gift */
+.gift-card .gc-btns { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 6px; }
+.gift-card .gc-btns .btn { width: 100%; margin: 0; }
+.gift-card .gc-btns .btn.ghost { background: #fff; color: #c62828; border-color: #e0b4b4; }
+tr.contest-row td { background: #f3efff; }
+.it-list.gift-text { cursor: pointer; }
