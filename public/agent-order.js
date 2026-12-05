@@ -66,9 +66,11 @@
     const qs = norm(q.value); const words = qs.split(' ').filter(Boolean);
     if (!words.length) { res.innerHTML = ''; return; }
     const hits = data.cat.filter((p) => { const s = norm(`${p.n} ${p.s}`); return words.every((w) => s.includes(w)); }).slice(0, 20);
-    res.innerHTML = hits.map((p) => `<li><button type="button" data-add="${p.id}" ${p.o ? 'disabled' : ''}>${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${p.nh || esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`).join('') || '<li class="ob-hint">No product matches.</li>';
+    // a product already in the order shows as selected (✓ In order ×qty); tapping it again adds one more
+    const inOrder = new Map(st.items.map((i) => [i.id, i.qty]));
+    res.innerHTML = hits.map((p) => { const n = inOrder.get(p.id); return `<li><button type="button" data-add="${p.id}" ${p.o && !n ? 'disabled' : ''} class="${n ? 'sel' : ''}" aria-pressed="${n ? 'true' : 'false'}">${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${p.nh || esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${n ? `<span class="in">✓ In order ×${n}</span>` : p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`; }).join('') || '<li class="ob-hint">No product matches.</li>';
   }
-  const add = (id) => { const it = st.items.find((i) => i.id === id); if (it) it.qty += 1; else st.items.push({ id, qty: 1 }); renderCart(); };
+  const add = (id) => { const it = st.items.find((i) => i.id === id); if (it) it.qty += 1; else st.items.push({ id, qty: 1 }); renderCart(); search(); };
 
   // events
   const open = () => { box.hidden = false; document.body.classList.add('ob-open'); renderCart(); setTimeout(() => (st.items.length ? cust : q).focus({ preventScroll: true }), 50); };
@@ -77,18 +79,18 @@
   box.addEventListener('click', (e) => { if (e.target === box) close(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !box.hidden) close(); });
   q.addEventListener('input', search);
-  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const b = res.querySelector('button[data-add]:not([disabled])'); if (b) { add(Number(b.dataset.add)); q.value = ''; search(); } } });
-  res.addEventListener('click', (e) => { const b = e.target.closest('button[data-add]'); if (!b || b.disabled) return; add(Number(b.dataset.add)); q.value = ''; search(); q.focus({ preventScroll: true }); });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const b = res.querySelector('button[data-add]:not([disabled])'); if (b) add(Number(b.dataset.add)); } });
+  res.addEventListener('click', (e) => { const b = e.target.closest('button[data-add]'); if (!b || b.disabled) return; add(Number(b.dataset.add)); q.focus({ preventScroll: true }); }); // the list stays, the product shows as selected
   cartEl.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-d]'); if (!b) return;
     const it = st.items.find((i) => i.id === Number(b.closest('li').dataset.id)); if (!it) return;
-    it.qty += Number(b.dataset.d); if (it.qty <= 0) st.items = st.items.filter((i) => i !== it); renderCart();
+    it.qty += Number(b.dataset.d); if (it.qty <= 0) st.items = st.items.filter((i) => i !== it); renderCart(); search();
   });
   cartEl.addEventListener('change', (e) => {
     if (e.target.matches('[data-price]')) { const it = st.items.find((i) => i.id === Number(e.target.closest('li').dataset.id)); if (it) { const p = byId.get(it.id); const v = Math.max(0, Math.round(Number(e.target.value) || 0)); it.price = v === p.p ? undefined : v; renderCart(); } return; }
     if (!e.target.matches('input')) return;
     const it = st.items.find((i) => i.id === Number(e.target.closest('li').dataset.id)); if (!it) return;
-    it.qty = Math.max(0, Math.round(Number(e.target.value) || 0)); if (!it.qty) st.items = st.items.filter((i) => i !== it); renderCart();
+    it.qty = Math.max(0, Math.round(Number(e.target.value) || 0)); if (!it.qty) st.items = st.items.filter((i) => i !== it); renderCart(); search();
   });
   cust.value = st.cust || '';
   cust.addEventListener('input', () => { st.cust = cust.value; update(); });
