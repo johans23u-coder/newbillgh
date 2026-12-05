@@ -10,6 +10,7 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
 const growth = (now, before) => (!before || (now < 0) !== (before < 0) ? null : Math.round(((now - before) / Math.abs(before)) * 100));
 const SOLD = "('confirmed','shipped','in_transit','on_hold','pending_return','delivered','partial_delivered')";
 const DONE = "('delivered','partial_delivered')";
+const OLD_PROFIT = 0.2; // imported old-system purchases: 20% of the amount counted as profit
 export const NOT_EARLY_CANCEL = "NOT (o.status = 'cancelled' AND COALESCE(o.courier_status,'') IN ('','in_review','pending'))";
 
 export function install(ctx) {
@@ -163,14 +164,15 @@ export function install(ctx) {
     const money = (v) => `<span class="${v < 0 ? 'error-text' : ''}">${v < 0 ? '−' : ''}${tk(Math.abs(v))}</span>`;
     const dash = '<span class="muted">—</span>';
     const tp = d && d.t.revenue > 0 ? Math.round((d.t.profit / d.t.revenue) * 100) : null;
-    const old = cust && (cust.old_orders || cust.old_amount) ? `<p class="muted">📜 Old imported history: <b>${cust.old_orders || 0} orders</b> · ${tk(cust.old_amount || 0)} (old system — no profit data)</p>` : '';
+    const oldProfit = Math.round((cust?.old_amount || 0) * OLD_PROFIT);
+    const old = cust && (cust.old_orders || cust.old_amount) ? `<p class="muted">📜 Old imported history: <b>${cust.old_orders || 0} orders</b> · ${tk(cust.old_amount || 0)} · profit <b>${tk(oldProfit)}</b> (20% of old purchases)</p>` : '';
     const body = `${tabs('customer')}
 <section class="card"><h2>👤 Customer profit <small class="muted">search a mobile number</small></h2>
 <form method="get" action="/reports/customer" class="filters"><input type="search" name="phone" value="${esc(raw)}" placeholder="01XXXXXXXXX" inputmode="tel" class="grow" autofocus><button class="btn sm">Show</button></form>
 ${raw && !phone ? '<p class="error">Not a valid mobile number.</p>' : ''}${old}</section>
-${d ? (d.lines.length ? `${C.kpis([
-  { label: 'Total profit', value: d.t.profit, money: true, cls: d.t.profit < 0 ? 'bad' : 'good', sub: `${tp === null ? '' : `<b>${tp}%</b> of revenue · `}after product cost & courier fees` },
-  { label: 'Estimated profit', value: d.t.profit + d.t.est, money: true, sub: `+ ${d.t.open} order${d.t.open === 1 ? '' : 's'} on the way at ${d.rate}%` },
+${d ? (d.lines.length || oldProfit ? `${C.kpis([
+  { label: 'Total profit', value: d.t.profit + oldProfit, money: true, cls: d.t.profit + oldProfit < 0 ? 'bad' : 'good', sub: oldProfit ? `${tk(d.t.profit)} here${tp === null ? '' : ` (<b>${tp}%</b>)`} + ${tk(oldProfit)} old (20%)` : `${tp === null ? '' : `<b>${tp}%</b> of revenue · `}after product cost & courier fees` },
+  { label: 'Estimated profit', value: d.t.profit + d.t.est + oldProfit, money: true, sub: `+ ${d.t.open} order${d.t.open === 1 ? '' : 's'} on the way at ${d.rate}%` },
   { label: 'Revenue', value: d.t.revenue, money: true, sub: `${d.t.delivered} delivered` },
   { label: 'Product cost', value: d.t.cogs, money: true, sub: d.t.gifts ? `incl. 🎁 gifts ${tk(d.t.gifts)}` : '' },
   { label: 'Courier fees', value: d.t.fees, money: true, sub: `${d.t.returned} returned · ${d.t.cancelled} cancelled` },
@@ -179,7 +181,9 @@ ${d ? (d.lines.length ? `${C.kpis([
 <table class="cust-profit"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th class="r">Sale</th><th class="r">Product cost</th><th class="r">Courier fee</th><th class="r">Profit</th><th class="r">%</th></tr></thead><tbody>
 ${d.lines.map((o) => { const skip = o.kind === 'none' || o.kind === 'lost'; return `<tr class="${o.kind}"><td><a href="/orders/${o.id}">${esc(o.invoice_no)}</a>${o.gift_cost ? ' <small title="gift in this order">🎁</small>' : ''}</td><td>${esc(o.day)}</td><td>${st(o)}</td><td class="r">${skip ? dash : tk(o.revenue)}</td><td class="r">${skip ? dash : tk(o.cogs)}</td><td class="r">${o.fee ? tk(o.fee) : dash}</td>
 <td class="r"><b>${o.kind === 'none' ? dash : money(o.profit)}</b>${o.kind === 'est' ? ' <small class="muted">est.</small>' : ''}</td><td class="r">${o.pct === null ? '' : `${o.pct}%`}</td></tr>`; }).join('')}
-</tbody><tfoot><tr class="due"><td colspan="3"><b>Total</b> <small class="muted">delivered + returned</small></td><td class="r"><b>${tk(d.t.revenue)}</b></td><td class="r"><b>${tk(d.t.cogs)}</b></td><td class="r"><b>${tk(d.t.fees)}</b></td><td class="r"><b>${money(d.t.profit)}</b></td><td class="r">${tp === null ? '' : `${tp}%`}</td></tr></tfoot></table>
+</tbody><tfoot><tr class="due"><td colspan="3"><b>Total</b> <small class="muted">delivered + returned</small></td><td class="r"><b>${tk(d.t.revenue)}</b></td><td class="r"><b>${tk(d.t.cogs)}</b></td><td class="r"><b>${tk(d.t.fees)}</b></td><td class="r"><b>${money(d.t.profit)}</b></td><td class="r">${tp === null ? '' : `${tp}%`}</td></tr>
+${oldProfit ? `<tr><td colspan="3">📜 Old imported history <small class="muted">${cust.old_orders || 0} orders · 20% of ${tk(cust.old_amount || 0)}</small></td><td class="r">${tk(cust.old_amount || 0)}</td><td colspan="2"></td><td class="r"><b>${tk(oldProfit)}</b></td><td class="r">20%</td></tr>
+<tr class="due"><td colspan="6"><b>Total profit with old history</b></td><td class="r"><b>${money(d.t.profit + oldProfit)}</b></td><td></td></tr>` : ''}</tfoot></table>
 <p class="muted pad">Profit = sale − product cost − courier fee. A returned parcel counts its courier fee as a loss; cancelled orders count nothing; orders on the way are estimated at ${d.rate}% delivery success.</p></section>`
       : `<section class="card"><p class="muted">No orders for ${esc(phone)} here yet.</p></section>`) : ''}`;
     page(req, res, 'Customer profit', body, { active: 'reports' });
@@ -375,11 +379,14 @@ ${rows.map((x, i) => `<tr><td class="muted">${i + 1}</td><td>${x.pid ? `<a href=
     const r = range(req);
     const custs = q(`SELECT o.customer_phone AS phone, MAX(o.customer_name) AS name, COUNT(*) AS orders,
         SUM(o.status IN ${DONE}) AS delivered, SUM(o.status = 'returned') AS returned, COALESCE(SUM(CASE WHEN o.status IN ${DONE} THEN o.total ELSE 0 END),0) AS spent,
-        (SELECT MIN(created_at) FROM orders x WHERE x.customer_phone = o.customer_phone) AS first_at, MAX(o.customer_address) AS address
+        (SELECT MIN(created_at) FROM orders x WHERE x.customer_phone = o.customer_phone) AS first_at, MAX(o.customer_address) AS address,
+        COALESCE(SUM(CASE WHEN o.status IN ${DONE} THEN (SELECT COALESCE(SUM((i.price - i.cost) * (i.qty - i.returned_qty)),0) FROM order_items i WHERE i.order_id = o.id) - o.discount + o.delivery_charge - COALESCE(o.courier_charge,0)
+          WHEN o.status IN ('returned','pending_return') THEN -COALESCE(o.courier_charge,0) ELSE 0 END),0) AS profit
       FROM orders o WHERE o.status != 'cancelled' AND ${W()} GROUP BY o.customer_phone`).all(r.from, r.to);
     // imported history from the old system (customers.old_orders / old_amount) counts too
     const oldH = new Map(q('SELECT phone, old_orders, old_amount FROM customers WHERE COALESCE(old_orders,0) > 0 OR COALESCE(old_amount,0) > 0').all().map((c) => [c.phone, c]));
-    for (const c of custs) { const h = oldH.get(c.phone); c.old_orders = h?.old_orders || 0; c.old_amount = h?.old_amount || 0; }
+    for (const c of custs) { const h = oldH.get(c.phone); c.old_orders = h?.old_orders || 0; c.old_amount = h?.old_amount || 0; c.old_profit = Math.round(c.old_amount * OLD_PROFIT); }
+    const profitHere = custs.reduce((t, c) => t + c.profit, 0); const profitOld = custs.reduce((t, c) => t + c.old_profit, 0);
     const isNew = (c) => { if (c.old_orders) return false; const d = new Date(Date.parse(`${c.first_at.replace(' ', 'T')}Z`) + offH * 3600e3).toISOString().slice(0, 10); return d >= r.from; };
     const withOld = custs.filter((c) => c.old_orders).length;
     const fresh = custs.filter(isNew).length;
@@ -396,11 +403,12 @@ ${C.kpis([
   { label: 'Returning', value: custs.length - fresh, sub: withOld ? `${withOld} with old imported history` : '' },
   { label: 'Repeat in period', value: repeat, sub: 'ordered 2+ times' },
   { label: 'Avg spend', value: custs.length ? Math.round(custs.reduce((t, c) => t + c.spent, 0) / custs.length) : 0, money: true },
-  ...(oldTotals.n ? [{ label: 'Imported history', value: oldTotals.o, sub: `${oldTotals.n} customers · ${tk(oldTotals.a)} (old system)` }] : []),
+  { label: 'Total profit', value: profitHere + profitOld, money: true, cls: 'good', sub: `${tk(profitHere)} here${profitOld ? ` + ${tk(profitOld)} old (20%)` : ''}` },
+  ...(oldTotals.n ? [{ label: 'Imported history', value: oldTotals.o, sub: `${oldTotals.n} customers · ${tk(oldTotals.a)} (old system) · profit ${tk(Math.round(oldTotals.a * OLD_PROFIT))} (20%)` }] : []),
 ])}
 <div class="grid2 wide-left">
-<section class="card flush"><h2 class="pad">Top customers</h2>${top.length ? `<table><thead><tr><th>Customer</th><th class="r">Orders</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th></tr></thead><tbody>
-${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · ${esc(detectDistrict(c.address) || '')}</small></td><td class="r">${c.orders}${c.old_orders ? `<br><small class="muted" title="Imported from the old system">+${c.old_orders} old</small>` : ''}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : 'muted'}">${c.returned}</td><td class="r"><b>${tk(c.spent)}</b>${c.old_amount ? `<br><small class="muted" title="Imported from the old system">+${tk(c.old_amount)} old</small>` : ''}<br><a class="muted" href="/reports/customer?phone=${encodeURIComponent(c.phone)}"><small>profit →</small></a></td></tr>`).join('')}
+<section class="card flush"><h2 class="pad">Top customers</h2>${top.length ? `<table><thead><tr><th>Customer</th><th class="r">Orders</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th class="r">Profit</th></tr></thead><tbody>
+${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · ${esc(detectDistrict(c.address) || '')}</small></td><td class="r">${c.orders}${c.old_orders ? `<br><small class="muted" title="Imported from the old system">+${c.old_orders} old</small>` : ''}</td><td class="r">${c.delivered}</td><td class="r ${c.returned ? 'error-text' : 'muted'}">${c.returned}</td><td class="r"><b>${tk(c.spent)}</b>${c.old_amount ? `<br><small class="muted" title="Imported from the old system">+${tk(c.old_amount)} old</small>` : ''}</td><td class="r"><a href="/reports/customer?phone=${encodeURIComponent(c.phone)}" title="Profit details"><b class="${c.profit + c.old_profit < 0 ? 'error-text' : ''}">${tk(c.profit + c.old_profit)}</b></a>${c.old_profit ? `<br><small class="muted">${tk(c.profit)} + ${tk(c.old_profit)} old</small>` : ''}</td></tr>`).join('')}
 </tbody></table>` : '<p class="muted empty">No customers in this period.</p>'}</section>
 <div><section class="card"><h2>New vs returning</h2>${C.donut([{ label: 'New', value: fresh, color: '#5b8def' }, { label: 'Returning', value: custs.length - fresh, color: '#2f7d4f' }], { center: String(custs.length), sub: 'customers' })}</section>
 <section class="card"><h2>Returns by customer</h2>${C.hbars(risky.map((c) => ({ label: `${c.name} · ${c.phone}`, value: c.returned, color: '#d9644a', sub: `${c.orders} orders` })))}</section></div>

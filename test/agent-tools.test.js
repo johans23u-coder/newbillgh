@@ -507,7 +507,9 @@ describe('customer profit, gift report, overview %', () => {
       db.prepare('UPDATE customers SET old_orders = 4, old_amount = 5200 WHERE phone = ?').run(ph);
       const pg = await admin.text(`/reports/customer?phone=${encodeURIComponent('+৮৮০১৭৫৫৫০০৭৭৭')}`);
       // delivered: 1000 − 600 − 80 (gift) − 100 fee = 220 · returned: −60 fee → total 160, 16% of ৳1,000
-      assert.match(pg, /Total profit[^]*?৳160[^]*?<b>16%<\/b> of revenue/);
+      // + old history 20% of ৳5,200 = ৳1,040 → ৳1,200
+      assert.match(pg, /Total profit<\/span>[^]*?৳1,200[^]*?৳160 here \(<b>16%<\/b>\) \+ ৳1,040 old \(20%\)/);
+      assert.match(pg, /Total profit with old history[^]*?৳1,200/);
       assert.match(pg, /<b><span class="">৳220<\/span><\/b><\/td><td class="r">22%/, 'per-order profit');
       assert.match(pg, /<b><span class="error-text">−৳60<\/span><\/b>/, 'returned order loses the courier fee');
       assert.match(pg, /Old imported history: <b>4 orders<\/b> · ৳5,200/);
@@ -516,6 +518,7 @@ describe('customer profit, gift report, overview %', () => {
       assert.match(gifts, /Gift spending[^]*?৳80/); assert.match(gifts, /Free Balm ×1/);
       const cr = await admin.text('/reports/customers?from=2020-01-01&to=2030-12-31');
       assert.match(cr, /\+4 old/); assert.match(cr, /\+৳5,200 old/); assert.match(cr, /Imported history/);
+      assert.match(cr, /<b class="">৳1,200<\/b><\/a><br><small class="muted">৳160 \+ ৳1,040 old<\/small>/, 'profit column: here + 20% of old');
       const ov = await admin.text('/reports?from=2020-01-01&to=2030-12-31');
       assert.match(ov, /Gross profit<\/span><strong>[^<]+<\/strong><small><b>-?\d+%<\/b> of revenue/);
     } finally { app.server.close(); mock.server.close(); }
