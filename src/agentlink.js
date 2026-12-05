@@ -638,7 +638,7 @@ ${isAgent ? `<div class="nw" id="nw" role="alertdialog" aria-modal="true" aria-l
         <ul class="ob-cart" id="ob-cart"></ul><p class="ob-hint" id="ob-cart-empty">Search and tap a product to add it.</p></section>
       <section class="ob-sec"><label class="ob-l" for="ob-cust">2 · Customer number, name &amp; address</label>
         <textarea id="ob-cust" rows="4" placeholder="01XXXXXXXXX&#10;Name&#10;House, road, area, district"></textarea>
-        <p class="ob-hint" id="ob-phone"></p></section>
+        <p class="ob-hint" id="ob-phone"></p><div class="ob-risk" id="ob-risk" aria-live="polite"></div></section>
       <section class="ob-sec"><span class="ob-l">3 · Delivery charge</span>
         <div class="ob-zones" id="ob-zones">${[['inside', 'Inside Dhaka', del.inside], ['suburban', 'Sub-urban', del.suburban], ['outside', 'Outside Dhaka', del.outside]].filter(([, , v]) => v != null).map(([k, l, v]) => `<button type="button" data-z="${k}" data-v="${Number(v) || 0}">${l}<b>${tk(v)}</b></button>`).join('')}</div>
         <label class="ob-dc">Delivery ৳ <input type="number" id="ob-dc" inputmode="numeric" min="0" step="1"></label></section>
@@ -724,6 +724,8 @@ header b{font-size:1.05rem}header small{opacity:.7}.wrap{max-width:860px;margin:
 .ob-res,.ob-cart{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .ob-res li button{width:100%;display:grid;grid-template-columns:36px 1fr auto;gap:10px;align-items:center;text-align:left;border:1px solid #e6e3da;background:#fbfaf7;border-radius:10px;padding:8px;font:inherit;cursor:pointer;color:inherit}
 .ob-res li button:disabled{opacity:.55;cursor:not-allowed}.ob-res img,.ob-res .ph{width:36px;height:36px;border-radius:8px;object-fit:cover;background:#efede6;display:grid;place-items:center;font-size:.7rem;font-weight:700;color:#7c857f}
+.ob-risk{font-size:.78rem;line-height:1.45;margin-top:4px;padding:6px 9px;border-radius:8px;background:#f4f6f5;color:#46524b}.ob-risk:empty{display:none}.ob-risk b{font-weight:700}
+.ob-risk.low{background:#e8f5ec}.ob-risk.medium{background:#fff4d6}.ob-risk.high{background:#fdecea}.ob-risk .lv{font-weight:800}.ob-risk.low .lv{color:#1f6b3d}.ob-risk.medium .lv{color:#8a5a00}.ob-risk.high .lv{color:#c62828}.ob-risk .x{color:#c62828}.ob-risk .ok{color:#1f6b3d}
 .ob-res li button.sel{border:1px solid #b9dfc5;background:#eefaf1}.ob-res .in{color:#2f7d4f;font-weight:700;font-size:.76rem;white-space:nowrap;background:#d9f2e1;border-radius:999px;padding:2px 9px}
 .ob-res small{display:block;color:#7c857f;font-size:.75rem}.ob-res .ag-hl,.ob-cart .ag-hl{margin:2px 0 0;font-size:.72rem}.ob-res .pr{font-weight:700}.ob-res .out{color:#c62828;font-size:.75rem;font-weight:700}
 .ob-cart li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;border-bottom:1px dashed #e6e3da;padding:8px 0}

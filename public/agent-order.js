@@ -59,8 +59,34 @@
     document.querySelectorAll('#ob-zones button').forEach((b) => b.classList.toggle('on', b.dataset.z === st.zone));
     if (document.activeElement !== dcIn) dcIn.value = st.dc;
     const ph = phoneOf(st.cust); $('ob-phone').textContent = st.cust.trim() ? (ph ? `📞 ${ph}` : '⚠ No phone number found (01XXXXXXXXX)') : '';
+    riskFor(ph);
     msg.value = message() || 'Add products to see the message.';
     save();
+  }
+  // delivery risk check + history with us for the number typed in step 2, in 1–2 small lines (checked once per number)
+  const riskBox = $('ob-risk'); const riskCache = new Map(); let riskNow = '';
+  const md = (t) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t || ''); return m ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m[2] - 1]} ${Number(m[3])}` : ''; };
+  const showRisk = (d) => {
+    if (!riskBox) return;
+    if (!d || !d.valid) { riskBox.className = 'ob-risk'; riskBox.textContent = d && d.error ? `Risk check: ${d.error}` : ''; return; }
+    const c = d.courier; const sh = d.shop;
+    const lab = c ? { low: '✓ Low risk', medium: '⚠ Medium risk', high: '⛔ High risk', new: 'New to courier' }[c.level] || '' : '';
+    const l1 = c ? `<span class="lv">${lab}</span>${c.total ? ` · <b>${c.total}</b> parcels · <b class="ok">${c.delivered}</b> delivered · <b class="x">${c.cancelled}</b> cancelled${c.ratio != null ? ` · <b>${c.ratio}%</b>` : ''}${c.frauds ? ` · <b class="x">${c.frauds} fraud</b>` : ''}` : ''}` : `Courier: ${esc(d.error || 'no answer')}`;
+    const last = sh && sh.orders && sh.orders[0];
+    const l2 = sh ? `🛍 <b>${sh.count}</b> with us${sh.old ? ` (${sh.old} old)` : ''} · <b class="ok">${sh.delivered}</b> delivered · <b class="x">${sh.cancelled}</b> cancelled${last ? ` · last ${esc(last.invoice)} ${esc(md(last.date))}: <b>${esc(last.status)}</b>${last.rider ? ` · 🛵 ${esc(last.rider)}` : ''}` : ''}` : '';
+    riskBox.className = `ob-risk ${c ? c.level : ''}`; riskBox.innerHTML = `<div>${l1}</div>${l2 ? `<div>${l2}</div>` : ''}`;
+  };
+  async function riskFor(ph) {
+    if (!riskBox) return;
+    if (!ph) { riskNow = ''; riskBox.textContent = ''; riskBox.className = 'ob-risk'; return; }
+    if (ph === riskNow) return; riskNow = ph;
+    if (riskCache.has(ph)) return showRisk(riskCache.get(ph));
+    riskBox.className = 'ob-risk'; riskBox.textContent = 'Checking delivery risk…';
+    try {
+      const r = await fetch('/prices/risk', { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ phone: ph }) });
+      const d = await r.json(); if (r.ok) riskCache.set(ph, d);
+      if (riskNow === ph) showRisk(r.ok ? d : { valid: false, error: d.error || 'try again' });
+    } catch { if (riskNow === ph) showRisk({ valid: false, error: 'couldn’t check' }); }
   }
   function search() {
     const qs = norm(q.value); const words = qs.split(' ').filter(Boolean);
