@@ -205,7 +205,7 @@ function rowMenu(o, { user, steadfastOn, smsReady }) {
   const mv = (action, label, cls = '', confirm = '') => `<form method="post" action="/orders/bulk" data-multi><input type="hidden" name="action" value="${action}"><input type="hidden" value="${o.id}" name="order_id"><button class="mi ${cls}" ${confirm ? `data-confirm="${esc(confirm)}"` : ''}>${label}</button></form>`;
   const canMove = can(user, 'orders.status:edit');
   const items = [
-    `<a class="mi" href="/orders/${o.id}">📄 Order details</a>`,
+    `<a class="mi" href="/orders/${o.id}" data-od-pop>📄 Order details</a>`,
     open || o.status === 'pending' ? `<a class="mi" href="/orders/${o.id}/edit">✎ Edit</a>` : '',
     `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=invoice" target="_blank">🖨 Print invoice</a>`,
     `<a class="mi" href="/orders/print?ids=${o.id}&amp;type=label" target="_blank">🏷 Print label</a>`,
