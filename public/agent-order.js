@@ -66,9 +66,9 @@
     const qs = norm(q.value); const words = qs.split(' ').filter(Boolean);
     if (!words.length) { res.innerHTML = ''; return; }
     const hits = data.cat.filter((p) => { const s = norm(`${p.n} ${p.s}`); return words.every((w) => s.includes(w)); }).slice(0, 20);
-    // a product already in the order shows as selected (✓ In order ×qty); tapping it again adds one more
+    // a product already in the order shows light green: ✓ Already selected; tapping it again adds one more
     const inOrder = new Map(st.items.map((i) => [i.id, i.qty]));
-    res.innerHTML = hits.map((p) => { const n = inOrder.get(p.id); return `<li><button type="button" data-add="${p.id}" ${p.o && !n ? 'disabled' : ''} class="${n ? 'sel' : ''}" aria-pressed="${n ? 'true' : 'false'}">${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${p.nh || esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${n ? `<span class="in">✓ In order ×${n}</span>` : p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`; }).join('') || '<li class="ob-hint">No product matches.</li>';
+    res.innerHTML = hits.map((p) => { const n = inOrder.get(p.id); return `<li><button type="button" data-add="${p.id}" ${p.o && !n ? 'disabled' : ''} class="${n ? 'sel' : ''}" aria-pressed="${n ? 'true' : 'false'}">${p.i ? `<img src="${esc(p.i)}" alt="" loading="lazy">` : `<span class="ph">${esc(p.n.slice(0, 2).toUpperCase())}</span>`}<span>${p.nh || esc(p.n)}${p.s ? `<small>${esc(p.s)}</small>` : ''}${p.h ? `<span class="ag-hl">${esc(p.h)}</span>` : ''}</span>${n ? `<span class="in">✓ Already selected${n > 1 ? ` ×${n}` : ''}</span>` : p.o ? '<span class="out">Stock out</span>' : `<span class="pr">${tk(p.p)}</span>`}</button></li>`; }).join('') || '<li class="ob-hint">No product matches.</li>';
   }
   const add = (id) => { const it = st.items.find((i) => i.id === id); if (it) it.qty += 1; else st.items.push({ id, qty: 1 }); renderCart(); search(); };
 
