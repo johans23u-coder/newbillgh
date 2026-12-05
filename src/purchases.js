@@ -151,11 +151,7 @@ export function install(ctx) {
           const d = landed - lot.cost;
           q('UPDATE lots SET cost = ? WHERE id = ?').run(landed, lot.id);
           // units of this batch already sold: their order lines get the corrected cost (reports follow)
-          for (const a of q('SELECT a.order_item_id, SUM(a.qty) AS n, i.qty AS line_qty, i.cost, i.order_id FROM lot_allocations a JOIN order_items i ON i.id = a.order_item_id WHERE a.lot_id = ? GROUP BY a.order_item_id').all(lot.id)) {
-            q('UPDATE order_items SET cost = ? WHERE id = ?').run(Math.max(0, Math.round(a.cost + (d * a.n) / Math.max(1, a.line_qty))), a.order_item_id);
-            repo.addEvent(a.order_id, 'stock', `Cost corrected from ${ref} (${it.name}): ৳${lot.cost} → ৳${landed} per unit`, user?.name);
-            orders++; sold += a.n;
-          }
+          ({ orders, sold } = P.recostSold({ id: lot.id }, landed, ref, it.name, user));
           // units still on the shelf: the product's average cost is worked out again from what's on the shelf
           const pr = repo.getProduct(it.product_id);
           left = Math.min(lot.qty_left, Math.max(0, pr?.stock || 0));
@@ -184,11 +180,27 @@ export function install(ctx) {
       return { before: pr.cost, after: c };
     },
     /**
-     * Purchase correction: a wrong quantity on a bill. The bill total (→ supplier balance) follows. With stock = true the
-     * stock and the batch go up / down by the difference too (untick it when the stock was already counted right).
-     * The quantity can't go below what was already sold from this bill's batch. Logged in the stock ledger.
+     * Units of a batch already sold: their order lines get the batch's real cost (so profit reports are right).
+     * A line that took units from other batches too moves only for its share. Returns { orders, sold }.
      */
-    correctQty(itemId, newQty, user, { stock = true } = {}) {
+    recostSold(lot, landed, ref, name, user) {
+      let orders = 0; let sold = 0;
+      for (const a of q('SELECT a.order_item_id, SUM(a.qty) AS n, i.qty AS line_qty, i.cost, i.order_id FROM lot_allocations a JOIN order_items i ON i.id = a.order_item_id WHERE a.lot_id = ? GROUP BY a.order_item_id').all(lot.id)) {
+        const c = Math.max(0, Math.round(a.cost + ((landed - a.cost) * a.n) / Math.max(1, a.line_qty)));
+        sold += a.n;
+        if (c === a.cost) continue;
+        q('UPDATE order_items SET cost = ? WHERE id = ?').run(c, a.order_item_id);
+        repo.addEvent(a.order_id, 'stock', `Cost corrected from ${ref} (${name}): ৳${a.cost} → ৳${c} per unit`, user?.name);
+        orders++;
+      }
+      return { orders, sold };
+    },
+    /**
+     * Purchase correction: a wrong quantity on a bill. The bill total (→ supplier balance) follows. The bill's batch is
+     * set to hold (new quantity − already sold); stock moves only by what the batch really changes, so a stock that was
+     * already counted right stays as it is. Sold units of the bill get its real cost (reports). Logged in the stock ledger.
+     */
+    correctQty(itemId, newQty, user) {
       newQty = Math.round(Number(newQty));
       if (!Number.isFinite(newQty) || newQty < 1) throw new UserError('Enter the correct quantity (1 or more)');
       const r = tx(db, () => {
@@ -202,35 +214,28 @@ export function install(ctx) {
         const sold = lot ? q('SELECT COALESCE(SUM(qty),0) AS n FROM lot_allocations WHERE lot_id = ?').get(lot.id).n : 0;
         if (newQty < sold) throw new UserError(`${sold} of this bill's ${it.name} are already sold — the quantity can't be less than ${sold}`);
         const pr = it.product_id ? repo.getProduct(it.product_id) : null;
-        if (stock && pr && delta < 0 && pr.stock + delta < 0) throw new UserError(`Only ${pr.stock} × ${it.name} in stock — can't take ${-delta} out. If the stock is already right, untick "Change stock too".`);
         const subtotal = pu.subtotal + delta * it.cost;
         const total = Math.max(0, subtotal - pu.discount + pu.shipping);
         q('UPDATE purchase_items SET qty = ? WHERE id = ?').run(newQty, it.id);
         q('UPDATE purchases SET subtotal = ?, total = ? WHERE id = ?').run(subtotal, total, pu.id);
         const note = `${ref}: quantity ${it.qty} → ${newQty}`;
         const before = pr ? pr.stock : 0;
-        if (lot) q('UPDATE lots SET qty_in = ? WHERE id = ?').run(newQty, lot.id);
-        if (pr && stock) {
-          const landed = lot ? lot.cost : it.cost;
-          if (delta > 0) {
-            repo.moveStock(pr.id, delta, 'Purchase quantity corrected', { refType: 'purchase', refId: pu.id, note, user });
-            if (lot) q('UPDATE lots SET qty_left = qty_left + ? WHERE id = ?').run(delta, lot.id);
-            repo.averageIn(pr.id, before, delta, landed);
-          } else {
-            repo.averageOut(pr.id, -delta, landed);
-            if (lot) q('UPDATE lots SET qty_left = MAX(0, qty_left - ?) WHERE id = ?').run(-delta, lot.id);
-            repo.moveStock(pr.id, delta, 'Purchase quantity corrected', { refType: 'purchase', refId: pu.id, note, user });
-          }
-        } else if (pr) {
-          if (lot) q('UPDATE lots SET qty_left = MIN(qty_left, ?) WHERE id = ?').run(Math.max(0, newQty - sold), lot.id);
-          q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
-            .run(pr.id, 0, pr.stock, 'Purchase quantity corrected (stock not changed)', 'purchase', pu.id, note, user?.name || null);
+        let move = 0; let re = { orders: 0, sold: 0 };
+        if (pr) {
+          // how much the stock really changes: the batch now holds (quantity − sold); without a batch, the difference (never below 0)
+          move = lot ? (newQty - sold) - lot.qty_left : delta;
+          if (move < 0) move = -Math.min(-move, Math.max(0, pr.stock));
+          if (lot) q('UPDATE lots SET qty_in = ?, qty_left = ? WHERE id = ?').run(newQty, Math.max(0, lot.qty_left + move), lot.id);
+          if (move) repo.moveStock(pr.id, move, 'Purchase quantity corrected', { refType: 'purchase', refId: pu.id, note, user });
+          else q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
+            .run(pr.id, 0, pr.stock, 'Purchase quantity corrected (stock already right)', 'purchase', pu.id, note, user?.name || null);
+          if (lot) re = P.recostSold(lot, lot.cost, ref, it.name, user);
+          P.recostShelf(pr.id);
         }
-        if (pr) P.recostShelf(pr.id);
         const after = pr ? repo.getProduct(pr.id).stock : 0;
-        return { ref, changed: 1, old: it.qty, now: newQty, before, after, stock: Boolean(pr && stock), total, oldTotal: pu.total };
+        return { ref, changed: 1, old: it.qty, now: newQty, before, after, total, oldTotal: pu.total, ...re };
       });
-      if (r.changed && r.stock && r.after > r.before) repo.takeWaiting(user, `Stock arrived (${r.ref} corrected)`);
+      if (r.changed && r.after > r.before) repo.takeWaiting(user, `Stock arrived (${r.ref} corrected)`);
       return r;
     },
     deletePurchase(id, user) {
@@ -509,7 +514,7 @@ ${pages > 1 ? `<div class="pfoot pad"><span class="muted">Page ${pg} of ${pages}
     const lines = prod ? P.linesForProduct(prod.id) : [];
     page(req, res, 'Purchase correction', `${tabs('correct')}
 <section class="card"><h2>✏️ Purchase correction <small class="muted">a wrong quantity or unit cost on a bill</small></h2>
-<p class="muted">Find the product, then fix the quantity or unit cost on the bill. A new quantity changes the bill total and supplier balance, and the stock too (untick “change stock too” when the stock was already counted right); it can't go below what's already sold from that bill. The bill total and supplier balance change, the units of that bill already sold get the corrected cost (so profit reports change), and the average cost of the units still in stock follows. Every correction is logged in the stock ledger.</p>
+<p class="muted">Find the product, then fix the quantity or unit cost on the bill. A new quantity changes the bill total and supplier balance; the bill's batch then holds (quantity − already sold), so the stock moves only by what really changes — a stock already counted right stays. Units of the bill already sold get its real cost, so profit reports are right. It can't go below what's already sold. The bill total and supplier balance change, the units of that bill already sold get the corrected cost (so profit reports change), and the average cost of the units still in stock follows. Every correction is logged in the stock ledger.</p>
 <form method="get" action="/purchases/correction" class="filters"><input type="search" name="q" value="${esc(prod ? '' : search)}" placeholder="Search product name or SKU…" class="grow" autofocus><button class="btn sm">Search</button></form>
 ${found.length ? `<ul class="corr-found">${found.map((p) => `<li><a href="/purchases/correction?product=${p.id}"><b>${esc(p.name)}</b> <small class="muted">${esc(p.sku || '')} · cost ${tk(p.cost)} · stock ${p.stock}</small></a></li>`).join('')}</ul>` : search && !prod ? '<p class="muted">No product matches.</p>' : ''}
 </section>
@@ -517,7 +522,7 @@ ${prod ? `<section class="card flush"><h2 style="padding:14px 16px 0">${esc(prod
 ${lines.length ? `<table class="corr"><thead><tr><th>Bill</th><th>Date</th><th>Supplier</th><th>Batch</th><th class="r">Qty</th><th class="r">Sold / left</th><th class="r">Unit cost</th><th>Correct quantity / unit cost</th></tr></thead><tbody>
 ${lines.map((l) => `<tr id="line-${l.id}"><td><a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a></td><td>${esc(l.date)}</td><td>${esc(l.supplier)}</td><td>${esc(l.lot_no || '—')}${l.expiry ? ` <small class="muted">${esc(l.expiry)}</small>` : ''}</td><td class="r">${l.qty}</td>
   <td class="r">${l.lot_id ? `${l.sold} / ${l.qty_left}` : '<span class="muted">—</span>'}</td><td class="r"><b>${tk(l.cost)}</b></td>
-  <td>${ctx.can(req.user, 'purchases.purchases:edit') ? `<form method="post" action="/purchases/correction/${l.id}" class="inline corr-form"><label class="cf-f"><small>Qty</small><input type="number" name="qty" min="${Math.max(1, l.sold || 0)}" value="${l.qty}" required aria-label="Correct quantity" class="cf-qty"></label><label class="cf-f"><small>Unit cost</small><input type="number" name="cost" min="0" value="${l.cost}" required aria-label="Correct unit cost"></label><label class="cf-stock" title="Untick when the stock is already counted right"><input type="checkbox" name="stock" value="1" checked> change stock too</label><button class="btn sm" data-confirm="Correct PO-${String(l.purchase_id).padStart(4, '0')} for ${esc(prod.name)}? The bill and supplier balance change; a new cost re-costs sold orders (reports); a new quantity changes the stock if ticked.">Save</button></form>` : ''}</td></tr>`).join('')}
+  <td>${ctx.can(req.user, 'purchases.purchases:edit') ? `<form method="post" action="/purchases/correction/${l.id}" class="inline corr-form"><label class="cf-f"><small>Qty</small><input type="number" name="qty" min="${Math.max(1, l.sold || 0)}" value="${l.qty}" required aria-label="Correct quantity" class="cf-qty"></label><label class="cf-f"><small>Unit cost</small><input type="number" name="cost" min="0" value="${l.cost}" required aria-label="Correct unit cost"></label><button class="btn sm" data-confirm="Correct PO-${String(l.purchase_id).padStart(4, '0')} for ${esc(prod.name)}? The bill and supplier balance change; a new cost re-costs sold orders (reports); a new quantity changes the stock only by what's really left from this bill.">Save</button></form>` : ''}</td></tr>`).join('')}
 </tbody></table>` : '<p class="muted" style="padding:0 16px 16px">No purchases of this product yet.</p>'}</section>` : ''}`, { active: 'purchases' });
   }, { perm: 'purchases.purchases:view' });
 
@@ -528,9 +533,9 @@ ${lines.map((l) => `<tr id="line-${l.id}"><td><a href="/purchases/${l.purchase_i
     await attempt(res, back, () => {
       const said = []; let bill = false;
       if (b.has('qty')) { // quantity first, then the cost on the corrected quantity
-        const r = P.correctQty(Number(itemId), b.get('qty'), req.user, { stock: b.get('stock') === '1' });
+        const r = P.correctQty(Number(itemId), b.get('qty'), req.user);
         if (r.changed) bill = true;
-        if (r.changed) said.push(`quantity ${r.old} → ${r.now}; bill ৳${r.oldTotal.toLocaleString('en-IN')} → ৳${r.total.toLocaleString('en-IN')}${r.stock ? `; stock ${r.before} → ${r.after}` : '; stock not changed'}`);
+        if (r.changed) said.push(`quantity ${r.old} → ${r.now}; bill ৳${r.oldTotal.toLocaleString('en-IN')} → ৳${r.total.toLocaleString('en-IN')}; ${r.before === r.after ? `stock stays ${r.after} (already right)` : `stock ${r.before} → ${r.after}`}${r.orders ? `; ${r.sold} sold unit${r.sold > 1 ? 's' : ''} in ${r.orders} order${r.orders > 1 ? 's' : ''} re-costed — reports changed` : ''}`);
       }
       const r = P.correctCost(Number(itemId), b.get('cost'), req.user);
       if (r.changed) bill = true;

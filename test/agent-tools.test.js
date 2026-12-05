@@ -561,7 +561,7 @@ describe('gift kind shown under the ৳0 price', () => {
 });
 
 describe('purchase correction: quantity', () => {
-  test('a wrong quantity: bill, supplier balance and stock follow; untick keeps the stock; never below what is sold', async () => {
+  test('a wrong quantity: bill and supplier balance follow; stock moves only by what the batch really changes; sold units re-costed', async () => {
     const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
     try {
       const P = app.repo.saveProduct({ name: 'Qty Fix Serum', sku: '7861', price: 1000, cost: 0, stock: 0, active: 1 });
@@ -572,24 +572,28 @@ describe('purchase correction: quantity', () => {
       assert.equal(app.repo.getProduct(P).stock, 1420);
       const pl = await admin.text(`/purchases/correction?product=${P}`);
       const item = Number(pl.match(/action="\/purchases\/correction\/(\d+)"/)[1]);
-      assert.match(pl, /name="qty" min="1" value="1420"/); assert.match(pl, /name="stock" value="1" checked> change stock too/);
-      await admin.post(`/purchases/correction/${item}`, { qty: '14', cost: '1400', stock: '1' });
+      assert.match(pl, /name="qty" min="1" value="1420"/); assert.doesNotMatch(pl, /change stock too/);
+      await admin.post(`/purchases/correction/${item}`, { qty: '14', cost: '1400' });
       assert.match(admin.flash().text, /PO-\d{4}: quantity 1420 → 14; bill ৳19,88,000 → ৳19,600; stock 1420 → 14\. Bill and supplier balance updated\./);
       assert.equal(app.repo.getProduct(P).stock, 14);
       assert.equal(app.ctx.purchases.supplier(sid).balance, 19600);
       assert.equal(app.repo.lotsForProduct(P).reduce((t, l) => t + l.qty_left, 0), 14);
       assert.match(await admin.text(`/inventory/ledger?product=${P}`), /Purchase quantity corrected/);
-      // stock already counted right → untick: only the bill changes
+      // stock counted down to 10 by hand, then the bill corrected to 10: the stock is already right and stays
+      app.repo.adjustStock(P, -4, { reason: 'Stock count corrected', user: { name: 'Admin' } });
       await admin.post(`/purchases/correction/${item}`, { qty: '10', cost: '1400' });
-      assert.match(admin.flash().text, /quantity 14 → 10; bill ৳19,600 → ৳14,000; stock not changed/);
-      assert.equal(app.repo.getProduct(P).stock, 14);
-      // can't go below what's already sold from the bill
-      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500861', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 6 }] }, { name: 'Admin' });
+      assert.match(admin.flash().text, /quantity 14 → 10; bill ৳19,600 → ৳14,000; stock stays 10 \(already right\)/);
+      assert.equal(app.repo.getProduct(P).stock, 10);
+      // more on the bill than in stock is fine: 4 sold, 6 left, the bill really had 12 → stock 6 → 8
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500861', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 4 }] }, { name: 'Admin' });
       app.repo.setStatus(o, 'confirmed');
-      const sold = app.ctx.db.prepare('SELECT SUM(a.qty) AS n FROM lot_allocations a JOIN lots l ON l.id = a.lot_id WHERE l.purchase_item_id = ?').get(item).n;
-      assert.ok(sold > 0);
-      await admin.post(`/purchases/correction/${item}`, { qty: String(sold - 1), cost: '1400', stock: '1' });
-      assert.match(admin.flash().text, new RegExp(`${sold} of this bill's Qty Fix Serum are already sold — the quantity can't be less than ${sold}`));
+      app.ctx.db.prepare('UPDATE order_items SET cost = 2792 WHERE order_id = ?').run(o); // sold at a wrong cost
+      await admin.post(`/purchases/correction/${item}`, { qty: '12', cost: '1400' });
+      assert.match(admin.flash().text, /quantity 10 → 12; bill ৳14,000 → ৳16,800; stock 6 → 8; 4 sold units in 1 order re-costed — reports changed/);
+      assert.equal(app.repo.getOrder(o).items[0].cost, 1400, 'sold order gets the bill cost');
+      // can't go below what's already sold from the bill
+      await admin.post(`/purchases/correction/${item}`, { qty: '3', cost: '1400' });
+      assert.match(admin.flash().text, /4 of this bill's Qty Fix Serum are already sold — the quantity can't be less than 4/);
     } finally { app.server.close(); mock.server.close(); }
   });
 });
