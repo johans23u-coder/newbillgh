@@ -745,7 +745,8 @@ export function createRepo(db, opts) {
       category = String(category || '').trim() || null;
       price = toInt(price); cost = toInt(cost); stock = toInt(stock);
       if (price < 0 || cost < 0) throw new UserError('Price and cost cannot be negative');
-      if (stock < 0) throw new UserError('Stock cannot be negative');
+      // stock can be minus (orders taken while short): price / cost / name can still be saved — only a typed minus stock is refused
+      if (stock < 0 && !(id && q('SELECT stock FROM products WHERE id = ?').get(id)?.stock === stock)) throw new UserError('Stock cannot be negative');
       active = active ? 1 : 0;
       image_url = String(image_url || '').trim() || null;
       if (image_url && !/^https:\/\/\S+$/.test(image_url) && !/^\/uploads\/[\w.-]+$/.test(image_url)) throw new UserError('Image URL must start with https://');
