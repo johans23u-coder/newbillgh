@@ -715,7 +715,7 @@ describe('stay on New order after create; inventory totals for admin', () => {
     await admin.post('/users', { name: 'MgrInv', username: 'mgrinv', password: 'manager-pass', role: 'manager' });
     const mgr = browser(app.base); await mgr.login('mgrinv', 'manager-pass');
     const m = await mgr.text('/products');
-    assert.ok(!m.includes('inv-totals') && !m.includes('Total inventory cost'));
+    assert.ok(!m.includes('Total inventory cost') && !m.includes('Total inventory price'), 'no totals for others (the agents’ discount ✓ may show)');
   });
 });
 

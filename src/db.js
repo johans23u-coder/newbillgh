@@ -230,6 +230,7 @@ export const PRODUCT_SORTS = {
   stock_asc: 'stock ASC, name', stock_desc: 'stock DESC, name',
   cost_asc: 'cost ASC, name', cost_desc: 'cost DESC, name',
   name_asc: 'name COLLATE NOCASE ASC', name_desc: 'name COLLATE NOCASE DESC',
+  disc_asc: '(discount_price IS NULL), discount_price ASC, name', disc_desc: '(discount_price IS NULL), discount_price DESC, name', // agent discount; products without one last
 };
 
 // perms: form values ['orders.list:view', 'orders.list:edit', …] → 'orders.list:edit,…' ('-' = nothing); not an array → role defaults
