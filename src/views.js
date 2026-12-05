@@ -722,6 +722,16 @@ export function productsPage({ products, edit, error, categories, search, sort =
   </div></details>`;
   // admin: click price / cost / stock, type, and it saves by itself
   const inlineOk = can(user, 'admin');
+  // agents' price list settings right here (saved by themselves): discount price + on, highlight, note, stock out
+  const agentCols = editable;
+  const agentCells = (p) => {
+    if (p.deleted_at) return '<td class="ag-cell muted">—</td><td class="ag-cell"></td><td class="ag-cell"></td><td class="ag-cell"></td>';
+    const u = `/inventory/agent/${p.id}`;
+    return `<td class="ag-cell"><div class="ag-disc"><input class="ag-in" type="number" inputmode="numeric" min="1" data-url="${u}/discount" data-field="discount_price" value="${p.discount_price || ''}" placeholder="৳" aria-label="Agent discount price for ${esc(p.name)}"><label class="ag-on" title="Show this discount to agents"><input type="checkbox" class="ag-tg" data-url="${u}/discount" ${p.discount_on ? 'checked' : ''}> On</label></div></td>
+  <td class="ag-cell"><input class="ag-in" data-url="${u}/highlight" data-field="agent_highlight" maxlength="40" value="${esc(p.agent_highlight || '')}" placeholder="e.g. 30 ML · BIG" aria-label="Highlight for ${esc(p.name)}"></td>
+  <td class="ag-cell"><input class="ag-in" data-url="${u}/note" data-field="agent_note" maxlength="300" value="${esc(p.agent_note || '')}" placeholder="Note for agents" aria-label="Agent note for ${esc(p.name)}"></td>
+  <td class="ag-cell"><button type="button" class="ag-out${p.stock_out ? ' on' : ''}" data-url="${u}/stockout" data-out="${p.stock_out ? 0 : 1}" title="Agents see this product as stock out">${p.stock_out ? 'Stock out' : 'Available'}</button></td>`;
+  };
   const ie = (p, field, html) => (inlineOk && !p.deleted_at ? `<button type="button" class="ie" data-ie="${field}" data-id="${p.id}" data-v="${p[field] ?? 0}" title="Click to change ${field}">${html}</button>` : html);
   const row = (p, i) => `<tr class="${p.deleted_at ? 'row-deleted' : ''} ${!p.active && !p.deleted_at ? 'row-inactive' : ''}" style="--i:${i}">
   <td><div class="pcell">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" class="pthumb" loading="lazy">` : `<span class="pthumb ph">${initials(p.name)}</span>`}
@@ -732,6 +742,7 @@ export function productsPage({ products, edit, error, categories, search, sort =
   ${showCost ? `<td class="r">${ie(p, 'cost', p.cost ? tk(p.cost) : '<span class="muted">—</span>')}</td><td class="r c-margin">${p.cost && p.price ? `<span class="margin ${p.price - p.cost < 0 ? 'neg' : ''}">${Math.round(((p.price - p.cost) / p.price) * 100)}%</span>` : '<span class="muted">—</span>'}</td>` : ''}
   <td class="r">${ie(p, 'stock', `<span class="stock-pill ${stockCls(p)}">${p.stock}</span>`)}</td>
   <td class="r">${p.pending_qty ? `<span class="${p.pending_qty > p.stock ? 'error-text' : 'muted'}" title="${p.pending_qty > p.stock ? `Short by ${p.pending_qty - p.stock}` : 'Enough stock'}">${p.pending_qty}${p.pending_qty > p.stock ? ' ⚠' : ''}</span>` : '<span class="muted">—</span>'}</td>
+  ${agentCols ? agentCells(p) : ''}
   <td class="r nowrap">${editable && !p.deleted_at && !p.checked_at ? `<form method="post" action="/products/${p.id}/checked" class="inline"><button class="chk-btn" title="Price and details checked — remove from New added">✓ Checked</button></form> ` : ''}${editable && !p.deleted_at ? `<form method="post" action="/products/${p.id}/active" class="inline"><input type="hidden" name="active" value="${p.active ? 0 : 1}"><button class="act-btn ${p.active ? '' : 'is-off'}" title="${p.active ? 'Hide from new orders' : 'Make available for new orders again'}">${p.active ? 'Deactivate' : 'Activate'}</button></form><a class="btn ghost sm" href="${link({ edit: p.id, page: page > 1 ? page : '' })}">Edit</a>` : ''}${menu(p)}</td></tr>`;
   const drawerOpen = editable && (openForm || e.id || error);
   return `${inventoryTabs('products')}
@@ -753,7 +764,7 @@ ${error && !drawerOpen ? `<p class="error">${esc(error)}</p>` : ''}
 </form>
 ${filter === 'new' ? `<p class="new-hint">Products added since they were last checked. Check each one’s price and details, then press <b>✓ Checked</b> and it leaves this list.${editable && counts.new ? ` <form method="post" action="/products/checked-all" class="inline"><button class="btn ghost sm" data-confirm="Mark all ${counts.new} new products as checked?">Mark all checked</button></form>` : ''}</p>` : ''}
 <nav class="fchips">${PRODUCT_FILTERS.map(([k, l]) => `<a href="${link({ filter: k, page: '' })}" class="fchip ${filter === k ? 'on' : ''} ${k === 'deleted' ? 'fchip-del' : ''}">${l}${counts[k || 'all'] !== undefined ? ` <span>${counts[k || 'all']}</span>` : ''}</a>`).join('')}</nav>
-<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th><th class="r w1"></th></tr></thead><tbody>
+<div class="table-wrap"><table class="products-table"><thead><tr><th>Product</th>${sortTh('Price', 'price', sort, search)}${showCost ? `${sortTh('Cost', 'cost', sort, search)}<th class="r">Margin</th>` : ''}${sortTh('Stock', 'stock', sort, search)}<th class="r" title="Quantity in pending orders, not yet taken from stock">Waiting</th>${agentCols ? '<th class="ag-col" title="Discount price agents see (tick On to show it)">Agent discount</th><th class="ag-col" title="Box next to the price on the agents’ list">Highlight</th><th class="ag-col">Agent note</th><th class="ag-col">For agents</th>' : ''}<th class="r w1"></th></tr></thead><tbody>
 ${products.map(row).join('') || `<tr><td colspan="7" class="muted empty">${filter === 'deleted' ? 'No deleted products.' : search ? 'No product matches your search.' : 'No products yet.'}</td></tr>`}
 </tbody></table></div>
 <div class="pfoot"><span class="muted">${total ? `Showing <b>${from}–${to}</b> of <b>${total}</b>` : ''}</span>

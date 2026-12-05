@@ -1427,3 +1427,15 @@ input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-i
 @keyframes gm-in { from { opacity: 0; } }
 @keyframes gc-pop { from { opacity: 0; transform: scale(.85); } }
 @media (prefers-reduced-motion: reduce) { .gift-modal, .gift-card { animation: none; } }
+
+/* Products: agents' price list boxes (discount, highlight, note, stock out) — save by themselves */
+.products-table .ag-col { font-size: .72rem; white-space: nowrap; }
+.products-table .ag-cell { min-width: 120px; padding-left: 6px; padding-right: 6px; }
+.ag-in { width: 100%; min-width: 0; padding: 6px 8px; font-size: .85rem; border: 1px solid #e3e0d6; border-radius: 8px; background: #fffef9; transition: border-color .2s, box-shadow .2s; }
+.ag-in:focus { border-color: #2f7d4f; box-shadow: 0 0 0 3px rgba(47,125,79,.12); outline: none; }
+.ag-disc { display: flex; align-items: center; gap: 6px; } .ag-disc .ag-in { width: 80px; }
+.ag-on { display: inline-flex; align-items: center; gap: 3px; font-size: .75rem; margin: 0; white-space: nowrap; } .ag-on input { width: auto; margin: 0; }
+.ag-out { border: 1px solid #b9dfc5; background: #eefaf1; color: #2f7d4f; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: .78rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ag-out.on { border-color: #e57373; background: #fdecea; color: #c62828; }
+.ag-ok { border-color: #7bc596 !important; } .ag-bad { border-color: #e57373 !important; background: #fff5f5; } .ag-busy { opacity: .6; }
+.ag-msg { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 1300; max-width: 90vw; }

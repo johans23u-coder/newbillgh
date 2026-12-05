@@ -325,3 +325,23 @@ describe('staff New order: sizes bold + coloured in the product list', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('Products: agents’ boxes save by themselves', () => {
+  test('discount price (+ on), highlight, note and stock out save with JSON answers', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Agent Box Gel', sku: '7961', price: 1000, cost: 400, stock: 5, active: 1 });
+      const post = (path, data) => fetch(`${app.base}${path}`, { method: 'POST', headers: { Accept: 'application/json', Cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') }, body: new URLSearchParams(data) });
+      let r = await post(`/inventory/agent/${P}/discount`, { discount_price: '850' }); assert.equal(r.status, 200);
+      r = await post(`/inventory/agent/${P}/discount`, { on: '1' }); assert.equal(r.status, 200);
+      r = await post(`/inventory/agent/${P}/discount`, { discount_price: '1200' }); assert.equal(r.status, 422); assert.match((await r.json()).text, /lower than ৳1,000/);
+      assert.equal((await post(`/inventory/agent/${P}/highlight`, { agent_highlight: '30 ML · BIG' })).status, 200);
+      assert.equal((await post(`/inventory/agent/${P}/note`, { agent_note: 'New stock Friday' })).status, 200);
+      assert.equal((await post(`/inventory/agent/${P}/stockout`, { out: '1' })).status, 200);
+      const p = app.repo.getProduct(P);
+      assert.deepEqual([p.discount_price, p.discount_on, p.agent_highlight, p.agent_note, p.stock_out], [850, 1, '30 ML · BIG', 'New stock Friday', 1]);
+      const html = await admin.text('/products');
+      assert.match(html, /value="850"[^]*class="ag-tg"[^>]*checked[^]*value="30 ML · BIG"[^]*value="New stock Friday"[^]*class="ag-out on"[^>]*>Stock out</);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

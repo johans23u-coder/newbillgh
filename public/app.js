@@ -545,6 +545,40 @@ window.giftPop = (msg) => {
   document.querySelector('.gift-modal [data-gift-ok]')?.focus();
 })();
 
+// ---------- Products: agents' discount / highlight / note / stock out boxes save by themselves ----------
+(() => {
+  if (!document.querySelector('.ag-in, .ag-out')) return;
+  const save = async (el, data) => {
+    el.classList.remove('ag-ok', 'ag-bad'); el.classList.add('ag-busy');
+    try {
+      const r = await fetch(el.dataset.url, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams(data) });
+      const d = await r.json().catch(() => ({}));
+      el.classList.add(r.ok ? 'ag-ok' : 'ag-bad'); el.title = d.text || '';
+      if (!r.ok && d.text) alertBox(d.text);
+      return r.ok;
+    } catch { el.classList.add('ag-bad'); return false; } finally { el.classList.remove('ag-busy'); }
+  };
+  const alertBox = (t) => { let b = document.getElementById('ag-msg'); if (!b) { b = document.createElement('div'); b.id = 'ag-msg'; b.className = 'flash error ag-msg'; document.body.append(b); } b.textContent = t; b.hidden = false; clearTimeout(b._t); b._t = setTimeout(() => { b.hidden = true; }, 4000); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList?.contains('ag-in')) { e.preventDefault(); e.target.blur(); } });
+  document.addEventListener('change', async (e) => {
+    const el = e.target;
+    if (el.classList?.contains('ag-in')) {
+      const ok = await save(el, { [el.dataset.field]: el.value });
+      if (ok && el.dataset.field === 'discount_price') { // a typed discount price is shown to agents straight away; clearing it turns it off
+        const tg = el.closest('td').querySelector('.ag-tg');
+        if (tg) { tg.checked = Boolean(el.value.trim()); if (tg.checked) save(tg, { on: '1' }); }
+      }
+    } else if (el.classList?.contains('ag-tg')) {
+      if (!(await save(el, { on: el.checked ? '1' : '0' }))) el.checked = !el.checked;
+    }
+  });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('.ag-out'); if (!b) return;
+    const out = b.dataset.out;
+    if (await save(b, { out })) { const now = out === '1'; b.classList.toggle('on', now); b.textContent = now ? 'Stock out' : 'Available'; b.dataset.out = now ? '0' : '1'; }
+  });
+})();
+
 // ---------- number boxes: the mouse wheel scrolls the page, it never changes a price or quantity by accident ----------
 document.addEventListener('wheel', (e) => { const el = e.target; if (el instanceof HTMLInputElement && el.type === 'number' && document.activeElement === el) el.blur(); }, { passive: true });
 
