@@ -199,3 +199,25 @@ describe('price list works on older phone browsers', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('price list installs as an app', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('manifest, service worker, icons and the install icon', async () => {
+    const h = await admin.text('/prices');
+    assert.match(h, /<link rel="manifest" href="\/prices\/manifest\.webmanifest">/);
+    assert.match(h, /id="app-dl"/);
+    assert.match(h, /<script src="\/public\/agent-app\.js\?v=\w+" defer>/);
+    const anon = browser(app.base);
+    const m = await anon.get('/prices/manifest.webmanifest');
+    assert.equal(m.status, 200);
+    const j = await m.json();
+    assert.equal(j.start_url, '/prices'); assert.equal(j.display, 'standalone');
+    assert.ok(j.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+    for (const i of j.icons) assert.equal((await anon.get(i.src)).status, 200, i.src);
+    const sw = await anon.get('/prices/sw.js');
+    assert.equal(sw.headers.get('service-worker-allowed'), '/prices');
+    assert.match(await sw.text(), /addEventListener\('fetch'/);
+  });
+});
