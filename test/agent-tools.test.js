@@ -357,3 +357,18 @@ describe('Products: agents’ boxes save by themselves', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('inventory totals leave out minus stock', () => {
+  test('a product below 0 adds nothing to total inventory cost / price', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const tot = async () => { const h = await admin.text('/products'); return [h.match(/Total inventory cost<\/span><b>([^<]+)</)[1], h.match(/Total inventory price<\/span><b>([^<]+)</)[1]]; };
+      app.repo.saveProduct({ name: 'Plus Gel', sku: '7971', price: 1000, cost: 400, stock: 2, active: 1 });
+      const before = await tot();
+      const M = app.repo.saveProduct({ name: 'Minus Gel 2', sku: '7972', price: 900, cost: 300, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -4 WHERE id = ?').run(M);
+      assert.deepEqual(await tot(), before);
+      assert.match(await admin.text('/products'), /Total inventory cost<\/span><b>৳800</);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

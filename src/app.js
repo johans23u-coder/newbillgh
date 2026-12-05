@@ -776,8 +776,9 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     return V.productsPage({ discountOn: repo.getSettings().agent_discount_on === '1', sizeColor: sizeColors(everything), products: list.slice((pg - 1) * per, pg * per), total: list.length, page: pg, per, filter, counts, lots: edit?.id && can(req.user, 'admin') ? repo.lotsForProduct(Number(edit.id)) : [],
       stockValue: live.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || p.price), 0),
       // whole inventory (not just the search): stock × cost price and stock × selling price
-      stockCost: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.cost || 0), 0),
-      stockPrice: everything.reduce((s, p) => s + Math.max(0, p.stock) * (p.price || 0), 0),
+      // minus stock (orders taken while short) is left out: only products with stock above 0 count
+      stockCost: everything.filter((p) => p.stock > 0).reduce((s, p) => s + p.stock * (p.cost || 0), 0),
+      stockPrice: everything.filter((p) => p.stock > 0).reduce((s, p) => s + p.stock * (p.price || 0), 0),
       notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : '') + (ctx.auditorBanner ? ctx.auditorBanner(req.user) : ''),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
