@@ -2076,3 +2076,27 @@ document.addEventListener('click', (e) => {
     } catch { if (mine === ov) ov.querySelector('.od-body').innerHTML = '<p class="error">Could not load the order. <a class="od-retry">Open the full page</a></p>', ov.querySelector('.od-retry').href = a.getAttribute('href'); }
   });
 })();
+
+// Reports as a home-screen app: the "📱 Add to Home Screen" button on Reports shows the steps
+// (iPhone/iPad Safari has no install button) or the browser's own install prompt. Hidden once opened as the app.
+(() => {
+  const btn = document.querySelector('[data-reports-app]');
+  if (!btn) return;
+  if (matchMedia('(display-mode: standalone)').matches || navigator.standalone === true) return;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred = null;
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; btn.hidden = false; });
+  if (ios) btn.hidden = false;
+  btn.addEventListener('click', async () => {
+    if (deferred) { const d = deferred; deferred = null; d.prompt(); try { await d.userChoice; } catch (e) { /* ignore */ } return; }
+    const pop = document.createElement('div');
+    pop.style.cssText = 'position:fixed;inset:0;z-index:60;background:rgba(10,20,14,.45);display:flex;align-items:flex-end;justify-content:center;padding:14px';
+    pop.innerHTML = `<div role="dialog" aria-modal="true" aria-label="Add Reports to Home Screen" style="background:#fff;color:#18241e;border-radius:20px;max-width:420px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.3)">
+<div style="display:flex;gap:14px;align-items:center;margin-bottom:10px"><img src="/public/app/icon-192.png" alt="" style="width:56px;height:56px;border-radius:14px"><div><b style="font-size:1.1rem">Reports app</b><br><small style="color:#7c857f">${location.host}</small></div></div>
+${ios ? '<ol style="margin:0 0 14px;padding-left:20px"><li>Open this page in <b>Safari</b></li><li>Tap the <b>Share</b> button <span aria-hidden="true">⬆</span></li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b></li></ol>'
+    : '<ol style="margin:0 0 14px;padding-left:20px"><li>Open the browser menu <b>⋮</b></li><li>Tap <b>Install app</b> or <b>Add to Home screen</b></li></ol>'}
+<button type="button" style="width:100%;padding:13px;border-radius:12px;border:0;background:#2f7d4f;color:#fff;font:700 1rem inherit;cursor:pointer">OK</button></div>`;
+    pop.addEventListener('click', (e) => { if (e.target === pop || e.target.tagName === 'BUTTON') pop.remove(); });
+    document.body.appendChild(pop);
+  });
+})();

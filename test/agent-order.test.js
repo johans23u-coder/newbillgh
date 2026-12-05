@@ -221,3 +221,23 @@ describe('price list installs as an app', () => {
     assert.match(await sw.text(), /addEventListener\('fetch'/);
   });
 });
+
+describe('reports install as an iPhone home-screen app', () => {
+  let mock; let app; let admin;
+  before(async () => { mock = await startMock(); app = await startApp(mock); admin = browser(app.base); await admin.login('admin', 'secret123'); });
+  after(() => { app.server.close(); mock.server.close(); });
+  test('reports pages carry the manifest and iOS tags; other pages do not', async () => {
+    const h = await admin.text('/reports');
+    assert.match(h, /<link rel="manifest" href="\/reports\/manifest\.webmanifest">/);
+    assert.match(h, /<link rel="apple-touch-icon" href="\/public\/app\/apple-touch-icon\.png">/);
+    assert.match(h, /apple-mobile-web-app-title" content="Reports"/);
+    assert.match(h, /data-reports-app/);
+    assert.doesNotMatch(await admin.text('/orders'), /reports\/manifest/);
+    const anon = browser(app.base);
+    const m = await anon.get('/reports/manifest.webmanifest');
+    assert.equal(m.status, 200);
+    const j = await m.json();
+    assert.equal(j.start_url, '/reports'); assert.equal(j.display, 'standalone'); assert.equal(j.short_name, 'Reports');
+    for (const i of j.icons) assert.equal((await anon.get(i.src)).status, 200, i.src);
+  });
+});
