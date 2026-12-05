@@ -783,6 +783,12 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       notesCard: (ctx.adminNotesCard ? ctx.adminNotesCard(req.user) : '') + (ctx.checkerBanner ? ctx.checkerBanner(req.user) : '') + (ctx.auditorBanner ? ctx.auditorBanner(req.user) : ''),
       edit, error, openForm, categories: repo.productCategories(), search, sort, user: req.user, lowStock: low });
   };
+  // tiny fingerprint of the product list: product search boxes refresh by themselves when it changes
+  on('GET', '/products/stamp', (req, res) => {
+    const r = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(id),0) AS m, COALESCE(SUM(stock),0) AS s, COALESCE(SUM(price),0) AS p, COALESCE(SUM(cost),0) AS c, COALESCE(SUM(active),0) AS a, COALESCE(SUM(favorite),0) AS f, COALESCE(SUM(LENGTH(name) + LENGTH(COALESCE(sku,'')) + LENGTH(COALESCE(image_url,''))),0) AS t, COALESCE(SUM(COALESCE(discount_price,0)),0) AS d FROM products WHERE deleted_at IS NULL").get();
+    json(res, 200, { v: Object.values(r).join(':') });
+  }); // any signed-in user (it's only a fingerprint)
+
   on('GET', '/products', (req, res) => {
     const sp = req.url_.searchParams;
     const editId = Number(sp.get('edit'));

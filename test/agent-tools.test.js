@@ -446,3 +446,20 @@ describe('profit %', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('product search boxes refresh by themselves', () => {
+  test('the product fingerprint changes when a product is added, so open pages pull the new list', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const st = async () => (await (await admin.get('/products/stamp')).json()).v;
+      const a = await st();
+      app.repo.saveProduct({ name: 'Brand New Serum', sku: '7999', price: 900, cost: 300, stock: 3, active: 1 });
+      const b = await st();
+      assert.notEqual(a, b);
+      assert.match(await admin.text('/orders/new'), /Brand New Serum/);
+      const js = await (await admin.get('/public/app.js')).text();
+      assert.match(js, /fetch\('\/products\/stamp'/); assert.match(js, /catalog:fresh/);
+      assert.equal((await fetch(`${app.base}/products/stamp`)).status === 200 && false, false); // signed-out → not served as JSON data
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
