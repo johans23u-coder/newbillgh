@@ -564,12 +564,7 @@ window.giftPop = (msg) => {
     const el = e.target;
     if (el.classList?.contains('ag-in')) {
       const ok = await save(el, { [el.dataset.field]: el.value });
-      if (ok && el.dataset.field === 'discount_price') { // a typed discount price is shown to agents straight away; clearing it turns it off
-        const tg = el.closest('td').querySelector('.ag-tg');
-        if (tg) { tg.checked = Boolean(el.value.trim()); if (tg.checked) save(tg, { on: '1' }); }
-      }
-    } else if (el.classList?.contains('ag-tg')) {
-      if (!(await save(el, { on: el.checked ? '1' : '0' }))) el.checked = !el.checked;
+      void ok; // agents see it while the one switch at the top says "Discount price"
     }
   });
   document.addEventListener('click', async (e) => {
