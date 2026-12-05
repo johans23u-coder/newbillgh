@@ -114,6 +114,57 @@ export function install(ctx) {
         return id;
       });
     },
+    /** Purchase lines of a product, newest first, with how many of that bill's units are sold / still on the shelf. */
+    linesForProduct(productId) {
+      return q(`SELECT pi.*, pu.date, pu.subtotal, pu.total, pu.supplier_id, s.name AS supplier, l.id AS lot_id, l.lot_no, l.expiry, l.cost AS landed, l.qty_left,
+          COALESCE((SELECT SUM(a.qty) FROM lot_allocations a WHERE a.lot_id = l.id), 0) AS sold
+        FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id JOIN suppliers s ON s.id = pu.supplier_id LEFT JOIN lots l ON l.purchase_item_id = pi.id
+        WHERE pi.product_id = ? ORDER BY pu.date DESC, pi.id DESC LIMIT 100`).all(productId);
+    },
+    /**
+     * Purchase correction: a wrong unit cost on a bill. Changes the bill (total → supplier balance), the batch's cost,
+     * the cost of every order line that already sold units of this batch (so profit reports change) and the product's
+     * average cost for the units still on the shelf. Stock doesn't change. Logged in the stock ledger.
+     */
+    correctCost(itemId, newCost, user) {
+      newCost = Math.round(Number(newCost));
+      if (!Number.isFinite(newCost) || newCost < 0) throw new UserError('Enter the correct unit cost (৳0 or more)');
+      return tx(db, () => {
+        const it = q('SELECT * FROM purchase_items WHERE id = ?').get(itemId);
+        if (!it) throw new UserError('Purchase line not found');
+        const pu = q('SELECT * FROM purchases WHERE id = ?').get(it.purchase_id);
+        const ref = `PO-${String(pu.id).padStart(4, '0')}`;
+        if (it.cost === newCost) return { ref, changed: 0, orders: 0, sold: 0, left: 0 };
+        const subtotal = pu.subtotal + (newCost - it.cost) * it.qty;
+        const total = Math.max(0, subtotal - pu.discount + pu.shipping);
+        q('UPDATE purchase_items SET cost = ? WHERE id = ?').run(newCost, it.id);
+        q('UPDATE purchases SET subtotal = ?, total = ? WHERE id = ?').run(subtotal, total, pu.id);
+        const lot = q('SELECT * FROM lots WHERE purchase_item_id = ?').get(it.id);
+        let orders = 0; let sold = 0; let left = 0;
+        if (lot) {
+          const landed = Math.round(newCost * (subtotal ? total / subtotal : 1)); // shipping / discount spread as when it was bought
+          const d = landed - lot.cost;
+          q('UPDATE lots SET cost = ? WHERE id = ?').run(landed, lot.id);
+          // units of this batch already sold: their order lines get the corrected cost (reports follow)
+          for (const a of q('SELECT a.order_item_id, SUM(a.qty) AS n, i.qty AS line_qty, i.cost, i.order_id FROM lot_allocations a JOIN order_items i ON i.id = a.order_item_id WHERE a.lot_id = ? GROUP BY a.order_item_id').all(lot.id)) {
+            q('UPDATE order_items SET cost = ? WHERE id = ?').run(Math.max(0, Math.round(a.cost + (d * a.n) / Math.max(1, a.line_qty))), a.order_item_id);
+            repo.addEvent(a.order_id, 'stock', `Cost corrected from ${ref} (${it.name}): ৳${lot.cost} → ৳${landed} per unit`, user?.name);
+            orders++; sold += a.n;
+          }
+          // units still on the shelf: the product's average cost moves with them
+          const pr = repo.getProduct(it.product_id);
+          left = Math.min(lot.qty_left, Math.max(0, pr?.stock || 0));
+          if (pr && pr.stock > 0 && left > 0) {
+            const c = Math.max(0, Math.round(pr.cost + (d * left) / pr.stock));
+            q('UPDATE products SET cost = ?, untracked_cost = ? WHERE id = ?').run(c, c, pr.id);
+          }
+        }
+        const st = it.product_id ? (repo.getProduct(it.product_id)?.stock ?? 0) : 0;
+        if (it.product_id) q('INSERT INTO stock_moves (product_id, delta, balance, reason, ref_type, ref_id, note, user_name) VALUES (?,?,?,?,?,?,?,?)')
+          .run(it.product_id, 0, st, 'Purchase cost corrected', 'purchase', pu.id, `${ref}: ৳${it.cost} → ৳${newCost} × ${it.qty}`, user?.name || null);
+        return { ref, changed: 1, orders, sold, left, old: it.cost, now: newCost, qty: it.qty };
+      });
+    },
     deletePurchase(id, user) {
       return tx(db, () => {
         const p = q('SELECT * FROM purchases WHERE id = ?').get(id);
@@ -207,7 +258,7 @@ export function install(ctx) {
 
   // ------------------------------------------------------------ views
   const tabs = (on) => `<div class="row"><h1>Purchases</h1><div class="actions"><a class="btn ghost" href="/purchases/expenses">+ Expense</a><a class="btn" href="/purchases/new">+ New purchase</a></div></div>
-<nav class="tabs">${[['dash', '/purchases', 'Dashboard'], ['new', '/purchases/new', 'New purchase'], ['list', '/purchases/list', 'All purchases'], ['history', '/purchases/history', 'Purchase history'], ['suppliers', '/purchases/suppliers', 'Suppliers'], ['expenses', '/purchases/expenses', 'Expenses']]
+<nav class="tabs">${[['dash', '/purchases', 'Dashboard'], ['new', '/purchases/new', 'New purchase'], ['list', '/purchases/list', 'All purchases'], ['history', '/purchases/history', 'Purchase history'], ['correct', '/purchases/correction', '✏️ Correction'], ['suppliers', '/purchases/suppliers', 'Suppliers'], ['expenses', '/purchases/expenses', 'Expenses']]
   .map(([k, href, t]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${t}</a>`).join('')}</nav>`;
   const balanceCell = (b) => (b > 0 ? `<b class="error-text">${tk(b)} due</b>` : b < 0 ? `<b class="ok-text">${tk(-b)} credit</b>` : '<span class="muted">settled</span>');
   const payState = (p) => (p.paid >= p.total ? '<span class="badge s-delivered">paid</span>' : p.paid > 0 ? '<span class="badge s-on_hold">partly paid</span>' : '<span class="badge s-cancelled">unpaid</span>');
@@ -380,6 +431,40 @@ ${pages > 1 ? `<div class="pfoot pad"><span class="muted">Page ${pg} of ${pages}
 </section>`, { active: 'purchases' });
   }, { perm: 'purchases.purchases:view' });
 
+  // ------------------------------------------------------------ purchase correction (wrong unit cost on a bill)
+  on('GET', '/purchases/correction', (req, res) => {
+    const sp = req.url_.searchParams;
+    const search = String(sp.get('q') || '').trim();
+    const pid = Number(sp.get('product')) || 0;
+    const prod = pid ? repo.getProduct(pid) : null;
+    const found = search && !prod ? repo.listProducts({ search }).slice(0, 30) : [];
+    const lines = prod ? P.linesForProduct(prod.id) : [];
+    page(req, res, 'Purchase correction', `${tabs('correct')}
+<section class="card"><h2>✏️ Purchase correction <small class="muted">a wrong unit cost on a bill</small></h2>
+<p class="muted">Find the product, then fix the unit cost on the bill. The bill total and supplier balance change, the units of that bill already sold get the corrected cost (so profit reports change), and the average cost of the units still in stock follows. Stock doesn't change. Every correction is logged in the stock ledger.</p>
+<form method="get" action="/purchases/correction" class="filters"><input type="search" name="q" value="${esc(prod ? '' : search)}" placeholder="Search product name or SKU…" class="grow" autofocus><button class="btn sm">Search</button></form>
+${found.length ? `<ul class="corr-found">${found.map((p) => `<li><a href="/purchases/correction?product=${p.id}"><b>${esc(p.name)}</b> <small class="muted">${esc(p.sku || '')} · cost ${tk(p.cost)} · stock ${p.stock}</small></a></li>`).join('')}</ul>` : search && !prod ? '<p class="muted">No product matches.</p>' : ''}
+</section>
+${prod ? `<section class="card flush"><h2 style="padding:14px 16px 0">${esc(prod.name)} <small class="muted">${esc(prod.sku || '')} · average cost now ${tk(prod.cost)} · stock ${prod.stock}</small></h2>
+${lines.length ? `<table class="corr"><thead><tr><th>Bill</th><th>Date</th><th>Supplier</th><th>Batch</th><th class="r">Qty</th><th class="r">Sold / left</th><th class="r">Unit cost</th><th>Correct unit cost</th></tr></thead><tbody>
+${lines.map((l) => `<tr id="line-${l.id}"><td><a href="/purchases/${l.purchase_id}">PO-${String(l.purchase_id).padStart(4, '0')}</a></td><td>${esc(l.date)}</td><td>${esc(l.supplier)}</td><td>${esc(l.lot_no || '—')}${l.expiry ? ` <small class="muted">${esc(l.expiry)}</small>` : ''}</td><td class="r">${l.qty}</td>
+  <td class="r">${l.lot_id ? `${l.sold} / ${l.qty_left}` : '<span class="muted">—</span>'}</td><td class="r"><b>${tk(l.cost)}</b></td>
+  <td>${ctx.can(req.user, 'purchases.purchases:edit') ? `<form method="post" action="/purchases/correction/${l.id}" class="inline corr-form"><input type="number" name="cost" min="0" value="${l.cost}" required aria-label="Correct unit cost"><button class="btn sm" data-confirm="Change the unit cost of PO-${String(l.purchase_id).padStart(4, '0')} for ${esc(prod.name)}? The bill, supplier balance, sold orders’ cost and reports change.">Save</button></form>` : ''}</td></tr>`).join('')}
+</tbody></table>` : '<p class="muted" style="padding:0 16px 16px">No purchases of this product yet.</p>'}</section>` : ''}`, { active: 'purchases' });
+  }, { perm: 'purchases.purchases:view' });
+
+  on('POST', '/purchases/correction/:itemId', async (req, res, { itemId }) => {
+    const b = await formBody(req);
+    const it = q('SELECT product_id FROM purchase_items WHERE id = ?').get(itemId);
+    const back = `/purchases/correction?product=${it?.product_id || ''}#line-${itemId}`;
+    await attempt(res, back, () => {
+      const r = P.correctCost(Number(itemId), b.get('cost'), req.user);
+      redirect(res, back, r.changed
+        ? { type: 'ok', text: `${r.ref}: unit cost ৳${r.old} → ৳${r.now} (× ${r.qty}). Bill and supplier balance updated${r.orders ? `; ${r.sold} sold unit${r.sold > 1 ? 's' : ''} in ${r.orders} order${r.orders > 1 ? 's' : ''} re-costed — reports changed` : ''}${r.left ? `; average cost of the ${r.left} in stock updated` : ''}.` }
+        : { type: 'ok', text: 'Same cost — nothing changed' });
+    });
+  }, { perm: 'purchases.purchases:edit' });
+
   on('GET', '/purchases/:id', (req, res, { id }) => {
     const p = P.purchase(id);
     if (!p) return page(req, res, 'Not found', '<div class="card empty-state"><h1>Not found</h1></div>', { status: 404 });
@@ -388,7 +473,7 @@ ${pages > 1 ? `<div class="pfoot pad"><span class="muted">Page ${pg} of ${pages}
 <div class="row"><h2>${p.ref} ${payState(p)}</h2><small class="muted">${esc(p.date)} · by ${esc(p.created_by || '—')}</small></div>
 <div class="grid2 wide-left">
 <section class="card flush"><table><thead><tr><th>Product</th><th>Lot / batch</th><th>Expiry</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Amount</th></tr></thead><tbody>
-${p.items.map((i) => `<tr><td>${i.product_id ? `<a href="/inventory/ledger?product=${i.product_id}">${esc(i.name)}</a>` : esc(i.name)}</td><td>${i.lot_no ? `<a href="/inventory/lots?product=${i.product_id}">${esc(i.lot_no)}</a>` : '<span class="muted">—</span>'}</td><td>${i.expiry ? esc(i.expiry) : '<span class="muted">—</span>'}</td><td class="r">${i.qty}</td><td class="r">${tk(i.cost)}</td><td class="r">${tk(i.qty * i.cost)}</td></tr>`).join('')}
+${p.items.map((i) => `<tr><td>${i.product_id ? `<a href="/inventory/ledger?product=${i.product_id}">${esc(i.name)}</a>` : esc(i.name)}</td><td>${i.lot_no ? `<a href="/inventory/lots?product=${i.product_id}">${esc(i.lot_no)}</a>` : '<span class="muted">—</span>'}</td><td>${i.expiry ? esc(i.expiry) : '<span class="muted">—</span>'}</td><td class="r">${i.qty}</td><td class="r">${tk(i.cost)}${i.product_id && ctx.can(req.user, 'purchases.purchases:edit') ? ` <a class="muted" href="/purchases/correction?product=${i.product_id}#line-${i.id}" title="Wrong price? Correct it">✏️</a>` : ''}</td><td class="r">${tk(i.qty * i.cost)}</td></tr>`).join('')}
 </tbody><tfoot><tr><td colspan="5" class="r">Subtotal</td><td class="r">${tk(p.subtotal)}</td></tr>
 ${p.discount ? `<tr><td colspan="5" class="r">Discount</td><td class="r">−${tk(p.discount)}</td></tr>` : ''}${p.shipping ? `<tr><td colspan="5" class="r">Shipping</td><td class="r">${tk(p.shipping)}</td></tr>` : ''}
 <tr class="due"><td colspan="5" class="r"><b>Total</b></td><td class="r"><b>${tk(p.total)}</b></td></tr>
