@@ -1499,3 +1499,7 @@ form.corr-form { align-items: flex-end; gap: 8px; }
 .od-body { padding: 14px 16px 20px; }
 .od-body > .row:first-child h1 { font-size: 1.3rem; }
 body.od-open { overflow: hidden; }
+/* print count: printed more than once */
+.c-print .reprint { color: #c62828; font-weight: 700; }
+th.th-print a.reprint-ic { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: #c62828; color: #fff !important; font-size: .72rem; font-weight: 800; text-decoration: none; vertical-align: middle; }
+th.th-print a.reprint-ic:hover { background: #a31f1f; }

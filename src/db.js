@@ -1091,6 +1091,7 @@ export function createRepo(db, opts) {
       if (up === 'not_uploaded') where.push(`COALESCE(o.consignment_id,'') = '' AND o.status IN ('pending','confirmed')`);
       if (up === 'printed') where.push('o.printed_at IS NOT NULL');
       if (up === 'not_printed') where.push('o.printed_at IS NULL');
+      if (up === 'reprinted') where.push("((SELECT COUNT(*) FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') > 1 OR (SELECT COUNT(*) FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') > 1)");
       if (tag) { where.push("(',' || COALESCE(o.tags,'') || ',' || COALESCE(o.status_tags,'') || ',') LIKE ?"); args.push(`%,${tag},%`); }
       if (search) {
         // also finds orders that contain a product (by product name or SKU)
@@ -1106,8 +1107,8 @@ export function createRepo(db, opts) {
           cs.n AS cust_orders, cs.d AS cust_delivered, cs.r AS cust_returned,
           CASE WHEN ${dupOpen('o')} AND cs.a > 1 THEN cs.a ELSE 0 END AS dup_count,
           (SELECT MIN(created_at) FROM order_events WHERE order_id = o.id AND kind = 'courier' AND message LIKE 'Sent to Steadfast%') AS uploaded_at,
-          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
-          EXISTS (SELECT 1 FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label,
+          (SELECT COUNT(*) FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Invoice%') AS printed_invoice,
+          (SELECT COUNT(*) FROM order_events WHERE order_id = o.id AND kind = 'print' AND message LIKE 'Shipping label%') AS printed_label,
           CASE WHEN o.prebook_date IS NOT NULL THEN ${PREBOOK_DUE} END AS prebook_due,
           ${CUST_SEQ} AS cust_seq
         FROM orders o

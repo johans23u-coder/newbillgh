@@ -651,6 +651,23 @@ describe('packing: needed products before Send others to Packed', () => {
   });
 });
 
+describe('orders list: print count', () => {
+  test('an invoice / label printed more than once shows ×N in red; red 🖨 N in the Print header filters them', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Print Count Gel', sku: '7821', price: 500, cost: 200, stock: 9, active: 1 });
+      const mk = (ph) => app.repo.createOrder({ customer_name: 'Pr', customer_phone: ph, customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }] }, { name: 'Admin' });
+      const a = mk('01755500821'); const b = mk('01755500822');
+      app.repo.markPrinted([a, b], 'invoice'); app.repo.markPrinted([a], 'invoice'); app.repo.markPrinted([a], 'invoice');
+      const h = await admin.text('/orders');
+      assert.match(h, /<small class="reprint" title="Invoice printed 3 times">🧾 Invoice <b>×3<\/b><\/small>/);
+      assert.match(h, /<a class="reprint-ic" href="\/orders\?[^"]*up=reprinted[^"]*" title="1 order here printed more than once — click to see them">🖨 1<\/a>/);
+      const only = await admin.text('/orders?up=reprinted');
+      assert.match(only, new RegExp(`href="/orders/${a}"`)); assert.doesNotMatch(only, new RegExp(`href="/orders/${b}"`));
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
+
 describe('orders list: Order details pop-up', () => {
   test('the ⋮ menu link opens the order in a pop-up (not another page)', async () => {
     const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
