@@ -887,7 +887,7 @@ export function reportsPage({ r, series, from, to, est = null, picker = '' }) {
   const gp = rev > 0 ? Math.round((r.grossProfit / rev) * 100) : null;
   const erev = rev + (est ? Math.round((est.openValue || 0) * (est.rate / 100)) : 0);
   const ep = est && erev > 0 ? Math.round(((r.grossProfit + est.est) / erev) * 100) : null;
-  return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><span><button type="button" class="btn ghost" data-reports-app hidden>📱 Add to Home Screen</button> <a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></span></div>
+  return `${reportTabs('overview', { from, to })}<div class="row"><h2>Overview</h2><span><button type="button" class="btn ghost" data-reports-app hidden>📱 Get the app</button> <a class="btn ghost" href="/orders/export.csv${qs({ from, to })}">Export orders CSV</a></span></div>
 ${picker}
 <div class="tiles">
   ${metric('Orders placed', r.placed, `${tk(r.gross)} gross`)}

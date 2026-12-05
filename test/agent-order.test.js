@@ -240,4 +240,16 @@ describe('reports install as an iPhone home-screen app', () => {
     assert.equal(j.start_url, '/reports'); assert.equal(j.display, 'standalone'); assert.equal(j.short_name, 'Reports');
     for (const i of j.icons) assert.equal((await anon.get(i.src)).status, 200, i.src);
   });
+  test('iPhone download: Web Clip profile opening /reports full screen', async () => {
+    const anon = browser(app.base);
+    const r = await anon.get('/reports/app.mobileconfig');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'application/x-apple-aspen-config');
+    const x = await r.text();
+    assert.match(x, /<key>PayloadType<\/key><string>com\.apple\.webClip\.managed<\/string>/);
+    assert.match(x, /<key>URL<\/key><string>http:\/\/[^<]+\/reports<\/string>/);
+    assert.match(x, /<key>FullScreen<\/key><true\/>/);
+    assert.match(x, /<key>Icon<\/key><data>iVBOR/);
+    assert.equal(x, await (await anon.get('/reports/app.mobileconfig')).text(), 'same UUIDs each time');
+  });
 });

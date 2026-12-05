@@ -955,6 +955,36 @@ export function createApp({ config, db, fetchImpl, log = console }) {
       ],
     }), { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
   }, { auth: false });
+  // iPhone download: an Apple Web Clip profile (.mobileconfig). Open in Safari → Allow → Settings → Profile Downloaded → Install.
+  // Puts the "Reports" icon on the home screen; it opens /reports full screen. Same IDs per host, so installing again replaces it.
+  on('GET', '/reports/app.mobileconfig', (req, res) => {
+    const x = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const host = String(req.headers.host || 'localhost').replace(/[^\w.:-]/g, '');
+    const uuid = (k) => createHash('sha256').update(`${host}:${k}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-4$3-8$4-$5').toUpperCase();
+    const shop = S().shop?.name || 'Shop';
+    const icon = readFileSync(join(PUBLIC_DIR, 'app/apple-touch-icon.png')).toString('base64');
+    const id = `net.etechs.reports.${host.replace(/[^\w]/g, '-')}`;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>PayloadContent</key><array><dict>
+<key>FullScreen</key><true/><key>IsRemovable</key><true/><key>Precomposed</key><true/>
+<key>Icon</key><data>${icon}</data>
+<key>Label</key><string>Reports</string>
+<key>URL</key><string>${x(`${baseUrl(req)}/reports`)}</string>
+<key>PayloadType</key><string>com.apple.webClip.managed</string><key>PayloadVersion</key><integer>1</integer>
+<key>PayloadIdentifier</key><string>${id}.webclip</string><key>PayloadUUID</key><string>${uuid('webclip')}</string>
+<key>PayloadDisplayName</key><string>Reports</string>
+</dict></array>
+<key>PayloadDisplayName</key><string>${x(shop)} Reports</string>
+<key>PayloadDescription</key><string>Adds the ${x(shop)} Reports app to your Home Screen.</string>
+<key>PayloadOrganization</key><string>${x(shop)}</string>
+<key>PayloadIdentifier</key><string>${id}</string><key>PayloadUUID</key><string>${uuid('profile')}</string>
+<key>PayloadType</key><string>Configuration</string><key>PayloadVersion</key><integer>1</integer>
+<key>PayloadRemovalDisallowed</key><false/>
+</dict></plist>`;
+    send(res, 200, xml, { 'Content-Type': 'application/x-apple-aspen-config', 'Content-Disposition': 'attachment; filename="Reports.mobileconfig"', 'Cache-Control': 'no-cache' });
+  }, { auth: false });
   on('GET', '/reports', (req, res) => {
     const rr = ctx.reports.range(req); // same date filter as every report
     const { from, to } = rr;
