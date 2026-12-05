@@ -444,7 +444,6 @@ function pickBatch({ title, sub = '', options }) {
         main.append(box);
       }
       blockedBox.hidden = !d.blocked;
-      if (!form.elements.customer_name.value) form.elements.customer_name.value = d.name || '';
       if (d.address) { // previous address is offered, not filled in
         const use = document.createElement('button');
         use.type = 'button'; use.className = 'link use-addr';
@@ -1906,6 +1905,7 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
   const input = document.getElementById('keep-scan'); const msg = document.getElementById('keep-msg');
   const sum = document.getElementById('keep-sum'); const list = document.getElementById('keep-list');
   const go = document.getElementById('keep-go'); const clearBtn = document.getElementById('keep-clear');
+  const needBox = document.getElementById('keep-need');
   const KEY = 'keepPackIds';
   let keep = []; try { keep = JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { keep = []; }
   let pending = [];
@@ -1918,7 +1918,23 @@ document.querySelectorAll('[data-qpick]').forEach((box) => {
     sum.innerHTML = `<span>Pending to pack: <b>${pending.length}</b></span><span>Not packed (scanned): <b>${keep.length}</b></span><span class="keep-will">Will go to Packed: <b>${others}</b></span>`;
     list.innerHTML = keep.map((k, i) => `<li><b></b> <span></span> <button type="button" class="link" data-unkeep="${i}" aria-label="Remove">✕</button></li>`).join('');
     [...list.children].forEach((li, i) => { li.querySelector('b').textContent = `🚫 ${keep[i].invoice_no}`; li.querySelector('span').textContent = keep[i].customer_name; });
-    go.disabled = others <= 0; go.textContent = `📦 Send ${others} other order${others === 1 ? '' : 's'} to Packed`;
+    // products out of stock in the system for the orders that would go to Packed: fix stock first (or scan those parcels as not packed)
+    const kept = new Set(keep.map((k) => k.id)); const need = new Map();
+    pending.filter((o) => !kept.has(o.id) && o.short && o.short.length).forEach((o) => o.short.forEach((x) => {
+      const n = need.get(x.name) || { have: x.have, orders: [] }; n.orders.push(o.invoice_no); need.set(x.name, n);
+    }));
+    needBox.hidden = !need.size;
+    if (need.size) {
+      needBox.innerHTML = `<b>⚠ Needed products — out of stock in the system (${need.size})</b><small class="muted">Add the stock (purchase or stock count), or scan those parcels as NOT packed. Send to Packed works when this list is empty.</small><ul></ul>`;
+      const ul = needBox.querySelector('ul');
+      [...need].sort((a, b) => b[1].orders.length - a[1].orders.length).forEach(([name, n]) => {
+        const li = document.createElement('li'); const b = document.createElement('b'); b.textContent = name;
+        const sm = document.createElement('small'); sm.textContent = ` · in stock ${n.have} · needed ${n.orders.length} · ${n.orders.join(', ')}`;
+        li.append(b, sm); ul.append(li);
+      });
+    }
+    go.disabled = others <= 0 || need.size > 0;
+    go.textContent = need.size ? `📦 Fix ${need.size} needed product${need.size === 1 ? '' : 's'} first` : `📦 Send ${others} other order${others === 1 ? '' : 's'} to Packed`;
   };
   const refresh = async () => { try { const r = await fetch('/packing/pending'); pending = (await r.json()).orders || []; } catch { pending = []; } draw(); };
   window.__keepRefresh = refresh;
