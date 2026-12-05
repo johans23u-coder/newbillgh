@@ -667,3 +667,16 @@ describe('orders list: print count', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('orders list: Order details pop-up', () => {
+  test('the ⋮ menu link opens the order in a pop-up (not another page)', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Pop Gel', sku: '7831', price: 500, cost: 200, stock: 5, active: 1 });
+      const id = app.repo.createOrder({ customer_name: 'Pop', customer_phone: '01755500831', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }] }, { name: 'Admin' });
+      assert.match(await admin.text('/orders'), new RegExp(`<a class="mi" href="/orders/${id}" data-od-pop>📄 Order details</a>`));
+      const js = await (await admin.get('/public/app.js')).text();
+      assert.match(js, /a\[data-od-pop\][^]*od-modal[^]*Open full page/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

@@ -2007,3 +2007,37 @@ document.addEventListener('click', (e) => {
   inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); save(true); } if (ev.key === 'Escape') finish(keep); });
   inp.addEventListener('blur', () => save(true));
 });
+
+// ---------- orders list: ⋮ → Order details opens in a pop-up (the full page is one click away) ----------
+(() => {
+  let ov = null;
+  const close = () => { if (ov) { ov.remove(); ov = null; document.body.classList.remove('od-open'); } };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ov) close(); });
+  document.addEventListener('click', async (e) => {
+    const a = e.target.closest('a[data-od-pop]');
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1) return;
+    e.preventDefault();
+    const dd = a.closest('details'); if (dd) dd.open = false;
+    close();
+    ov = document.createElement('div'); ov.className = 'od-modal'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+    ov.innerHTML = '<div class="od-box"><div class="od-head"><b class="od-t">Order details</b><span class="od-acts"><a class="btn sm ghost od-full" target="_self">Open full page ↗</a><button type="button" class="od-x" aria-label="Close">✕</button></span></div><div class="od-body"><p class="muted od-load">Loading…</p></div></div>';
+    ov.querySelector('.od-full').href = a.getAttribute('href');
+    ov.addEventListener('click', (ev) => { if (ev.target === ov || ev.target.closest('.od-x')) close(); });
+    document.body.append(ov); document.body.classList.add('od-open');
+    const mine = ov;
+    try {
+      const r = await fetch(a.getAttribute('href'), { headers: { Accept: 'text/html' } });
+      if (r.redirected && !new URL(r.url).pathname.startsWith('/orders/')) { location.href = a.href; return; } // signed out etc.
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const main = doc.querySelector('main');
+      if (mine !== ov) return;
+      if (!r.ok || !main) throw new Error('load');
+      main.querySelectorAll('script').forEach((sc) => sc.remove());
+      const body = ov.querySelector('.od-body'); body.innerHTML = '';
+      const t = main.querySelector('h1'); if (t) ov.querySelector('.od-t').textContent = t.textContent.trim().slice(0, 80);
+      while (main.firstChild) body.append(main.firstChild);
+      body.querySelectorAll('a[href^="/"]:not([target])').forEach((x) => { if (/^\/orders\/\d+$/.test(x.getAttribute('href'))) x.setAttribute('data-od-pop', ''); });
+      ov.querySelector('.od-x').focus();
+    } catch { if (mine === ov) ov.querySelector('.od-body').innerHTML = '<p class="error">Could not load the order. <a class="od-retry">Open the full page</a></p>', ov.querySelector('.od-retry').href = a.getAttribute('href'); }
+  });
+})();
