@@ -120,33 +120,35 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 
   // -------- billing: Inventory → Agent prices --------
   const editPerm = 'inventory.products:edit';
+  // the Products page saves these boxes by itself (fetch with Accept: application/json) → answer with JSON instead of a redirect
+  const answer = (req, res, to, flash) => ((req.headers.accept || '').includes('application/json') ? ctx.json(res, flash.type === 'error' ? 422 : 200, flash) : redirect(res, to, flash));
   on('POST', '/inventory/agent/:id/stockout', async (req, res, { id }) => {
     const b = await formBody(req);
     const p = repo.getProduct(id);
-    if (!p || p.deleted_at) return redirect(res, back(req, '/inventory/agent'), { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, back(req, '/inventory/agent'), { type: 'error', text: 'Product not found' });
     const out = b.get('out') === '1';
     q('UPDATE products SET stock_out = ? WHERE id = ?').run(out ? 1 : 0, id);
     if (Boolean(p.stock_out) !== out) addNews(p.id, out, req.user?.name); // agents see it full screen
-    redirect(res, back(req, '/inventory/agent'), { type: 'ok', text: `${p.name}: ${out ? 'Stock out' : 'Available'} for agents` });
+    answer(req, res, back(req, '/inventory/agent'), { type: 'ok', text: `${p.name}: ${out ? 'Stock out' : 'Available'} for agents` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/:id/discount', async (req, res, { id }) => {
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     if (b.has('discount_price')) { // save the discount price
       const v = String(b.get('discount_price') || '').trim();
-      if (v === '') { q('UPDATE products SET discount_price = NULL, discount_on = 0 WHERE id = ?').run(id); return redirect(res, to, { type: 'ok', text: `${p.name}: discount removed` }); }
+      if (v === '') { q('UPDATE products SET discount_price = NULL, discount_on = 0 WHERE id = ?').run(id); return answer(req, res, to, { type: 'ok', text: `${p.name}: discount removed` }); }
       const n = Math.round(Number(v));
-      if (!(n > 0 && n < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: discount price must be above 0 and lower than ${tk(p.price)}` });
+      if (!(n > 0 && n < p.price)) return answer(req, res, to, { type: 'error', text: `${p.name}: discount price must be above 0 and lower than ${tk(p.price)}` });
       q('UPDATE products SET discount_price = ? WHERE id = ?').run(n, id);
-      return redirect(res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${discOn() ? ' (shown to agents)' : ' — turn Discount on at the top to show agents'}` });
+      return answer(req, res, to, { type: 'ok', text: `${p.name}: discount price ${tk(n)}${discOn() ? ' (shown to agents)' : ' — turn Discount on at the top to show agents'}` });
     }
     const turnOn = b.get('on') === '1'; // on / off switch
-    if (turnOn && !(p.discount_price > 0 && p.discount_price < p.price)) return redirect(res, to, { type: 'error', text: `${p.name}: enter a discount price first` });
+    if (turnOn && !(p.discount_price > 0 && p.discount_price < p.price)) return answer(req, res, to, { type: 'error', text: `${p.name}: enter a discount price first` });
     q('UPDATE products SET discount_on = ? WHERE id = ?').run(turnOn ? 1 : 0, id);
-    redirect(res, to, { type: 'ok', text: `${p.name}: discount ${turnOn ? `on (${tk(p.discount_price)})` : 'off'}` });
+    answer(req, res, to, { type: 'ok', text: `${p.name}: discount ${turnOn ? `on (${tk(p.discount_price)})` : 'off'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/discount-all', async (req, res) => {
@@ -168,11 +170,11 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     const note = String(b.get('agent_note') || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     q('UPDATE products SET agent_note = ? WHERE id = ?').run(note || null, id);
     const flagged = ctx.auditor ? ctx.auditor.agentNoteSaved(p, req.user) : [];
-    redirect(res, to, flagged.length
+    answer(req, res, to, flagged.length
       ? { type: 'warn', text: `${p.name}: note saved. 🛡 Check: ${flagged[0].reason}` }
       : { type: 'ok', text: `${p.name}: ${note ? 'note saved — agents can see it' : 'note removed'}` });
   }, { perm: editPerm });
@@ -182,10 +184,10 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     const b = await formBody(req);
     const p = repo.getProduct(id);
     const to = back(req, '/inventory/agent');
-    if (!p || p.deleted_at) return redirect(res, to, { type: 'error', text: 'Product not found' });
+    if (!p || p.deleted_at) return answer(req, res, to, { type: 'error', text: 'Product not found' });
     const hl = String(b.get('agent_highlight') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     q('UPDATE products SET agent_highlight = ? WHERE id = ?').run(hl || null, id);
-    redirect(res, to, { type: 'ok', text: `${p.name}: ${hl ? `highlight “${hl}” saved — agents see it next to the price` : 'highlight removed'}` });
+    answer(req, res, to, { type: 'ok', text: `${p.name}: ${hl ? `highlight “${hl}” saved — agents see it next to the price` : 'highlight removed'}` });
   }, { perm: editPerm });
 
   on('POST', '/inventory/agent/settings', async (req, res) => {

@@ -785,7 +785,7 @@ export function createApp({ config, db, fetchImpl, log = console }) {
     const sp = req.url_.searchParams;
     const editId = Number(sp.get('edit'));
     const edit = editId ? repo.getProduct(editId) : null;
-    page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products' });
+    page(req, res, 'Products', productsView(req, { edit: edit && !edit.deleted_at ? edit : null, openForm: sp.get('new') === '1' }), { active: 'products', wide: true });
   }, { perm: 'inventory.products:view' });
 
   // Admin: correct a batch's lot no. / expiry (stock unchanged; logged in the stock ledger)
