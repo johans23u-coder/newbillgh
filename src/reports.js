@@ -120,7 +120,9 @@ export function install(ctx) {
       FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.price = 0 AND i.product_id IS NOT NULL AND o.status IN ${DONE} AND ${W()}`).get(from, to);
     const e = estimate(from, to);
     return { giftCost: g.gp, contestCost: g.gc, giftQty: g.np, contestQty: g.nc, orders: o.n, sales: s.sales, discounts: o.discounts, delivery: o.delivery, revenue, cogs: s.cogs, fees, gross, expenses, exp, net: gross - exp, margin: pct(gross - exp, revenue), cash,
-      est: e.est, estOpen: e.open, estRate: e.rate, estWhy: e.rateWhy, estNet: gross - exp + e.est };
+      est: e.est, estOpen: e.open, estRate: e.rate, estWhy: e.rateWhy, estNet: gross - exp + e.est,
+      // profit as % of revenue; estimated: of revenue + the unfinished orders expected to be delivered
+      grossPct: pct(gross, revenue), netPct: pct(gross - exp, revenue), estPct: pct(gross - exp + e.est, revenue + Math.round(e.openValue * (e.rate / 100))) };
   }
 
   on('GET', '/reports/pl', (req, res) => {
@@ -131,10 +133,10 @@ export function install(ctx) {
     const body = `${tabs('pl', r)}${picker('/reports/pl', r)}
 ${C.kpis([
   { label: 'Revenue', value: a.revenue, money: true, trend: growth(a.revenue, b.revenue) },
-  { label: 'Gross profit', value: a.gross, money: true, trend: growth(a.gross, b.gross) },
+  { label: 'Gross profit', value: a.gross, money: true, trend: growth(a.gross, b.gross), sub: a.grossPct === null ? '' : `${a.grossPct}% of revenue` },
   { label: 'Expenses', value: a.exp, money: true, href: '/purchases/expenses' },
-  { label: 'Net profit', value: a.net, money: true, trend: growth(a.net, b.net), cls: a.net < 0 ? 'bad' : 'good', sub: 'delivered orders' },
-  { label: 'Estimated net profit', value: a.estNet, money: true, trend: growth(a.estNet, b.estNet), cls: a.estNet < 0 ? 'bad' : 'good', sub: `+ ${a.estOpen} orders on the way at ${a.estRate}%` },
+  { label: 'Net profit', value: a.net, money: true, trend: growth(a.net, b.net), cls: a.net < 0 ? 'bad' : 'good', sub: `${a.netPct === null ? '' : `<b>${a.netPct}%</b> · `}delivered orders` },
+  { label: 'Estimated net profit', value: a.estNet, money: true, trend: growth(a.estNet, b.estNet), cls: a.estNet < 0 ? 'bad' : 'good', sub: `${a.estPct === null ? '' : `<b>${a.estPct}%</b> · `}+ ${a.estOpen} orders on the way at ${a.estRate}%` },
   { label: 'Net margin', html: a.margin === null ? '—' : `${a.margin}%` },
   { label: 'Gift cost', value: a.giftCost + a.contestCost, money: true, sub: `🎁 ${tk(a.giftCost)} · 🏆 contest ${tk(a.contestCost)}`, href: `/inventory/auditor?view=gifts&from=${r.from}&to=${r.to}` },
 ])}
@@ -144,12 +146,12 @@ ${C.kpis([
 ${row('Product sales', a.sales, b.sales)}${row('Discounts given', a.discounts, b.discounts, { neg: true })}${row('Delivery charged to customers', a.delivery, b.delivery)}
 ${row('Revenue', a.revenue, b.revenue, { strong: true })}
 ${row('Cost of goods sold', a.cogs, b.cogs, { neg: true })}${a.giftCost || b.giftCost ? row(`&nbsp;&nbsp;↳ of which 🎁 gifts (${a.giftQty} pcs)`, a.giftCost, b.giftCost, { neg: true, cls: 'sub' }) : ''}${a.contestCost || b.contestCost ? row(`&nbsp;&nbsp;↳ of which 🏆 contest gifts (${a.contestQty} pcs)`, a.contestCost, b.contestCost, { neg: true, cls: 'sub' }) : ''}${row('Courier fees (incl. returns)', a.fees, b.fees, { neg: true })}
-${row('Gross profit', a.gross, b.gross, { strong: true })}
+${row(`Gross profit${a.grossPct === null ? '' : ` <small class="muted">${a.grossPct}%</small>`}`, a.gross, b.gross, { strong: true })}
 ${a.expenses.map((e) => row(`Expense: ${esc(e.label)}`, e.value, b.expenses.find((x) => x.label === e.label)?.value || 0, { neg: true })).join('')}
 ${row('Total expenses', a.exp, b.exp, { neg: true })}
-${row('Net profit', a.net, b.net, { strong: true, cls: a.net < 0 ? 'loss' : 'profit' })}
+${row(`Net profit${a.netPct === null ? '' : ` <small class="muted">${a.netPct}%</small>`}`, a.net, b.net, { strong: true, cls: a.net < 0 ? 'loss' : 'profit' })}
 ${row(`Expected from ${a.estOpen} unfinished order${a.estOpen === 1 ? '' : 's'} (at ${a.estRate}% delivery success)`, a.est, b.est)}
-${row('Estimated net profit', a.estNet, b.estNet, { strong: true, cls: a.estNet < 0 ? 'loss' : 'profit' })}
+${row(`Estimated net profit${a.estPct === null ? '' : ` <small class="muted">${a.estPct}%</small>`}`, a.estNet, b.estNet, { strong: true, cls: a.estNet < 0 ? 'loss' : 'profit' })}
 </tbody></table><p class="muted">Estimate: pending, packed, confirmed and with-courier orders are counted at ${esc(a.estWhy)}; a returned parcel earns nothing and still costs the courier fee.</p></section>
 <div>
 <section class="card"><h2>Where the money went</h2>${C.donut([{ label: 'Product cost', value: a.cogs }, { label: 'Courier fees', value: a.fees }, { label: 'Expenses', value: a.exp }, { label: 'Net profit', value: Math.max(0, a.net), color: '#2f7d4f' }], { center: tk(a.revenue), sub: 'revenue', money: true })}</section>
@@ -319,8 +321,8 @@ ${top.map((c) => `<tr><td>${link(c)}<br><small class="muted">${esc(c.phone)} · 
     const body = `${tabs('business')}
 ${C.kpis([
   { label: 'This month revenue', value: cur.revenue, money: true, trend: growth(cur.revenue, prev.revenue) },
-  { label: 'This month net profit', value: cur.net, money: true, trend: growth(cur.net, prev.net), cls: cur.net < 0 ? 'bad' : '' },
-  { label: 'This month est. net profit', value: cur.estNet, money: true, cls: cur.estNet < 0 ? 'bad' : '', sub: `at ${cur.estRate}% delivery success` },
+  { label: 'This month net profit', value: cur.net, money: true, trend: growth(cur.net, prev.net), cls: cur.net < 0 ? 'bad' : '', sub: cur.netPct === null ? '' : `<b>${cur.netPct}%</b> of revenue` },
+  { label: 'This month est. net profit', value: cur.estNet, money: true, cls: cur.estNet < 0 ? 'bad' : '', sub: `${cur.estPct === null ? '' : `<b>${cur.estPct}%</b> · `}at ${cur.estRate}% delivery success` },
   { label: 'This month orders', value: cur.orders, trend: growth(cur.orders, prev.orders) },
   { label: `Revenue ${today().slice(0, 4)} so far`, value: ytd.revenue, money: true },
   { label: `Net profit ${today().slice(0, 4)}`, value: ytd.net, money: true },
@@ -328,7 +330,7 @@ ${C.kpis([
 <section class="card"><h2>Revenue &amp; profit · 12 months</h2>${C.line(months.map((m) => m.label), [{ name: 'Revenue', values: months.map((m) => m.revenue), color: '#5b8def' }, { name: 'Gross profit', values: months.map((m) => m.gross), color: '#2f7d4f' }, { name: 'Net profit', values: months.map((m) => m.net), color: '#e0a32e' }])}</section>
 <section class="card flush"><table><thead><tr><th>Month</th><th class="r">Orders</th><th class="r">Booked</th><th class="r">Avg order</th><th class="r">Revenue</th><th class="r">Gross profit</th><th class="r">Expenses</th><th class="r">Net profit</th><th class="r" title="Net profit + unfinished orders at the expected delivery success">Est. net</th><th class="r">Purchases</th><th class="r">Success</th></tr></thead><tbody>
 ${[...months].reverse().map((m) => `<tr><td><a href="/reports/pl?from=${m.from}&to=${m.to}">${m.label}</a></td><td class="r">${m.orders}</td><td class="r">${tk(m.booked)}</td><td class="r">${tk(m.aov)}</td><td class="r">${tk(m.revenue)}</td><td class="r">${tk(m.gross)}</td><td class="r">${tk(m.exp)}</td>
-<td class="r ${m.net < 0 ? 'error-text' : 'ok-text'}"><b>${tk(m.net)}</b></td><td class="r" title="${esc(m.estWhy)}">${tk(m.estNet)}</td><td class="r">${tk(m.purchases)}</td><td class="r">${m.success === null ? '—' : `${m.success}%`}</td></tr>`).join('')}
+<td class="r ${m.net < 0 ? 'error-text' : 'ok-text'}"><b>${tk(m.net)}</b>${m.netPct === null ? '' : ` <small class="muted">${m.netPct}%</small>`}</td><td class="r" title="${esc(m.estWhy)}">${tk(m.estNet)}${m.estPct === null ? '' : ` <small class="muted">${m.estPct}%</small>`}</td><td class="r">${tk(m.purchases)}</td><td class="r">${m.success === null ? '—' : `${m.success}%`}</td></tr>`).join('')}
 </tbody></table></section>`;
     page(req, res, 'Business report', body, { active: 'reports' });
   }, { perm: 'reports.business:view' });

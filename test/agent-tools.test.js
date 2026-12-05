@@ -428,3 +428,21 @@ describe('purchase correction', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('profit %', () => {
+  test('P&L and Business show profit and estimated profit as % of revenue', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Pct Gel', sku: '7995', price: 1000, cost: 600, stock: 10, active: 1 });
+      const o = app.repo.createOrder({ customer_name: 'C', customer_phone: '01755500100', customer_address: 'House 1, Road 2, Mirpur, Dhaka', items: [{ product_id: P, qty: 1 }], delivery_charge: 0 }, { name: 'Admin' });
+      app.ctx.db.prepare("UPDATE orders SET status = 'delivered', delivery_charge = 0, total = 1000 WHERE id = ?").run(o);
+      const r = app.ctx.reports.pl('2020-01-01', '2030-12-31');
+      assert.equal(r.netPct, Math.round(r.net / r.revenue * 100));
+      assert.equal(typeof r.estPct, 'number');
+      const pl = await admin.text('/reports/pl?from=2020-01-01&to=2030-12-31');
+      assert.match(pl, new RegExp(`<b>${r.netPct}%</b> · delivered orders`));
+      assert.match(pl, /Estimated net profit <small class="muted">-?\d+%<\/small>/);
+      const biz = await admin.text('/reports/business'); assert.match(biz, /\d+%<\/b> of revenue/, biz.match(/This month net profit[^]{0,200}/)?.[0]);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
