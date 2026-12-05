@@ -291,3 +291,22 @@ describe('duplicates pop next to Apply', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('cost price with minus stock', () => {
+  test('price / cost can be saved while stock is below 0; typing a minus stock is still refused', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Minus Gel', sku: '7941', price: 500, cost: 200, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -3 WHERE id = ?').run(P);
+      let r = await admin.postJson(`/products/${P}/inline`, { field: 'cost', value: 260 });
+      assert.equal(r.status, 200); assert.equal((await r.json()).cost, 260);
+      r = await admin.postJson(`/products/${P}/inline`, { field: 'price', value: 550 });
+      assert.equal(r.status, 200);
+      const f = new URLSearchParams({ id: String(P), name: 'Minus Gel', sku: '7941', price: '560', cost: '270', category: '' });
+      assert.equal((await admin.post('/products', f)).status, 303, 'product form saves too');
+      const p = app.repo.getProduct(P);
+      assert.deepEqual([p.price, p.cost, p.stock], [560, 270, -3]);
+      assert.throws(() => app.repo.saveProduct({ id: P, name: 'Minus Gel', price: 560, cost: 270, stock: -5 }), /Stock cannot be negative/);
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});
