@@ -372,3 +372,20 @@ describe('inventory totals leave out minus stock', () => {
     } finally { app.server.close(); mock.server.close(); }
   });
 });
+
+describe('batches never hold more than the stock', () => {
+  test('a purchase while stock is minus: the new batch holds only what is really left', async () => {
+    const mock = await startMock(); const app = await startApp(mock); const admin = browser(app.base); await admin.login('admin', 'secret123');
+    try {
+      const P = app.repo.saveProduct({ name: 'Lot Cap Gel', sku: '7981', price: 500, cost: 200, stock: 0, active: 1 });
+      app.ctx.db.prepare('UPDATE products SET stock = -6 WHERE id = ?').run(P); // 6 sold while short
+      const sid = app.ctx.purchases.saveSupplier({ name: 'Cap Sup' });
+      const f = new URLSearchParams({ supplier_id: sid, date: '2026-12-05', paid: '0', discount: '0', shipping: '0' });
+      for (const [k, v] of [['product_id', P], ['qty', 72], ['cost', 200], ['lot_no', '26E076'], ['expiry', '2029-05-19']]) f.append(k, v);
+      assert.equal((await admin.post('/purchases', f)).status, 303);
+      assert.equal(app.repo.getProduct(P).stock, 66);
+      const lots = app.repo.lotsForProduct(P);
+      assert.equal(lots.reduce((t, l) => t + l.qty_left, 0), 66, 'batch: 66 of 72 left, same as the stock');
+    } finally { app.server.close(); mock.server.close(); }
+  });
+});

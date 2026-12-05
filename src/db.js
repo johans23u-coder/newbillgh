@@ -1546,6 +1546,8 @@ export function createRepo(db, opts) {
       refreshCost(product_id); // freezes the cost of older stock before this lot counts
       const lotId = Number(q('INSERT INTO lots (product_id, lot_no, expiry, supplier_id, purchase_id, purchase_item_id, qty_in, qty_left, cost, received_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?, datetime(\'now\')))')
         .run(product_id, String(lot_no || '').trim().slice(0, 60) || null, String(expiry || '').trim().slice(0, 20) || null, supplier_id || null, purchase_id || null, purchase_item_id || null, qty, qty, cost || 0, received_at || null).lastInsertRowid);
+      // stock was minus (orders taken while short): those units are already gone, so batches never hold more than the stock
+      trimLots(product_id);
       refreshCost(product_id);
       return lotId;
     },
@@ -1764,6 +1766,8 @@ export function createRepo(db, opts) {
     },
   };
   repo.takeStockForPacked();
+  // batches that hold more than the product's stock (stock was minus when a purchase came in): cap them to the stock
+  for (const r of q('SELECT l.product_id FROM lots l JOIN products p ON p.id = l.product_id GROUP BY l.product_id, p.stock HAVING SUM(l.qty_left) > MAX(p.stock, 0)').all()) trimLots(r.product_id);
   // orders already with the courier before shipped_at existed: take the day they went to the courier from the status history
   q(`UPDATE orders SET shipped_at = (SELECT MIN(e.created_at) FROM order_events e WHERE e.order_id = orders.id AND e.kind = 'status'
       AND (e.message LIKE '%→ shipped%' OR e.message LIKE '%→ in_transit%' OR e.message LIKE '%→ on_hold%' OR e.message LIKE '%→ delivered%' OR e.message LIKE '%→ partial_delivered%'))
